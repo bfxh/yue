@@ -36,7 +36,7 @@ theorem clip_bounds (x : Int) : absLe (clip x) ONE := by
   · unfold absLe; constructor <;> (simp only [ONE]; omega)
   · split
     · unfold absLe; constructor <;> (simp only [ONE] at *; omega)
-    · unfold absLe; constructor <<;> (simp only [ONE] at *; omega)
+    · unfold absLe; constructor <;> (simp only [ONE] at *; omega)
 
 /-- 削波是幂等的。 -/
 theorem clip_idem (x : Int) : clip (clip x) = clip x := by

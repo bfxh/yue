@@ -1,0 +1,54 @@
+# `yue` 的 Lean 4 证明工程
+
+独立于 Rust 的 Lake 工程，只依赖 Lean 核心库（不依赖 Mathlib）。
+
+```bash
+cd proofs
+lake build          # 首次会下载 Lean 4.36.0
+```
+
+当前 5 个模块、26 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
+
+## 目录
+
+```
+proofs/
+├── lakefile.lean       # package yue_proofs，autoImplicit = false
+├── lean-toolchain      # leanprover/lean4:v4.36.0
+├── Yue.lean            # 汇总导入
+└── Yue/
+    ├── Basic.lean      # ONE、absLe、clip、求和界
+    ├── Mix.lean        # satAdd、busSum
+    ├── State.lean      # 4 状态 × 3 命令
+    ├── Doctor.lean     # 诊断扫描
+    └── Pack.lean       # 5 trits / byte
+```
+
+## 约定
+
+- `autoImplicit := false`：所有变量必须显式声明，避免隐式参数漂移。
+- 定理名用 snake_case，与 Rust 侧的测试名尽量对应。
+- 不写 `sorry`；不写 `axiom`；`native_decide` 只用于封闭有限枚举（当前未使用）。
+- 模型与实现的差异写在 `docs/proofs/THEOREMS.md`，不在代码注释里狡辩。
+
+## 踩过的坑（Lean 4.36 core）
+
+1. **没有 Mathlib 的引理名**：`le_max_left`、`max_le`、`min_eq_right`、`max_eq_right` 在 core 里不存在。`clip` 改成 if 链 + `split`，避免依赖 `min/max` 引理。
+2. **`omega` 不展开定义**：`ONE` 是 `def`，`omega` 会把它当自由变量，证不动 `-ONE ≤ ONE`。需要用 `simp only [ONE]` 先把常量展开，再 `omega`。
+3. **`decide` 适合闭式等式**：`clip (-ONE) = -ONE`、`clip ONE = ONE` 直接用 `by decide`，比展开 if 稳。
+4. **结构体字面量需要类型**：`{ name := ..., state := ... }` 单独出现时 Lean 推不出类型，要写成 `({ ... } : Hop)` 或放在已知类型的列表/构造器里。
+5. **`<;>` 没有两个分号的变体**：Lean 4 只有 `<;>`；多策略串联用 `<;>`。
+6. **嵌套 `match` 的化简**：`diagnose` 里对 `rest` 再匹配 `[]` 会让 `simp` 需要 `List.cons_ne_nil`；用 `diagnoseAux` 把"空链"和"链首"分开，证明干净很多。
+
+## 加新定理的流程
+
+1. 先在 `docs/proofs/THEOREMS.md` 写清命题、模型、与 Rust 实现的差异。
+2. 在对应模块加定义与定理，`lake build` 通过。
+3. 在 Rust 侧加对应测试（或说明为何不可测）。
+4. CI 的 `proofs.yml` 会跑 `lake build`，并 grep `sorry`/`axiom`。
+
+## 不做什么
+
+- 不把 Rust 代码翻译成 Lean 再证（成本高、收益低）。
+- 不证明浮点误差界（当前没有可信的误差模型）。
+- 不证明感知/声学（没有形式化模型）。
