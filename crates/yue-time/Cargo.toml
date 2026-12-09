@@ -1,0 +1,13 @@
+[package]
+name = "yue-time"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "乐（yue）时间：有理数音乐时间、拍格与样本精确换算"
+
+[lints]
+workspace = true
+
+[dependencies]

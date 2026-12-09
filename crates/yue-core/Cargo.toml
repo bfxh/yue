@@ -1,0 +1,13 @@
+[package]
+name = "yue-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "乐（yue）核心：Q1.30 定点样本、削波判据与三值运行状态"
+
+[lints]
+workspace = true
+
+[dependencies]

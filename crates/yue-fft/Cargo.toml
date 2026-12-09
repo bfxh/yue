@@ -1,0 +1,13 @@
+[package]
+name = "yue-fft"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "乐（yue）变换：DFT、基 2 FFT 与分块卷积"
+
+[lints]
+workspace = true
+
+[dependencies]

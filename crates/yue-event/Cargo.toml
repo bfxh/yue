@@ -1,0 +1,13 @@
+[package]
+name = "yue-event"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "乐（yue）事件：语音状态机与不变量"
+
+[lints]
+workspace = true
+
+[dependencies]

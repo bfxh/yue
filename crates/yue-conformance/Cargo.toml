@@ -1,0 +1,24 @@
+[package]
+name = "yue-conformance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "乐（yue）一致性测试：跨 crate 的随机化对拍"
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+yue-bank = { path = "../yue-bank" }
+yue-codec = { path = "../yue-codec" }
+yue-core = { path = "../yue-core" }
+yue-event = { path = "../yue-event" }
+yue-fft = { path = "../yue-fft" }
+yue-graph = { path = "../yue-graph" }
+yue-mix = { path = "../yue-mix" }
+yue-time = { path = "../yue-time" }
+yue-voice = { path = "../yue-voice" }

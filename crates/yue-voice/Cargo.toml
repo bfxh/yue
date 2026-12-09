@@ -1,0 +1,13 @@
+[package]
+name = "yue-voice"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "乐（yue）语音池：优先级、抢占与虚拟化"
+
+[lints]
+workspace = true
+
+[dependencies]

@@ -1,0 +1,14 @@
+[package]
+name = "yue-pcm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "乐（yue）PCM 边界：整数/浮点转换、量化、抖动与 μ-law"
+
+[lints]
+workspace = true
+
+[dependencies]
+yue-core = { path = "../yue-core" }

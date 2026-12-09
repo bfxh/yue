@@ -1,0 +1,21 @@
+[package]
+name = "yue-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "乐（yue）命令行：hash / info / render / doctor"
+
+[lints]
+workspace = true
+
+[dependencies]
+yue-bank = { path = "../yue-bank" }
+yue-codec = { path = "../yue-codec" }
+yue-doctor = { path = "../yue-doctor" }
+yue-core = { path = "../yue-core" }
+
+[[bin]]
+name = "yue"
+path = "src/main.rs"

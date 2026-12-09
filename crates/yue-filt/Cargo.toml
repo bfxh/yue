@@ -1,0 +1,13 @@
+[package]
+name = "yue-filt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "乐（yue）滤波器：双二阶稳定性判据与转置直接 II 型"
+
+[lints]
+workspace = true
+
+[dependencies]

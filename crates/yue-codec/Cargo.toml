@@ -1,0 +1,13 @@
+[package]
+name = "yue-codec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "乐（yue）编解码：最小 WAV 读写与可逆 RLE 容器"
+
+[lints]
+workspace = true
+
+[dependencies]
