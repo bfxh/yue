@@ -1,0 +1,113 @@
+# 定理清单与边界
+
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **5 个模块、26 个定理**。
+
+## 逐条清单
+
+### `Yue/Basic.lean`（7 条）
+
+| 定理 | 内容 |
+| --- | --- |
+| `one_pos` | `0 < ONE` |
+| `absLe_add` | 若 `absLe a A`、`absLe b B`，则 `absLe (a+b) (A+B)` |
+| `absLe_add3` | 三路有界相加，界为三者之和 |
+| `clip_neg_one` | `clip (-ONE) = -ONE` |
+| `clip_one` | `clip ONE = ONE` |
+| `clip_bounds` | 对任意 `x`，`absLe (clip x) ONE` |
+| `clip_idem` | `clip (clip x) = clip x` |
+
+`absLe x b` 定义为 `-b ≤ x ∧ x ≤ b`。`clip` 是整数硬削波：
+
+```
+x < -ONE → -ONE
+x >  ONE → ONE
+否则      → x
+```
+
+### `Yue/Mix.lean`（6 条）
+
+| 定理 | 内容 |
+| --- | --- |
+| `mix_two_bounds` | 两路 `[-ONE, ONE]` 样本之和在 `[-2*ONE, 2*ONE]` |
+| `mix_three_bounds` | 三路之和在 `[-3*ONE, 3*ONE]` |
+| `satAdd_bounds` | `satAdd a b = clip (a+b)` 的输出恒在 `[-ONE, ONE]` |
+| `satAdd_comm` | `satAdd` 可交换 |
+| `zero_bounds` | `absLe 0 ONE` |
+| `busSum_bounds` | 任意长度列表经 `satAdd` 折叠后仍在 `[-ONE, ONE]` |
+
+### `Yue/State.lean`（5 条）
+
+| 定理 | 内容 |
+| --- | --- |
+| `only_start_enters_playing` | `step s c = Playing → c = Start ∨ s = Playing` |
+| `stop_never_enters_playing` | 对任意 `s`，`step s Stop ≠ Playing` |
+| `stop_from_playing` | `step Playing Stop = Stopping` |
+| `tick_settles` | `step Stopping Tick = Stopped` |
+| `tick_keeps_playing` | `step Playing Tick = Playing` |
+
+转移表穷举 4 状态 × 3 命令，共 12 种组合；定理由 `cases` 逐项检查，不是抽样。
+
+### `Yue/Doctor.lean`（5 条）
+
+| 定理 | 内容 |
+| --- | --- |
+| `diagnose_nil` | 空链诊断为 `silent "<empty>" malformed` |
+| `diagnoseAux_all_active` | 全 `Active`（含空链）扫描为 `audible` |
+| `diagnose_all_active` | 非空且全 `Active` → `audible` |
+| `diagnose_singleton_active` | 单跳 `Active` → `audible` |
+| `diagnose_head_inactive` | 链首 `Inactive` → `silent name intentional`，不再往后扫 |
+
+### `Yue/Pack.lean`（3 条）
+
+| 定理 | 内容 |
+| --- | --- |
+| `five_trits_fit_one_byte` | `3^5 ≤ 256` |
+| `unpack5_exact` | `n < 243 → unpack5 n = n` |
+| `unpack5_range` | `n < 243 → unpack5 n < 243` |
+
+## 模型与实现的差异（必须读）
+
+这些定理证明的是 **Lean 的抽象模型**，不是 Rust 代码本身。没有做"精化证明"的地方，一条条列在这里：
+
+| 模型 | Rust 实现 | 差异 | 是否有精化证明 |
+| --- | --- | --- | --- |
+| `Basic.clip : Int → Int`（if 链） | `yue_core::clip : f32 → f32`（`clamp` + `NaN→0`） | 数域不同：`Int` vs `f32`；`NaN` 分支未建模 | **无** |
+| `Q31` 抽象为 `Int` + `ONE` | `Q31(i32)`，`from_f32` 有 `round`/饱和 | 舍入、饱和路径未建模 | **无** |
+| `Mix.satAdd`（逐路钳位） | `mix()`（全部 `i64` 累加，出口一次钳位） | **不是同一个函数**；只共享"输出有界"的弱不变量 | **无** |
+| `State.step` | `yue_event::step` | 12 种组合逐项一致（人工核对 + Rust 穷举测试），但无形式精化 | **无** |
+| `Doctor.diagnoseAux` | `yue_doctor::diagnose` | 非空链逻辑一致；原因码用 `Nat` 抽象，未逐码映射 | **无** |
+| `Pack.unpack5` | 尚未实现 Rust 参数帧编解码 | 只有 Lean 侧 | **无** |
+
+因此，README 里只说"26 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+
+1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
+2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。
+3. 把 `mix` 的"先累加后钳位"作为独立模型，证明其输出有界（需要路数上限与 `i64` 不溢出的前提）。
+
+这三项是 M1–M2 的证明任务，当前**未完成**。
+
+## 明确没有证明的部分
+
+- 连续时间声波、房间声学、麦克风/扬声器物理。
+- 感知音质、掩蔽、响度、"好不好听"。
+- 真实浮点 DSP 与硬件的端到端时序。
+- FFT 的浮点误差界（Rust 侧只有 `ifft(fft(x))` 的容差测试）。
+- Biquad 稳定判据与复极点位置的等价性（Rust 的 `is_stable` 是判据，不是定理）。
+- 无损 RLE 的 Lean 往返定理（Rust 侧有 500 组随机测试）。
+- 图无环、延迟传播、PDC 的形式化（Rust 侧有 100 个随机 DAG 对拍）。
+- 语音池抢占不变量（Rust 侧有 100 组 × 500 次随机操作）。
+- SHA-256 的正确性（只有 NIST 三组向量，不是证明）。
+
+## 待证清单（按价值排序）
+
+1. `sample_at` 单调性与 `bar_of_sample(sample_at(b)) = b`（时间层，见 `docs/specs/TIME.md`）。
+2. `decode_rle(encode_rle(xs)) = xs`（编码层，列表递归 + 游程计数）。
+3. `mix` 输出有界（需要 `i64` 不溢出前提：路数 × `ONE^2 < 2^63`）。
+4. 图拓扑序存在性与延迟传播（DAG 上的归纳）。
+5. 语音池：活动数 ≤ 上限、只抢严格更低优先级（状态机 + 偏序）。
+
+## 为什么不用 Mathlib
+
+- 目标之一是**零第三方依赖**；Mathlib 会把证明工程变成数百 MB 的依赖树。
+- 当前定理只需要 `Int`/`List`/`String` 的基础引理，Lean core 足够。
+- 代价：`le_max_left`、`min_eq_right` 这类名字在 core 里不存在，`omega` 也不会自动展开 `ONE` 这样的定义；证明里用 `simp only [ONE]`、`by_cases`、`decide` 显式处理。这些坑写在 `proofs/README.md`，避免后来者重复踩。
