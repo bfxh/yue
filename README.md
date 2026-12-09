@@ -1,2 +1,143 @@
-# yue
-乐（yue）：音频后端底座——Q1.30 定点、内容寻址、确定性混音、Lean 4 证明
+# 乐（yue）
+
+[![CI](https://github.com/bfxh/yue/actions/workflows/ci.yml/badge.svg)](https://github.com/bfxh/yue/actions/workflows/ci.yml)
+[![Proofs](https://github.com/bfxh/yue/actions/workflows/proofs.yml/badge.svg)](https://github.com/bfxh/yue/actions/workflows/proofs.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-blue.svg)](#许可)
+
+音频**后端底座**：内容寻址的音频库 + 确定性混音图 + 多进制数据面。
+
+不是模型，不是前端，不是 DAW，不托管素材本体。
+
+---
+
+## 这是什么
+
+`yue` 只做四件事：
+
+1. **内容面**：音频素材按内容哈希寻址，清单只记 `hash + 字节数 + 名字`，素材字节永远不进仓库。
+2. **执行面**：混音图编译成固定拓扑，节点按 id 升序累加，Q1.30 定点、`i64` 中间累加、出口饱和；热路径的设计约束是零分配、不用 `dyn`、不用 `unsafe`（M0 的 `mix`/`mix_slice` 返回 `Vec`，属离线接口；M2 的执行器改为调用方提供缓冲区）。
+3. **数据面**：定点采样、PCM/μ-law、WAV 容器、RLE 编码、5 个三进制位塞进 1 字节的混合进制打包。
+4. **可诊断**：整条链（事件 → 动作 → 素材库 → 总线）每一跳都带三值状态；静音必须给出第一处非 `Active` 的跳和原因码，而不是"没声音，重启试试"。
+
+配套 **Lean 4 形式化证明**：对"离散、可判定"的部分给出机器检查的定理；对连续声学、感知音质、硬件时序明确**不证明**，只写清假设边界。
+
+## 为什么不用现成的 C++ 中间件
+
+现有中间件（FMOD/Wwise 一类）强在编辑器与内容工作流，但它们的底座通常带着这些结构性问题：
+
+| 问题 | 后果 | yue 的对应设计 |
+| --- | --- | --- |
+| 对象图 + 虚函数 + RTTI | 实时路径不可预测，缓存不友好 | 拓扑在编译期固定，热路径是数组下标与纯函数 |
+| 隐式分配、隐式锁 | 偶发卡顿，难复现 | 热路径零分配；并发靠消息边界，不共享可变状态 |
+| 浮点累加顺序不固定 | 同一工程不同机器渲染结果不同 | Q1.30 整数、按 id 升序、`i64` 累加，逐样本可复现 |
+| 素材以路径/名字为身份 | 改名/移动/重复素材导致引用失效 | 内容哈希是唯一身份，清单可去重、可校验 |
+| 编码器/状态机无形式边界 | 边界条件靠 QA 撞 | 状态机穷举；无损路径有随机化往返测试（Lean 证明待补） |
+| "没声音"不可诊断 | 只能猜 | 三值诊断 + 原因码 + 第一处故障跳 |
+
+不追求"功能更多"，追求**每一层都能被验证、被对拍、被解释**。
+
+## 仓库结构
+
+14 个 crate，零第三方运行时依赖（`Cargo.lock` 里只有本仓库成员）：
+
+| crate | 职责 | 关键不变量 |
+| --- | --- | --- |
+| `yue-core` | Q1.30 定点、饱和、三值状态、原因码、证据 | `Q31` 范围 `[-ONE, ONE]`，`ONE = 2^30` |
+| `yue-pcm` | i16 ↔ f32、量化、抖动、μ-law | 量化误差有界，μ-law 往返误差有界 |
+| `yue-time` | 分数速度、小节/拍/样本换算 | `bar_of_sample(sample_at(b)) == b`（ceil 语义） |
+| `yue-filt` | Biquad、单极点、RBJ 低通 | 稳定三角形 `|a2| < 1 && |a1| < 1 + a2` |
+| `yue-fft` | DFT、基 2 FFT、卷积 | `ifft(fft(x)) == x`（浮点容差内） |
+| `yue-codec` | 16-bit PCM WAV、RLE | `decode_rle(encode_rle(x)) == x` |
+| `yue-graph` | 图编译、拓扑序、延迟传播、PDC | 无环；每条输入的到达时刻可计算 |
+| `yue-mix` | 总线求和、饱和、分段一致 | 结果与输入顺序无关；分段拼接与整段一致 |
+| `yue-voice` | 语音池、虚拟化、抢占 | 只抢严格更低优先级；活动数不超过上限 |
+| `yue-event` | 四状态三命令状态机 | 只有 `Start` 能进入 `Playing`；`Stop` 永不起播 |
+| `yue-bank` | SHA-256、清单、内容身份、去重率 | 相同内容只有一个身份；清单可往返 |
+| `yue-doctor` | 链路诊断与解释 | 返回第一处非 `Active` 跳，不吞原因 |
+| `yue-cli` | `hash` / `info` / `render` / `doctor` | 真实进程端到端测试 |
+| `yue-conformance` | 随机化一致性测试（只承载 `tests/`） | 固定种子、可复现 |
+
+`proofs/` 是独立的 Lean 4 工程（`lake build`），与 Rust 实现共享同一套语义定义，不共享代码。
+
+## 快速开始
+
+```bash
+# 需要 Rust 1.85+（仓库带 rust-toolchain.toml）
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
+
+# 命令行
+cargo run -p yue-cli -- render /tmp/tone.wav --rate 48000 --freq 440 --secs 1.0 --amp 0.5
+cargo run -p yue-cli -- info /tmp/tone.wav
+cargo run -p yue-cli -- hash /tmp/tone.wav
+cargo run -p yue-cli -- doctor
+
+# 形式化证明（需要 elan）
+cd proofs && lake build
+```
+
+`doctor` 的输出形如：
+
+```
+silent at bank:ui: unknown (BankNotLoaded)
+first non-active hop: bank:ui (Unknown(BankNotLoaded))
+```
+
+## 形式化证明
+
+`proofs/` 当前 5 个模块、26 个定理，全部 `lake build` 通过，无 `sorry`、无自定义 `axiom`：
+
+- `Yue.Basic`：`absLe` 抽象、两路/三路求和的界、削波边界与幂等。
+- `Yue.Mix`：饱和加法交换律、任意长度总线累加器的输出恒在 `[-ONE, ONE]`。
+- `Yue.State`：只有 `Start` 能进入 `Playing`，`Stop` 永不起播，`Tick` 只把 `Stopping` 送到 `Stopped`。
+- `Yue.Doctor`：全 `Active` 的非空链诊断为 `audible`；链首 `Inactive` 精确停在链首。
+- `Yue.Pack`：`3^5 = 243 ≤ 256`，任意 `< 243` 的字节可无损展开成 5 个三进制位。
+
+证明覆盖的是**整数抽象模型**，不是浮点实现本身。哪些证了、哪些没证、假设是什么，逐条写在 [`docs/proofs/THEOREMS.md`](docs/proofs/THEOREMS.md)。简版边界：
+
+- 证了：定点范围、削波、求和界、状态机不变量、诊断首故障、三进制打包可逆。
+- 没证：f32 与 Q31 的逐位精化、连续声波/房间声学、感知音质、真实硬件时序、FFT 浮点误差界。
+
+## 与"物理音频"项目的兼容
+
+`yue` 不实现物理建模。它把物理侧的输出当作**事件流**：一条 `Impulse` 携带时刻、位置、法线、能量、材质 id，`yue` 负责把它变成可混音的样本并保留来源。
+
+接口契约、版本化 C ABI 草案、golden impulse 测试向量、以及向对方仓库提 PR 的步骤，见 [`docs/integration/PHYS-AUDIO.md`](docs/integration/PHYS-AUDIO.md)。当前只承诺 **C0 数据契约**；C1 离线桥与 C2 实时回调要等双方测试向量对齐后再谈。
+
+## 状态与路线
+
+当前是 **M0：可验证的底座**。
+
+- [x] 14 个 crate，101 个测试（含 7 个随机化一致性套件 + 6 个 CLI 端到端用例）
+- [x] `forbid(unsafe_code)`、`missing_docs`、workspace 统一 lint
+- [x] Lean 4 证明工程可编译，26 个定理
+- [x] CI：格式、clippy、测试、文档、证明、仓库治理
+- [ ] M1：`yue-bank` 接入真实内容寻址存储（对象存储/本地 CAS），清单签名
+- [ ] M2：`yue-graph` 支持多速率与 PDC 的完整图执行器
+- [ ] M3：`yue-codec` 增加 Opus 级帧编码的**接口**（不引入第三方实现）
+- [ ] M4：物理音频 C1 离线桥 + 双方的 golden 向量对拍
+
+路线图只写"下一步能验证什么"，不写"对标某商业产品"。
+
+## 非目标
+
+- 不做模型：没有推理、没有神经网络、没有生成。
+- 不做前端：没有编辑器、没有时间轴 UI、没有 Inspector。
+- 不做 DAW：不抢宿主，不做工程文件格式。
+- 不托管素材：仓库里没有 `.wav/.flac/.mp3/.ogg/.opus`，只有哈希与测试用的小向量。
+- 不抄第三方：零运行时依赖；算法自己实现，出处写在文档里。
+
+## 治理
+
+- 贡献流程：[`CONTRIBUTING.md`](CONTRIBUTING.md)
+- 决策与兼容承诺：[`GOVERNANCE.md`](GOVERNANCE.md)
+- 安全与威胁模型：[`SECURITY.md`](SECURITY.md)
+- 给 AI/自动化代理的仓库规则：[`AGENTS.md`](AGENTS.md)
+- 变更记录：[`CHANGELOG.md`](CHANGELOG.md)
+
+## 许可
+
+双许可：Apache-2.0 OR MIT。你可以任选其一。
+
+`yue` 这个名字取自"乐"，但仓库里没有乐器、没有乐谱、没有音频素材——只有让音频**可被验证地流动**的底层代码。
