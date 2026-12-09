@@ -1,0 +1,29 @@
+name: Typo fix
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Replace garbled characters
+        run: |
+          sed -i 's/拒绕/拒绝/g; s/包袏/包袱/g; s/饣死/饿死/g' $(git ls-files '*.md')
+          git diff --stat
+      - name: Commit and push
+        run: |
+          if git diff --quiet; then
+            echo "nothing to fix"
+            exit 0
+          fi
+          git config user.name "yue-bot"
+          git config user.email "yue-bot@users.noreply.github.com"
+          git add -A
+          git commit -m "docs: fix garbled characters"
+          git push
