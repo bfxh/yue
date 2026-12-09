@@ -1,0 +1,272 @@
+//! 编解码 M0：16-bit PCM WAV 的最小读写，加一个可逆的 RLE 容器。
+//!
+//! 这里只做「可逆」这件事：`decode(encode(x)) == x` 是硬约束。
+//! Rust 侧用随机化测试覆盖；Lean 侧尚未建模这条往返（见 docs/proofs/THEOREMS.md）。
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+use std::fmt;
+use std::fs;
+use std::path::Path;
+
+/// 编解码错误。
+#[derive(Debug, PartialEq, Eq)]
+pub enum CodecError {
+    /// 文件太短或不是 RIFF/WAVE。
+    NotWav,
+    /// 不支持的格式（非 PCM、非 16 bit、声道数不在 1..=2）。
+    Unsupported,
+    /// 数据块长度不是帧长的整数倍。
+    RaggedData,
+    /// RLE 魔数不对。
+    BadMagic,
+    /// RLE 跑长之和与头部计数不一致。
+    BadLength,
+    /// IO 错误（只保留错误串，避免把 std 类型泄进 API）。
+    Io(String),
+}
+
+impl fmt::Display for CodecError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotWav => write!(f, "not a RIFF/WAVE file"),
+            Self::Unsupported => write!(f, "unsupported WAV format"),
+            Self::RaggedData => write!(f, "ragged data chunk"),
+            Self::BadMagic => write!(f, "bad RLE magic"),
+            Self::BadLength => write!(f, "bad RLE length"),
+            Self::Io(e) => write!(f, "io error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for CodecError {}
+
+/// 一段 16-bit PCM。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wav {
+    /// 采样率。
+    pub sample_rate: u32,
+    /// 声道数（1 或 2）。
+    pub channels: u16,
+    /// 交错样本。
+    pub samples: Vec<i16>,
+}
+
+impl Wav {
+    /// 帧数。
+    #[must_use]
+    pub fn frames(&self) -> usize {
+        if self.channels == 0 {
+            0
+        } else {
+            self.samples.len() / usize::from(self.channels)
+        }
+    }
+
+    /// 时长（秒）。
+    #[must_use]
+    pub fn duration_secs(&self) -> f64 {
+        if self.sample_rate == 0 {
+            0.0
+        } else {
+            self.frames() as f64 / f64::from(self.sample_rate)
+        }
+    }
+}
+
+/// 读 WAV。
+pub fn read_wav(path: impl AsRef<Path>) -> Result<Wav, CodecError> {
+    let bytes = fs::read(path).map_err(|e| CodecError::Io(e.to_string()))?;
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(CodecError::NotWav);
+    }
+    let mut pos = 12usize;
+    let mut fmt: Option<(u16, u16, u32)> = None;
+    let mut data: Option<&[u8]> = None;
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        let size = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
+        let body = pos + 8;
+        if body + size > bytes.len() {
+            break;
+        }
+        if id == b"fmt " {
+            if size < 16 {
+                return Err(CodecError::Unsupported);
+            }
+            let tag = u16::from_le_bytes([bytes[body], bytes[body + 1]]);
+            let channels = u16::from_le_bytes([bytes[body + 2], bytes[body + 3]]);
+            let rate = u32::from_le_bytes([
+                bytes[body + 4],
+                bytes[body + 5],
+                bytes[body + 6],
+                bytes[body + 7],
+            ]);
+            let bits = u16::from_le_bytes([bytes[body + 14], bytes[body + 15]]);
+            if tag != 1 || bits != 16 || !(1..=2).contains(&channels) {
+                return Err(CodecError::Unsupported);
+            }
+            fmt = Some((channels, bits, rate));
+        } else if id == b"data" {
+            data = Some(&bytes[body..body + size]);
+        }
+        pos = body + size + (size & 1);
+    }
+    let (channels, _, sample_rate) = fmt.ok_or(CodecError::Unsupported)?;
+    let raw = data.ok_or(CodecError::Unsupported)?;
+    if raw.len() % (usize::from(channels) * 2) != 0 {
+        return Err(CodecError::RaggedData);
+    }
+    let samples = raw
+        .chunks_exact(2)
+        .map(|c| i16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    Ok(Wav {
+        sample_rate,
+        channels,
+        samples,
+    })
+}
+
+/// 写 WAV（16-bit PCM）。
+pub fn write_wav(path: impl AsRef<Path>, wav: &Wav) -> Result<(), CodecError> {
+    let data_len = wav.samples.len() * 2;
+    let mut out = Vec::with_capacity(44 + data_len);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&((36 + data_len) as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&wav.channels.to_le_bytes());
+    out.extend_from_slice(&wav.sample_rate.to_le_bytes());
+    let byte_rate = wav.sample_rate * u32::from(wav.channels) * 2;
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&(wav.channels * 2).to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data_len as u32).to_le_bytes());
+    for &s in &wav.samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    fs::write(path, out).map_err(|e| CodecError::Io(e.to_string()))
+}
+
+/// RLE 编码：`YRL1 | count(u32) | (run(u16), value(i16))*`。
+#[must_use]
+pub fn encode_rle(xs: &[i16]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"YRL1");
+    out.extend_from_slice(&(xs.len() as u32).to_le_bytes());
+    let mut i = 0;
+    while i < xs.len() {
+        let mut run = 1u16;
+        while i + usize::from(run) < xs.len() && xs[i] == xs[i + usize::from(run)] && run < u16::MAX
+        {
+            run += 1;
+        }
+        out.extend_from_slice(&run.to_le_bytes());
+        out.extend_from_slice(&xs[i].to_le_bytes());
+        i += usize::from(run);
+    }
+    out
+}
+
+/// RLE 解码。
+pub fn decode_rle(bytes: &[u8]) -> Result<Vec<i16>, CodecError> {
+    if bytes.len() < 8 || &bytes[0..4] != b"YRL1" {
+        return Err(CodecError::BadMagic);
+    }
+    let count = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    let mut out = Vec::with_capacity(count);
+    let mut pos = 8usize;
+    while pos + 4 <= bytes.len() {
+        let run = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]);
+        let value = i16::from_le_bytes([bytes[pos + 2], bytes[pos + 3]]);
+        if run == 0 {
+            return Err(CodecError::BadLength);
+        }
+        out.extend(std::iter::repeat_n(value, usize::from(run)));
+        pos += 4;
+    }
+    if out.len() != count {
+        return Err(CodecError::BadLength);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!("yue-test-{}-{name}", std::process::id()));
+        p
+    }
+
+    #[test]
+    fn wav_roundtrip() {
+        let wav = Wav {
+            sample_rate: 48_000,
+            channels: 2,
+            samples: (0..200).map(|i| (i as i16) * 7 - 700).collect(),
+        };
+        let path = tmp("rt.wav");
+        write_wav(&path, &wav).unwrap();
+        let back = read_wav(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        assert_eq!(back, wav);
+        assert_eq!(back.frames(), 100);
+    }
+
+    #[test]
+    fn wav_rejects_non_wav() {
+        let path = tmp("bad.bin");
+        fs::write(&path, b"not a wav at all").unwrap();
+        let r = read_wav(&path);
+        let _ = fs::remove_file(&path);
+        assert_eq!(r, Err(CodecError::NotWav));
+    }
+
+    #[test]
+    fn rle_roundtrip_random() {
+        let mut s = 7u32;
+        let xs: Vec<i16> = (0..500)
+            .map(|_| {
+                s = s.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                ((s >> 16) as i16).wrapping_rem(5)
+            })
+            .collect();
+        let encoded = encode_rle(&xs);
+        assert_eq!(decode_rle(&encoded).unwrap(), xs);
+    }
+
+    #[test]
+    fn rle_roundtrip_all_equal() {
+        let xs = vec![-3i16; 1_000];
+        let encoded = encode_rle(&xs);
+        assert!(encoded.len() < 8 + 5 * 4);
+        assert_eq!(decode_rle(&encoded).unwrap(), xs);
+    }
+
+    #[test]
+    fn rle_roundtrip_empty_and_single() {
+        assert!(decode_rle(&encode_rle(&[])).unwrap().is_empty());
+        assert_eq!(decode_rle(&encode_rle(&[42])).unwrap(), vec![42]);
+    }
+
+    #[test]
+    fn rle_rejects_bad_magic_and_length() {
+        assert_eq!(decode_rle(b"XXXX"), Err(CodecError::BadMagic));
+        let mut bad = encode_rle(&[1, 1, 1]);
+        bad[4] = 9; // 计数改成 9
+        assert_eq!(decode_rle(&bad), Err(CodecError::BadLength));
+    }
+}
