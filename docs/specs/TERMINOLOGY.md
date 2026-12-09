@@ -30,7 +30,7 @@
 | `ParamUnresolved` | `param_unresolved` | 参数没解析出来 |
 | `BusUnreachable` | `bus_unreachable` | 总线在图上不可达 |
 | `DeviceClosed` | `device_closed` | 设备没开 |
-| `VoiceStarved` | `voice_starved` | 语音池被饣死 |
+| `VoiceStarved` | `voice_starved` | 语音池被饿死 |
 
 规则：
 
