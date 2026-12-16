@@ -114,7 +114,7 @@ Lean 模块 `proofs/Yue/Adpcm.lean`（5 条定理）：
 - `nextStepIndex_le_max`：当前步长索引 `≤ 88` 时，下一索引仍 `≤ 88`（下界由 `Nat` 保证）。
 - `nextStepIndex_zero_low` / `nextStepIndex_max_high`：索引 0 遇负增量钳在 0、索引 88 遇正增量钳在 88。
 
-Lean 模块 `proofs/Yue/Wire.lean`（18 条定理）：
+Lean 模块 `proofs/Yue/Wire.lean`（28 条定理）：
 
 - `fromLE_leBytesAux_lt`、`fromLE_leBytesAux_two` / `fromLE_leBytesAux_four`：任意 `x < 256^n` 的 `n` 字节小端往返，以及 16/32 位特例。
 - `leBytesAux_length` / `beBytesAux_length`：小端与大端字节表长度恰为 `n`。
@@ -122,6 +122,10 @@ Lean 模块 `proofs/Yue/Wire.lean`（18 条定理）：
 - `takeN_append_length` / `dropN_append_length` / `takeFieldLE_leBytes_concat` / `takeFieldBE_beBytes_concat`：切下字段后剩余字节还原，切回小端/大端字段值。
 - `decodeFieldsLE_encode` / `decodeFieldsBE_encode`：所有值小于 `256^宽度` 时字段串编解码逐字段还原。
 - `yla1_prefix_widths_sum` / `yla1_prefix_bytes_eq` / `yla1_header_bytes_eq`：字段宽度和 22、前缀 22、固定头部总长 26。
+- `encodeFieldsLE_length`：字段串编码长度等于各字段宽度之和。
+- `abiV1_widths_sum` / `abiV1_bytes_eq` / `abiV1_offsets_eq`：C1 64 字节结构体字段宽度和 64、累计偏移 `[0,4,8,16,28,40,44,48,52,64]`。
+- `abiV1_decode_encode` / `abiV1_encode_length`：9 个 C1 字段按宽度小端串接后逐字段还原，合法字段串长度恰为 64。
+- `leBytesAux_zero` / `fromLE_replicate_zero` / `fromLE_eq_zero_iff` / `leBytesAux_eq_zero_iff`：零值字节编码为全零、全零字节还原为零、每字节 `< 256` 时小端还原为零当且仅当全零（模型 `reserved0`/`reserved1` 全零校验）。
 
 **没有证明**：完整 `u8` 数组布局与 Rust `Vec`/切片实现精化、`to_le_bytes`/`from_le_bytes` 逐位精化、CRC32 多项式与检错性质、错误预检无副作用与错误优先级、外部工厂实现、IMA 预测器/步长表的数值误差界、音频失真或 SNR、`i16` 饱和路径，以及任何 Opus 位流性质。
 

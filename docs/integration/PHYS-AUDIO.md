@@ -23,7 +23,7 @@
 | 级别 | 内容 | 状态 |
 | --- | --- | --- |
 | C0 | 数据契约：JSONL 事件格式 + 字段语义 + golden 向量 | 本文定义；`yue-phys` 已实现解析与拒绝规则并通过自测；待对方确认 |
-| C1 | 离线桥：同一组事件，双方各渲染一段 WAV，逐样本对拍；64 字节结构体字节解码 | `yue` 侧离线桥、golden 与自测已实现（见 `docs/specs/PHYS.md`）；与 PHYS-AUDIO 实际仓库的联合对拍待做 |
+| C1 | 离线桥：同一组事件，双方各渲染一段 WAV，逐样本对拍；64 字节结构体字节解码 | `yue` 侧离线桥、golden、64 字节 ABI 解码的自测与整数布局模型（`Yue.Wire`）已实现（见 `docs/specs/PHYS.md`）；与 PHYS-AUDIO 实际仓库的联合对拍待做 |
 | C2 | 实时回调：共享时钟、逐块回调、固定延迟 | 不做（短期） |
 
 先做 C0。C0 不需要函数调用、不需要链接、不需要 ABI 兼容，最容易达成一致。C1 在 C0 之后启用，且目前只在 `yue` 侧实现，**不声称双方已对齐**。
@@ -134,11 +134,13 @@ C0 阶段不要求渲染一致，只要求**双方都能解析同一份 JSONL，
 
 ## 向 PHYS-AUDIO 提 PR 的步骤
 
-1. 在对方仓库开 issue：贴本文链接，说明只提 **C0**，不改物理代码。
+提交材料已经备好并自测：独立契约文本 [`docs/interop/yue-c0.md`](../interop/yue-c0.md)、5 个 JSONL golden 与最小校验脚本在 `interop/phys-c0/`，去向与 issue/PR 草稿见 [`docs/interop/README.md`](../interop/README.md)。以下是提交流程（**尚未实际提交**）：
+
+1. 在对方仓库开 issue：贴 `docs/interop/yue-c0.md` 链接与 `docs/interop/README.md` 里的 issue 草稿，说明只提 **C0**，不改物理代码。
 2. PR 内容：
-   - `docs/interop/yue-c0.md`（本文的 C0 节，去掉 yue 内部细节）；
-   - `tests/golden/impulse_unit.jsonl`、`impulse_delayed.jsonl`、`impulse_bad_normal.jsonl`；
-   - 一个最小解析脚本（语言随对方仓库），只做"解析 + 校验 + 拒绝非法"，不渲染。
+   - `docs/interop/yue-c0.md`（已写好，独立 C0 文本，不含 yue 内部细节）；
+   - `tests/golden/impulse_{unit,delayed,double,silent,bad_normal}.jsonl`（来自 `interop/phys-c0/golden/`，与 `crates/yue-conformance/tests/golden/phys/*/events.jsonl` 逐字节一致）；
+   - `scripts/validate_c0.py`（来自 `interop/phys-c0/validate_c0.py`，最小解析脚本，只做“解析 + 校验 + 拒绝非法”，不渲染；`--self-test` 覆盖 5 个 golden）。
 3. PR 描述里写清：`yue` 是下游消费者且仓库已有 `crates/yue-phys` 参考桥与 golden 向量；不要求对方引入 Rust 代码。
 4. 对方合并后，两方用同一组 golden 运行 `yue phys render` / `yue phys compare` 完成联合对拍并记录报告；联合对拍通过前不把 C1 标为“双方已对齐”。
 5. 若对方拒绝 C0 字段（例如坚持用焦耳而不是归一化能量），以对方为准改本文，版本升到 `v=2`，不复用 `v=1`。
