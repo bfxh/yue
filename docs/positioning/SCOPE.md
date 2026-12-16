@@ -20,7 +20,7 @@
 - 总线求和、语音池、虚拟化、抢占。
 - 事件状态机与三值诊断、原因码。
 - 内容寻址清单、SHA-256、HMAC-SHA256 清单签名、去重率、本地内容寻址存储（Local CAS）、远端对象存储抽象（`ObjectBackend`）与带 SHA-256 校验的推拉/清单同步、纯 std HTTP/1.1 后端（明文，TLS 由外部代理）。
-- 与 PHYS-AUDIO 的 C0 数据契约（`manifest.json`/JSONL 事件解析与拒绝）与 C1 `yue` 侧离线参考桥（`yue-phys`：参考脉冲渲染、64 字节 ABI 笔试解码、WAV 对拍与 golden 自测）；不包含物理建模或 C2 实时回调。
+- 与 PHYS-AUDIO 的 C0 数据契约（`manifest.json`/JSONL 事件解析与拒绝）与 C1 `yue` 侧离线参考桥（`yue-phys`：参考脉冲渲染、64 字节 ABI 笔试解码、WAV 对拍、golden 自测与 ABI 整数布局的 Lean 模型）；C0 提案材料位于 `docs/interop/` 与 `interop/phys-c0/`（尚未提交对方仓库）；不包含物理建模或 C2 实时回调。
 - 上述所有环节的 Lean 4 定理、随机化一致性测试、CLI 端到端测试。
 
 ## 不收（out of scope）

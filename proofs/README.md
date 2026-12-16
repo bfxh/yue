@@ -7,7 +7,7 @@ cd proofs
 lake build          # 首次会下载 Lean 4.36.0
 ```
 
-当前 15 个模块、102 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
+当前 15 个模块、112 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
 
 ## 目录
 
@@ -29,7 +29,7 @@ proofs/
     ├── Remote.lean     # 远端拉取键值模型（不覆盖、清单命中后本地存在）
     ├── Frame.lean      # 固定帧长分包往返与 32 位序号回绕
     ├── Adpcm.lean      # nibble 打包往返与 IMA 步长索引上下界
-    ├── Wire.lean       # 小端/大端字节表往返、字段串串联编解码精化、22/26 字段宽度
+    ├── Wire.lean       # 小端/大端字节表往返、字段串串联编解码精化、YLA1 22/26 宽度、C1 64 字节 ABI 布局与保留零
     ├── Graph.lean      # PDC 补齐与多速率 ceil 分块恒等式
     └── Resample.lean   # 多相重采样相位/中心调度、总输出数与 ceil 延迟取整代数
 ```
@@ -69,6 +69,7 @@ proofs/
 17. **`Nat.div_lt_of_lt_mul` 期望 `m < n * k` 且除数是第一个因子**：证 `fromLE_leBytesAux_lt` 时 `Nat.pow_succ` 给出 `256 ^ n * 256`，直接传给 `Nat.div_lt_of_lt_mul` 会因参数顺序报类型不匹配；先用 `Nat.mul_comm` 改成 `256 * 256 ^ n` 再应用。末尾用 `Nat.div_add_mod x 256` 与 `omega` 收尾，避免手推乘除交换。
 
 18. **多参数递归函数把结构递归放在第一个列表参数上**：`decodeFieldsLE` 若同时对两个列表参数做模式匹配，Lean 会为第二个参数生成带 `x = [] → False` 证明参数的 `brecOn` 等式，`simp [decodeFieldsLE]` 无法化简目标；改成只匹配第一个参数（`[]` / `w :: ws`），把空字节判断写成 `if bytes.isEmpty then some [] else none`，等式就干净了。另外 `simp only` 不会自动补 `List.length_nil`，`fromBE [b]` 这类式子直接 `simp [fromBE, fromLE, Nat.mul_comm, Nat.add_comm]` 更稳。
+19. **`simp` 多余参数与未使用绑定会报 warning**：`simp [encodeFieldsLE, leBytesAux_length, ih, Nat.add_comm]` 里 `Nat.add_comm` 若没被用到会触发 `unusedSimpArgs`；证明可编译但会留警告。去掉多余参数、把未使用的假设参数整个删掉（而不是留作隐式）可保持 `lake build` 零警告。`fieldOffsets abiV1Widths = [...]` 这类闭式列表等式直接用 `by decide` 最稳。
 
 ## 加新定理的流程
 
