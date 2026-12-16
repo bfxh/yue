@@ -61,6 +61,10 @@ version = "0.1.0"
 [[package]]
 name = "yue-graph"
 version = "0.1.0"
+dependencies = [
+ "yue-core",
+ "yue-mix",
+]
 
 [[package]]
 name = "yue-mix"
