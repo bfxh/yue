@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **14 个模块、84 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **15 个模块、89 个定理**。
 
 ## 逐条清单
 
@@ -201,6 +201,20 @@ x >  ONE →  ONE
 
 该模块只覆盖 nibble 打包往返与步长索引上下界；不建模预测器累加、`i16` 饱和、步长表数值、误差/信噪比、`YLA1` 容器、CRC32 或 trait 适配器。
 
+### `Yue/Wire.lean`（5 条）
+
+模型：`leBytesAux n x` 每次取 `x % 256` 并从 `x / 256` 继续，产出最多 `n` 个小端字节（低位在前）；`fromLE` 以 `b % 256 + 256 * fromLE rest` 还原为 `Nat`。另定义 `yla1PrefixBytes` 为 9 个字段宽度之和、`yla1HeaderBytes = yla1PrefixBytes + 4`。
+
+| 定理 | 内容 |
+| --- | --- |
+| `fromLE_leBytesAux_lt` | 对所有 `n x`，`x < 256 ^ n` 时 `fromLE (leBytesAux n x) = x` |
+| `fromLE_leBytesAux_two` | 16 位无符号值（`x < 65536`）的 2 字节小端往返 |
+| `fromLE_leBytesAux_four` | 32 位无符号值（`x < 4294967296`）的 4 字节小端往返 |
+| `yla1_prefix_bytes_eq` | `YLA1` 前缀字段宽度之和为 22 |
+| `yla1_header_bytes_eq` | `YLA1` 固定头部总长度（前缀 + CRC32）为 26 |
+
+该模块只覆盖数值的小端字节表往返与字段宽度算术；不建模 `u8` 字节数组、切片越界检查、CRC32 多项式与检错性质、`Vec` 实现、错误优先级或无副作用语义。
+
 ## 模型与实现的差异（必须读）
 
 这些定理证明的是 **Lean 的抽象模型**，不是 Rust 代码本身。没有做"精化证明"的地方，一条条列在这里：
@@ -222,8 +236,9 @@ x >  ONE →  ONE
 | `Resample.phaseAt` / `centerAt` / `outCount` / `latencyOut`（`Nat`） | `yue_resample::Resampler` 与 `yue_graph` 的 FIR 边（`u32`/`u64`、Q31 `i32`、`i128` 累加、固定环形历史、Blackman-windowed sinc 系数、`pending` 输出队列） | 只建模有理位置调度（相位/整数中心/周期/单调）、总输出数代数与 `ceil` 延迟取整的次可加性；未建模系数生成与 `sin_pi` 浮点逼近、Q31 量化、`i128` 累加/舍入/饱和、环形缓冲/`pending` 索引、`process_into`/`flush_into` 状态机、跨块消费与 PDC 的逐样本精化、错误预检与 `u64`/`u128` 溢出；频响/混叠/群延迟/量化误差没有解析界 | **无** |
 | `Frame.splitFuel` / `splitFrames` / `nextIndex`（`List α`、`Nat`） | `yue_codec::frame::{PcmFrameEncoder, PcmFrameDecoder}`（`Vec<u8>`、小端 `u8`/`u16`/`u32`、CRC32、`samples_per_channel` 上限） | 只建模固定容量分块拼接与 32 位序号回绕；未建模 `YFR1` 字节头与字段偏移、长度/配置/保留字节校验、CRC32 多项式与检错性质、`Vec` 追加与截断、错误时不改输出缓冲/不推进序号、trait 对象或后端编码器 | **无** |
 | `Adpcm.packNibbles` / `unpackNibbles` / `nextStepIndex`（`List Nat`、`Nat`） | `yue_codec::adapter::{ImaAdpcmBackend, LossyEncoder, LossyDecoder}`（`Vec<u8>`、`i32` 预测器、`i16` 饱和、`YLA1` 头与 CRC32、错误阶段映射） | 只建模 nibble 打包往返与步长索引上下界；未建模预测器/步长表数值、饱和、`Vec` 实现与模型精化、`YLA1` 字节头、CRC32、错误预检无副作用、trait 适配器或 Opus 位流 | **无** |
+| `Wire.leBytesAux` / `fromLE` / `yla1PrefixBytes` / `yla1HeaderBytes`（`Nat`、`List Nat`） | `yue_codec::lossy_wire::{encode_prefix, encode_header, read_header, check_packet_len, ...}`（`[u8; 22]`/`[u8; 26]`、`u8`/`u16`/`u32` 小端、`checked_add`、CRC32） | 只建模数值的小端字节表往返（含 2/4 字节特例）与字段宽度和 22/26；未建模 Rust `to_le_bytes` / `from_le_bytes` 逐位精化、切片边界与错误返回、CRC32 多项式、校验顺序、`FrameError` 变体或外部后端工厂 | **无** |
 
-因此，README 里只说"84 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"89 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。
@@ -241,7 +256,7 @@ x >  ONE →  ONE
 - Biquad 稳定判据与复极点位置的等价性（Rust 的 `is_stable` 是判据，不是定理）。
 - RLE 的字节容器、长度头与 65535 游程上限（Lean 只证列表级 `expand (runs xs) = xs`；字节层由 500 组随机往返测试覆盖）。
 - 帧容器的 `YFR1` 字节头、小端字段、CRC32 检错与 `samples_per_channel` 上限（Lean 只证列表级固定帧长分块往返与 32 位序号回绕）；CRC32 不是密码学完整性，也没有 Opus 位流、有损压缩或丢包补偿音质模型。
-- 有损适配容器 `YLA1` 的字节头、字段校验、CRC32 与后端错误映射；IMA ADPCM 的预测器/步长表数值精度、量化失真/SNR、`i16` 饱和路径与跨平台位流精化（Lean 只证 nibble 打包往返与步长索引上下界）；不实现也不证明任何 Opus 位流兼容性。
+- 有损适配容器 `YLA1` 的完整字节数组布局、字段/长度校验顺序、CRC32 检错与错误预检无副作用（Lean 只证数值的小端字节表往返与 22/26 字段宽度算术，无 Rust 字节数组精化）；IMA ADPCM 的预测器/步长表数值精度、量化失真/SNR、`i16` 饱和路径与跨平台位流精化（Lean 只证 nibble 打包往返与步长索引上下界）；外部后端工厂实现；不实现也不证明任何 Opus 位流兼容性。
 - `Tempo::sample_at` 的完整 `beat`/`tick` 路径与 `i128` 缩放（Lean 只证 bar 边界模型）。
 - 图拓扑排序存在性、延迟传播、跨速率到达换算与执行器实现的精化（Rust 侧有随机 DAG 对拍与分块一致性测试；Lean 只证了 PDC 补齐与 `ceil` 分块望远镜恒等式，不含延迟线、重采样与缓冲区实现）。
 - 零阶保持重采样的频响、混叠与失真界；`yue-resample` 多相 FIR 的频响/阻带衰减/混叠/群延迟/量化误差界、跨平台系数确定性与流式实现精化（Lean 只证了相位/中心调度、总输出数代数与 `ceil` 延迟取整充足性，不证图执行器 `pending` 队列与 PDC 精化）。
@@ -260,7 +275,7 @@ x >  ONE →  ONE
 4. 时间任意 `beat`/`tick` 与 `i128` 路径；RLE 字节层与 65535 拆分。
 5. 本地 CAS 的字节层布局与文件系统操作细化；远端对象存储的 HTTP 传输与校验实现细化（键值层已由 `Yue.Remote` 覆盖）。
 6. 帧容器字节层与 CRC32 性质；`FrameEncoder`/`FrameDecoder` 的预检无副作用与参考实现的精化。
-7. 有损适配容器 `YLA1` 字节层与 CRC32；IMA ADPCM 预测器/步长表数值误差界与 `i16` 饱和精化（nibble 打包与索引上下界已由 `Yue.Adpcm` 覆盖）。
+7. 有损适配容器 `YLA1` 的完整字节数组精化、CRC32 与校验顺序；IMA ADPCM 预测器/步长表数值误差界与 `i16` 饱和精化（nibble 打包与索引上下界已由 `Yue.Adpcm` 覆盖；小端数值往返与 22/26 宽度算术已由 `Yue.Wire` 覆盖）。
 
 ## 为什么不用 Mathlib
 
