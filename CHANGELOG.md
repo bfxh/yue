@@ -6,6 +6,11 @@
 
 ### 新增
 
+- `yue-codec`：新增 `adapter` 模块（M3 适配层）：`LossyBackend` trait（`encode_payload`/`decode_payload`/`conceal_payload`/`reset_state`、`format`、`config`）、`BackendError`、`LossyEncoder<B>`/`LossyDecoder<B>`（实现 `FrameEncoder`/`FrameDecoder`，负责 `YLA1` 26 字节容器头、32 位序号回绕、CRC32、错误阶段映射与失败不污染调用方缓冲），以及内置 `ImaAdpcmBackend`（IMA ADPCM 4-bit、每声道预测器/步长索引、跨帧状态、纯整数确定性、`ceil(sample_count/2)` 载荷字节）。`FrameError` 新增 `Backend { stage, code }` 与 `BackendStage::{Encode, Decode, Conceal}`。不实现 Opus 位流，不引入第三方运行时；规范见 `docs/specs/ADAPTER.md`。
+- 测试：`yue-codec::adapter` 新增 11 个单元测试（载荷长度、静音精确往返、奇数样本补零、独立参考 nibble 对拍、逐帧往返、编码失败无副作用、解码错误映射与隔离、丢包补偿、`reset`、构造校验、截断/尾随拒绝）；`yue-conformance` 新增 `tests/frame_adapter.rs`（5 个用例：4 组独立 Python 参考 golden 码流与解码 PCM 逐字节对拍、60 组 Opus 类配置三帧正弦往返与 SNR 回归线、跨帧状态连续、丢包+篡改隔离、后端错误码/输出长度映射）；全仓共 204 个 `#[test]`。
+- Lean：新增 `Yue/Adpcm.lean`（5 条定理）——`unpack_pack_even`、`unpack_pack_odd`（合法 nibble 打包/拆包往返）、`nextStepIndex_le_max`、`nextStepIndex_zero_low`、`nextStepIndex_max_high`（步长索引钳在 `[0, 88]`）；全工程 14 个模块、84 条定理。
+- 规范：新增 `docs/specs/ADAPTER.md`（`YLA1` 线格式、后端 trait 契约、错误映射、IMA ADPCM 后端、形式化关系与测试覆盖）。
+
 - `yue-codec`：新增 `frame` 模块（M3 接口层）：`FrameConfig`（采样率/声道数/每声道帧长，`opus_class` 支持 8/12/16/24/48 kHz 与 2.5/5/10/20/40/60 ms 预设）、`FrameEncoder`/`FrameDecoder` trait、`FrameInfo`、`FrameError`，以及纯 std 未压缩 PCM16 参考实现 `PcmFrameEncoder`/`PcmFrameDecoder`。`YFR1` 帧格式固定 26 字节头（魔数/版本/格式/配置/32 位序号/载荷长度/CRC32），载荷为小端交错 `i16`；序号 `u32::MAX` 后回绕，严格校验连续性；编码/解码/静音补偿失败时不修改输出缓冲、不推进序号；`conceal_into` 为丢失帧追加静音并推进期待序号。本实现不实现 Opus 位流或有损压缩，规范见 `docs/specs/FRAME.md`。
 - 测试：`yue-codec::frame` 新增 8 个单元测试（CRC32 已知向量、配置校验与 `opus_class` 预设、逐帧往返、编码错尺寸/坏 CRC/乱序无副作用、畸形头部、静音补偿、`reset`/起始序号/`u32::MAX` 回绕）；`yue-conformance` 新增 `tests/frame_codec.rs`（2 个用例：60 组 Opus 类配置随机往返、随机丢包补偿与逐包篡改拒绝）；全仓共 188 个 `#[test]`。
 - Lean：新增 `Yue/Frame.lean`（4 条定理）——`splitFuel_flatten`、`splitFrames_flatten`（固定帧长分块拼接往返）、`nextIndex_step`、`nextIndex_wraps`（32 位帧序号不提前回绕、最大后归零）；全工程 13 个模块、79 条定理。
