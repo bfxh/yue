@@ -7,8 +7,13 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod remote;
 pub mod store;
 
+pub use remote::{
+    HttpRemote, ObjectBackend, PullOutcome, PushOutcome, RemoteError, RemoteStore, TransferReport,
+    DEFAULT_HTTP_TIMEOUT, DEFAULT_MAX_BODY_BYTES,
+};
 pub use store::{LocalStore, StoreError, StoredObject};
 
 use std::collections::HashSet;
