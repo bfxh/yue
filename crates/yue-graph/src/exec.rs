@@ -3,12 +3,13 @@
 //! 约定：
 //! - 每个节点的 `rate` 是相对图基准采样率的比例 `num/den`（采样数/基准样本）。
 //! - 节点的 `latency` 以**该节点自身采样率**的样本数计；执行器用延迟线真实延迟输出。
-//! - 边上的重采样为确定性的零阶保持（取 `floor(pos)` 源样本）：无额外群延迟，
-//!   但**不是**高质量抗混叠重采样器，质量重采样留给后续独立 crate。
+//! - 边重采样由 [`ResampleMode`] 选择：默认的 [`ResampleMode::ZeroOrderHold`] 为确定性
+//!   零阶保持（无额外群延迟、历史行为）；[`ResampleMode::PolyphaseFir`] 使用
+//!   `yue-resample` 的流式多相 FIR，并把因果前瞻 `half_len` 换算到目的节点域计入 PDC。
 //! - PDC：同一节点的输入先换算到目标节点采样域（向上取整），取最大值，短路径用
 //!   整数延迟补到该最大值。
-//! - 所有工作缓冲区在 [`Executor::prepare`] 中一次分配；[`Executor::process_block`]
-//!   不做堆分配，并用 `yue_mix::mix_into` 求和。
+//! - 所有工作缓冲区在 [`Executor::prepare`] / [`Executor::prepare_with_resampling`] 中一次分配；
+//!   [`Executor::process_block`] 不做堆分配，并用 `yue_mix::mix_into` 求和。
 
 #![forbid(unsafe_code)]
 
@@ -17,6 +18,7 @@ use std::fmt;
 
 use yue_core::ONE;
 use yue_mix::{mix_into, Contribution, MixError, MAX_VOICES};
+use yue_resample::{ResampleError, Resampler};
 
 /// 相对图基准采样率的有理速率：`num / den` 个节点样本对应 1 个基准样本。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -52,6 +54,25 @@ fn gcd(mut a: u32, mut b: u32) -> u32 {
         b = r;
     }
     a
+}
+
+fn gcd64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+/// 图边的重采样模式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResampleMode {
+    /// 确定性零阶保持：无额外延迟，保持 M2 早期行为。
+    ZeroOrderHold,
+    /// 流式多相 FIR 重采样：`yue-resample` 的窗函数 sinc，因果前瞻 `half_len`
+    /// 个源样本计入边延迟与 PDC；同速率边不插入重采样器。
+    PolyphaseFir,
 }
 
 /// 执行器支持的最小节点算子（刻意保持无状态、无 `dyn`）。
@@ -210,6 +231,20 @@ pub enum ExecError {
         /// 底层混音错误。
         error: MixError,
     },
+    /// 边多相 FIR 重采样器构造或运行失败。
+    Resample {
+        /// 目的节点（原始下标）。
+        node: usize,
+        /// 源节点（原始下标）。
+        input: usize,
+        /// `yue-resample` 返回的错误。
+        error: ResampleError,
+    },
+    /// 多相 FIR 边在目的块中缺少应有输出（内部因果不变量失效）。
+    ResampleUnderrun {
+        /// 目的节点（原始下标）。
+        node: usize,
+    },
 }
 
 impl fmt::Display for ExecError {
@@ -242,6 +277,12 @@ impl fmt::Display for ExecError {
                 write!(f, "source node {node} sample outside [-ONE, ONE]")
             }
             Self::Mix { node, error } => write!(f, "node {node} mix failed: {error}"),
+            Self::Resample { node, input, error } => {
+                write!(f, "edge {input}->{node} resample failed: {error}")
+            }
+            Self::ResampleUnderrun { node } => {
+                write!(f, "node {node} FIR resampler underrun")
+            }
         }
     }
 }
@@ -282,12 +323,65 @@ fn convert_arrival(arrival: u64, dst: Rate, src: Rate) -> Option<u64> {
     ceil_ratio(numer, denom)
 }
 
-/// 编译多速率执行图：校验、拓扑排序、延迟传播与 PDC 补齐。
+struct FirEdgePlan {
+    up: u32,
+    down: u32,
+    delay_dst: u64,
+}
+
+/// 计算一条边的多相 FIR 方案；同速率返回 `None`（不插入重采样器）。
+fn fir_edge_plan(src: Rate, dst: Rate) -> Result<Option<FirEdgePlan>, ResampleError> {
+    let numer = u64::from(dst.num) * u64::from(src.den);
+    let denom = u64::from(src.num) * u64::from(dst.den);
+    let g = gcd64(numer, denom);
+    let up64 = numer / g;
+    let down64 = denom / g;
+    if up64 == down64 {
+        return Ok(None);
+    }
+    if up64 > u64::from(u32::MAX) || down64 > u64::from(u32::MAX) {
+        return Err(ResampleError::RatioTooLarge {
+            up: u32::try_from(up64).unwrap_or(u32::MAX),
+            down: u32::try_from(down64).unwrap_or(u32::MAX),
+        });
+    }
+    let resampler = Resampler::new(up64 as u32, down64 as u32)?;
+    let half = resampler.latency_input_samples();
+    let delay_dst = ceil_ratio(
+        (half as u128) * u128::from(resampler.up()),
+        u128::from(resampler.down()),
+    )
+    .ok_or(ResampleError::PositionOverflow)?;
+    Ok(Some(FirEdgePlan {
+        up: resampler.up(),
+        down: resampler.down(),
+        delay_dst,
+    }))
+}
+
+/// 编译多速率执行图：校验、拓扑排序、延迟传播与 PDC 补齐（零阶保持边）。
 ///
 /// # Errors
 ///
 /// 空图、环、非法输入/速率/算子、扇入超限或延迟换算溢出时返回 [`ExecError`]。
 pub fn compile_exec(nodes: &[ExecNode], master: usize) -> Result<ExecCompiled, ExecError> {
+    compile_exec_with_resampling(nodes, master, ResampleMode::ZeroOrderHold)
+}
+
+/// 按指定边重采样模式编译多速率执行图。
+///
+/// [`ResampleMode::PolyphaseFir`] 会把每条异速率边的因果前瞻 `half_len` 源样本
+/// 换算到目的节点采样域（向上取整）并计入到达时刻与 PDC 补齐。
+///
+/// # Errors
+///
+/// 除 [`compile_exec`] 的错误外，FIR 重采样比例/系数表不受支持时返回
+/// [`ExecError::Resample`]。
+pub fn compile_exec_with_resampling(
+    nodes: &[ExecNode],
+    master: usize,
+    mode: ResampleMode,
+) -> Result<ExecCompiled, ExecError> {
     if nodes.is_empty() {
         return Err(ExecError::Empty);
     }
@@ -365,8 +459,21 @@ pub fn compile_exec(nodes: &[ExecNode], master: usize) -> Result<ExecCompiled, E
         let mut conv = Vec::with_capacity(nodes[i].inputs.len());
         let mut max_in = 0u64;
         for &j in &nodes[i].inputs {
-            let v = convert_arrival(arrival[j], dst, nodes[j].rate)
+            let mut v = convert_arrival(arrival[j], dst, nodes[j].rate)
                 .ok_or(ExecError::LatencyOverflow { node: i })?;
+            if mode == ResampleMode::PolyphaseFir {
+                let plan =
+                    fir_edge_plan(nodes[j].rate, dst).map_err(|error| ExecError::Resample {
+                        node: i,
+                        input: j,
+                        error,
+                    })?;
+                if let Some(plan) = plan {
+                    v = v
+                        .checked_add(plan.delay_dst)
+                        .ok_or(ExecError::LatencyOverflow { node: i })?;
+                }
+            }
             if v > max_in {
                 max_in = v;
             }
@@ -429,6 +536,64 @@ impl DelayLine {
 struct EdgeState {
     scratch: Vec<i32>,
     delay: DelayLine,
+    fir: Option<FirEdge>,
+}
+
+struct SampleRing {
+    buf: Vec<i32>,
+    head: usize,
+    len: usize,
+}
+
+impl SampleRing {
+    fn new(capacity: usize) -> Self {
+        debug_assert!(capacity > 0);
+        Self {
+            buf: vec![0; capacity],
+            head: 0,
+            len: 0,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn capacity(&self) -> usize {
+        self.buf.len()
+    }
+
+    fn push_slice(&mut self, data: &[i32]) -> bool {
+        if data.len() > self.capacity() - self.len {
+            return false;
+        }
+        for &x in data {
+            let idx = (self.head + self.len) % self.capacity();
+            self.buf[idx] = x;
+            self.len += 1;
+        }
+        true
+    }
+
+    fn pop(&mut self) -> Option<i32> {
+        if self.len == 0 {
+            return None;
+        }
+        let x = self.buf[self.head];
+        self.head += 1;
+        if self.head == self.capacity() {
+            self.head = 0;
+        }
+        self.len -= 1;
+        Some(x)
+    }
+}
+
+struct FirEdge {
+    resampler: Resampler,
+    fresh: Vec<i32>,
+    pending: SampleRing,
+    delay_dst: u64,
 }
 
 /// 预分配好的多速率图执行器。
@@ -450,6 +615,15 @@ pub struct Executor {
     max_base_block: usize,
     base_pos: u64,
     master_rank: usize,
+    mode: ResampleMode,
+}
+
+fn fir_fresh_capacity(max_src_len: usize, up: u32, down: u32) -> Option<usize> {
+    let numer = u128::try_from(max_src_len)
+        .ok()?
+        .checked_mul(u128::from(up))?;
+    let cap = usize::try_from(ceil_ratio(numer, u128::from(down))?).ok()?;
+    cap.checked_add(2)
 }
 
 fn max_block_len(rate: Rate, max_base_block: usize) -> Option<usize> {
@@ -489,10 +663,28 @@ impl Executor {
         master: usize,
         max_base_block: usize,
     ) -> Result<Self, ExecError> {
+        Self::prepare_with_resampling(nodes, master, max_base_block, ResampleMode::ZeroOrderHold)
+    }
+
+    /// 按指定边重采样模式编译图并预分配所有工作缓冲区。
+    ///
+    /// [`ResampleMode::PolyphaseFir`] 为每条异速率边构造独立的流式
+    /// [`Resampler`]，并预分配输出暂存、待消费队列与 PDC 延迟线；配置阶段
+    /// 可能因比例/系数表超限返回 [`ExecError::Resample`]。
+    ///
+    /// # Errors
+    ///
+    /// 图非法、块长非法、重采样比例不受支持或预分配容量溢出时返回 [`ExecError`]。
+    pub fn prepare_with_resampling(
+        nodes: &[ExecNode],
+        master: usize,
+        max_base_block: usize,
+        mode: ResampleMode,
+    ) -> Result<Self, ExecError> {
         if max_base_block == 0 {
             return Err(ExecError::InvalidBlockSize);
         }
-        let compiled = compile_exec(nodes, master)?;
+        let compiled = compile_exec_with_resampling(nodes, master, mode)?;
         let n = nodes.len();
         let order = compiled.order.clone();
         let mut rank_of_node = vec![0usize; n];
@@ -524,12 +716,45 @@ impl Executor {
         let mut edges = Vec::with_capacity(n);
         for (rank, &orig_i) in order.iter().enumerate() {
             let mut row = Vec::with_capacity(inputs_rank[rank].len());
-            for (k, _) in inputs_rank[rank].iter().enumerate() {
+            for (k, &src_rank) in inputs_rank[rank].iter().enumerate() {
                 let pad = usize::try_from(compiled.pad[orig_i][k])
                     .map_err(|_| ExecError::LatencyOverflow { node: orig_i })?;
+                let mut fir = None;
+                if mode == ResampleMode::PolyphaseFir {
+                    let plan = fir_edge_plan(rates[src_rank], rates[rank]).map_err(|error| {
+                        ExecError::Resample {
+                            node: orig_i,
+                            input: orig[src_rank],
+                            error,
+                        }
+                    })?;
+                    if let Some(plan) = plan {
+                        let resampler = Resampler::new(plan.up, plan.down).map_err(|error| {
+                            ExecError::Resample {
+                                node: orig_i,
+                                input: orig[src_rank],
+                                error,
+                            }
+                        })?;
+                        let fresh_cap =
+                            fir_fresh_capacity(buffers[src_rank].len(), plan.up, plan.down)
+                                .ok_or(ExecError::PositionOverflow)?;
+                        let pending_cap = fresh_cap
+                            .checked_add(plan.up as usize)
+                            .and_then(|x| x.checked_add(16))
+                            .ok_or(ExecError::PositionOverflow)?;
+                        fir = Some(FirEdge {
+                            resampler,
+                            fresh: vec![0i32; fresh_cap],
+                            pending: SampleRing::new(pending_cap),
+                            delay_dst: plan.delay_dst,
+                        });
+                    }
+                }
                 row.push(EdgeState {
                     scratch: vec![0i32; buffers[rank].len()],
                     delay: DelayLine::new(pad),
+                    fir,
                 });
             }
             edges.push(row);
@@ -553,7 +778,14 @@ impl Executor {
             max_base_block,
             base_pos: 0,
             master_rank,
+            mode,
         })
+    }
+
+    /// 当前边重采样模式。
+    #[must_use]
+    pub fn resample_mode(&self) -> ResampleMode {
+        self.mode
     }
 
     /// 编译结果。
@@ -701,29 +933,86 @@ impl Executor {
                         let src_start = starts[src_rank];
                         let src_len = lens[src_rank];
                         let src_buf = &prev_buffers[src_rank];
-                        let EdgeState { scratch, delay } = &mut edges[r][k];
+                        let EdgeState {
+                            scratch,
+                            delay,
+                            fir,
+                        } = &mut edges[r][k];
                         let scratch = &mut scratch[..len];
-                        for (t, slot_in) in scratch.iter_mut().enumerate() {
-                            let dest_idx = start
-                                + u64::try_from(t).map_err(|_| ExecError::PositionOverflow)?;
-                            let src_idx = source_position(dest_idx, dst_rate, src_rate)
-                                .ok_or(ExecError::PositionOverflow)?;
-                            let sample = if src_idx < src_start {
-                                if src_idx + 1 == src_start {
-                                    last[src_rank]
-                                } else {
-                                    0
+                        if let Some(fir) = fir.as_mut() {
+                            if src_len != 0 {
+                                let needed =
+                                    fir.resampler.output_capacity(src_len).map_err(|error| {
+                                        ExecError::Resample {
+                                            node: orig[r],
+                                            input: orig[src_rank],
+                                            error,
+                                        }
+                                    })?;
+                                if needed > fir.fresh.len()
+                                    || needed > fir.pending.capacity() - fir.pending.len()
+                                {
+                                    return Err(ExecError::BufferOverflow { node: orig[r] });
                                 }
+                                let got = fir
+                                    .resampler
+                                    .process_into(&src_buf[..src_len], &mut fir.fresh[..needed])
+                                    .map_err(|error| ExecError::Resample {
+                                        node: orig[r],
+                                        input: orig[src_rank],
+                                        error,
+                                    })?;
+                                if got != needed || !fir.pending.push_slice(&fir.fresh[..got]) {
+                                    return Err(ExecError::BufferOverflow { node: orig[r] });
+                                }
+                            }
+                            let mut zero_prefix = if start >= fir.delay_dst {
+                                0
                             } else {
-                                let off = usize::try_from(src_idx - src_start)
-                                    .map_err(|_| ExecError::PositionOverflow)?;
-                                if off < src_len {
-                                    src_buf[off]
-                                } else {
-                                    0
-                                }
+                                let remaining = fir.delay_dst - start;
+                                let len64 =
+                                    u64::try_from(len).map_err(|_| ExecError::PositionOverflow)?;
+                                usize::try_from(remaining.min(len64))
+                                    .map_err(|_| ExecError::PositionOverflow)?
                             };
-                            *slot_in = delay.push(sample);
+                            let consume = len - zero_prefix;
+                            if fir.pending.len() < consume {
+                                return Err(ExecError::ResampleUnderrun { node: orig[r] });
+                            }
+                            for slot_in in scratch.iter_mut().take(len) {
+                                let raw = if zero_prefix > 0 {
+                                    zero_prefix -= 1;
+                                    0
+                                } else {
+                                    fir.pending
+                                        .pop()
+                                        .ok_or(ExecError::ResampleUnderrun { node: orig[r] })?
+                                };
+                                *slot_in = delay.push(raw);
+                            }
+                        } else {
+                            for (t, slot_in) in scratch.iter_mut().enumerate() {
+                                let dest_idx = start
+                                    + u64::try_from(t).map_err(|_| ExecError::PositionOverflow)?;
+                                let src_idx = source_position(dest_idx, dst_rate, src_rate)
+                                    .ok_or(ExecError::PositionOverflow)?;
+                                let sample = if src_idx < src_start {
+                                    if src_idx + 1 == src_start {
+                                        last[src_rank]
+                                    } else {
+                                        0
+                                    }
+                                } else {
+                                    let off = usize::try_from(src_idx - src_start)
+                                        .map_err(|_| ExecError::PositionOverflow)?;
+                                    if off < src_len {
+                                        src_buf[off]
+                                    } else {
+                                        0
+                                    }
+                                };
+                                *slot_in = delay.push(sample);
+                            }
                         }
                     }
                     let mut contribs = [Contribution {
@@ -1029,5 +1318,224 @@ mod tests {
         let mut out = vec![0; ex.max_output_block()];
         let n = ex.process_block(4, &[&s], &mut out).unwrap();
         assert_eq!(&out[..n], &[10, 20, 0, 0]);
+    }
+
+    #[test]
+    fn compile_fir_adds_edge_latency_to_arrival_and_pad() {
+        let nodes = vec![
+            ExecNode::source("half", Rate::new(1, 2).unwrap()),
+            ExecNode::source("double", Rate::new(2, 1).unwrap()).with_latency(1),
+            ExecNode::mix("mix", base(), vec![0, 1]),
+        ];
+        let zoh = compile_exec(&nodes, 2).unwrap();
+        assert_eq!(zoh.arrival, vec![0, 1, 1]);
+        assert_eq!(zoh.pad[2], vec![1, 0]);
+        assert_eq!(zoh.total_latency_base, 1);
+
+        let fir = compile_exec_with_resampling(&nodes, 2, ResampleMode::PolyphaseFir).unwrap();
+        // 1/2 -> 1/1: up/down = 2/1, half = 16, delay = 32.
+        // 2/1 -> 1/1: latency 1 -> ceil(1/2) = 1; up/down = 1/2, half = 32, delay = 16.
+        assert_eq!(fir.arrival, vec![0, 1, 32]);
+        assert_eq!(fir.pad[2], vec![0, 15]);
+        assert_eq!(fir.total_latency_base, 32);
+    }
+
+    #[test]
+    fn fir_edge_matches_standalone_resampler_with_latency_shift() {
+        let cases = [
+            (Rate::new(2, 1).unwrap(), 32usize),
+            (Rate::new(1, 2).unwrap(), 16usize),
+            (Rate::new(3, 2).unwrap(), 24usize),
+        ];
+        let src: Vec<i32> = (0..100).map(|i| ((i * 37) % 2001) - 1000).collect();
+        for (dst_rate, expected_delay) in cases {
+            let up = dst_rate.num;
+            let down = dst_rate.den;
+            let nodes = vec![
+                ExecNode::source("s", base()),
+                ExecNode::gain("g", dst_rate, 0, ONE),
+            ];
+            let mut ex =
+                Executor::prepare_with_resampling(&nodes, 1, 100, ResampleMode::PolyphaseFir)
+                    .unwrap();
+            assert_eq!(ex.resample_mode(), ResampleMode::PolyphaseFir);
+            let mut out = vec![0; ex.max_output_block()];
+            let n = ex.process_block(100, &[&src], &mut out).unwrap();
+            let master_len = (100u128 * u128::from(up)).div_ceil(u128::from(down)) as usize;
+            assert_eq!(n, master_len, "rate {up}/{down}");
+
+            let mut rs = Resampler::new(up, down).unwrap();
+            let delay = (rs.latency_input_samples() as u128 * u128::from(up))
+                .div_ceil(u128::from(down)) as usize;
+            assert_eq!(delay, expected_delay, "rate {up}/{down}");
+            let cap = rs.output_capacity(src.len()).unwrap();
+            let mut y = vec![0; cap];
+            let m = rs.process_into(&src, &mut y).unwrap();
+            assert_eq!(m, cap);
+            let mut expect = vec![0; master_len];
+            let available = master_len.saturating_sub(delay).min(m);
+            expect[delay..delay + available].copy_from_slice(&y[..available]);
+            assert_eq!(&out[..n], &expect[..], "rate {up}/{down}");
+        }
+    }
+
+    #[test]
+    fn fir_edge_supports_max_phase_upsampling() {
+        let src: Vec<i32> = (0..17).map(|i| (i * 11) - 90).collect();
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::gain("g", Rate::new(2048, 1).unwrap(), 0, ONE),
+        ];
+        let mut ex =
+            Executor::prepare_with_resampling(&nodes, 1, 1, ResampleMode::PolyphaseFir).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; ex.max_output_block()];
+        for _ in 0..src.len() {
+            let n = ex.process_block(1, &[&src], &mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(got.len(), 17 * 2048);
+        let mut rs = Resampler::new(2048, 1).unwrap();
+        assert_eq!(rs.latency_input_samples(), 16);
+        let cap = rs.output_capacity(src.len()).unwrap();
+        assert_eq!(cap, 2048);
+        let mut y = vec![0; cap];
+        assert_eq!(rs.process_into(&src, &mut y).unwrap(), cap);
+        let delay = 16 * 2048;
+        assert!(got[..delay].iter().all(|&x| x == 0));
+        assert_eq!(&got[delay..], &y[..]);
+    }
+
+    #[test]
+    fn fir_executor_chunking_matches_whole_block() {
+        let src: Vec<i32> = (0..96).map(|i| ((i * 53) % 2001) - 1000).collect();
+        for dst_rate in [
+            Rate::new(2, 1).unwrap(),
+            Rate::new(1, 2).unwrap(),
+            Rate::new(3, 2).unwrap(),
+            Rate::new(2, 3).unwrap(),
+        ] {
+            let nodes = vec![
+                ExecNode::source("s", base()),
+                ExecNode::gain("g", dst_rate, 0, ONE),
+            ];
+            let mut whole =
+                Executor::prepare_with_resampling(&nodes, 1, src.len(), ResampleMode::PolyphaseFir)
+                    .unwrap();
+            let mut whole_out = vec![0; whole.max_output_block()];
+            let wn = whole
+                .process_block(src.len(), &[&src], &mut whole_out)
+                .unwrap();
+
+            let mut chunked =
+                Executor::prepare_with_resampling(&nodes, 1, 1, ResampleMode::PolyphaseFir)
+                    .unwrap();
+            let mut got = Vec::new();
+            let mut buf = vec![0; chunked.max_output_block()];
+            for _ in 0..src.len() {
+                let n = chunked.process_block(1, &[&src], &mut buf).unwrap();
+                got.extend_from_slice(&buf[..n]);
+            }
+            assert_eq!(
+                got,
+                &whole_out[..wn],
+                "rate {}/{}",
+                dst_rate.num,
+                dst_rate.den
+            );
+        }
+    }
+
+    #[test]
+    fn fir_mode_same_rate_edge_stays_identity() {
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::gain("g", base(), 0, ONE),
+        ];
+        let compiled = compile_exec_with_resampling(&nodes, 1, ResampleMode::PolyphaseFir).unwrap();
+        assert_eq!(compiled.total_latency_base, 0);
+        assert_eq!(compiled.pad[1], vec![0]);
+        let mut ex =
+            Executor::prepare_with_resampling(&nodes, 1, 4, ResampleMode::PolyphaseFir).unwrap();
+        assert_eq!(ex.compiled(), &compiled);
+        let s = [10, -20, 30, -40];
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(4, &[&s], &mut out).unwrap();
+        assert_eq!(&out[..n], &s);
+    }
+
+    #[test]
+    fn fir_mode_rejects_unsupported_ratio() {
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::gain("g", Rate::new(4097, 1).unwrap(), 0, ONE),
+        ];
+        assert_eq!(
+            compile_exec_with_resampling(&nodes, 1, ResampleMode::PolyphaseFir),
+            Err(ExecError::Resample {
+                node: 1,
+                input: 0,
+                error: ResampleError::RatioTooLarge { up: 4097, down: 1 },
+            })
+        );
+        assert_eq!(
+            Executor::prepare_with_resampling(&nodes, 1, 4, ResampleMode::PolyphaseFir)
+                .err()
+                .unwrap(),
+            ExecError::Resample {
+                node: 1,
+                input: 0,
+                error: ResampleError::RatioTooLarge { up: 4097, down: 1 },
+            }
+        );
+        // 零阶保持不构造 FIR，仍可编译。
+        assert!(compile_exec(&nodes, 1).is_ok());
+    }
+
+    #[test]
+    fn fir_pdc_pads_parallel_paths_to_same_arrival() {
+        let src: Vec<i32> = (0..64).map(|i| ((i * 41) % 401) - 200).collect();
+        let fast_rate = Rate::new(2, 1).unwrap();
+        let solo_nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::gain("slow", fast_rate, 0, ONE).with_latency(5),
+        ];
+        let mut solo = Executor::prepare_with_resampling(
+            &solo_nodes,
+            1,
+            src.len(),
+            ResampleMode::PolyphaseFir,
+        )
+        .unwrap();
+        let mut solo_out = vec![0; solo.max_output_block()];
+        let solo_n = solo
+            .process_block(src.len(), &[&src], &mut solo_out)
+            .unwrap();
+
+        let parallel_nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::gain("fast", fast_rate, 0, ONE),
+            ExecNode::gain("slow", fast_rate, 0, ONE).with_latency(5),
+            ExecNode::mix("mix", fast_rate, vec![1, 2]),
+        ];
+        let parallel_compiled =
+            compile_exec_with_resampling(&parallel_nodes, 3, ResampleMode::PolyphaseFir).unwrap();
+        assert_eq!(parallel_compiled.pad[3], vec![5, 0]);
+        let mut parallel = Executor::prepare_with_resampling(
+            &parallel_nodes,
+            3,
+            src.len(),
+            ResampleMode::PolyphaseFir,
+        )
+        .unwrap();
+        let mut parallel_out = vec![0; parallel.max_output_block()];
+        let parallel_n = parallel
+            .process_block(src.len(), &[&src], &mut parallel_out)
+            .unwrap();
+        assert_eq!(parallel_n, solo_n);
+        for (a, &b) in parallel_out[..parallel_n].iter().zip(&solo_out[..solo_n]) {
+            let expect = (2i64 * i64::from(b)).clamp(i64::from(-ONE), i64::from(ONE)) as i32;
+            assert_eq!(*a, expect);
+        }
     }
 }
