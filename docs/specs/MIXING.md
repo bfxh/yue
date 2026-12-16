@@ -34,7 +34,7 @@ Contribution {
 - 设计上限 **64 路**（`2^60 × 2^6 = 2^66`，仍在 `i64` 内）；
 - 超过 64 路时，先分组预混或改用 `i128`，不能直接堆到同一个 `acc`。
 
-这个数字是**契约**，不是建议。`mix`/`mix_slice` 不在运行时检查路数（调用方保证）；`mix_into`/`mix_slice_into` 会检查并把超限报告为 `MixError::TooManyVoices`。M2 的执行器会在编译图时检查总线扇入。
+这个数字是**契约**，不是建议。`mix`/`mix_slice` 不在运行时检查路数（调用方保证）；`mix_into`/`mix_slice_into` 会检查并把超限报告为 `MixError::TooManyVoices`。`yue-graph` 的 `compile`/`compile_exec` 在编译图时拒绝超过 64 路的扇入（`GraphError::TooManyInputs` / `ExecError::TooManyInputs`）。
 
 ## 确定性
 
@@ -61,7 +61,7 @@ fn mix_into(contribs: &[Contribution<'_>], out: &mut [i32]) -> Result<(), MixErr
 fn mix_slice_into(contribs: &[Contribution<'_>], start: usize, out: &mut [i32]) -> Result<(), MixError>
 ```
 
-调用方提供输出缓冲区；要求 `contribs` 已按 `id` **严格升序**（排序顺序在图编译期固定），不排序、不分配。写入前完整校验：路数 ≤ `MAX_VOICES`（64）、`id` 严格递增、`gain`/`samples` 都在 `[-ONE, ONE]`，失败时返回 `MixError` 且不改动 `out`。校验通过后逐样本按 `id` 升序用 `i64` 累加并在出口饱和，数值与 `mix`/`mix_slice` 对应区间逐样本一致。M2 的图执行器将直接调用这些接口。
+调用方提供输出缓冲区；要求 `contribs` 已按 `id` **严格升序**（排序顺序在图编译期固定），不排序、不分配。写入前完整校验：路数 ≤ `MAX_VOICES`（64）、`id` 严格递增、`gain`/`samples` 都在 `[-ONE, ONE]`，失败时返回 `MixError` 且不改动 `out`。校验通过后逐样本按 `id` 升序用 `i64` 累加并在出口饱和，数值与 `mix`/`mix_slice` 对应区间逐样本一致。M2 图执行器（`yue-graph::Executor`）已直接调用 `mix_into`，输入槽位 `id` 为 `0,1,...`。
 
 注意：每次调用都会扫描输入做范围校验（这是 `i64` 不溢出的前提）；若调用方已在图编译期保证契约，开销只是线性扫描，不涉及分配。
 
