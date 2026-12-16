@@ -1,12 +1,15 @@
-//! 乐（yue）核心：定点样本、削波判据、三值运行状态。
+//! 乐（yue）核心：定点样本、削波判据、三值运行状态、混合进制数据面。
 //!
-//! 这一层的三条约定：
+//! 这一层的四条约定：
 //! 1. 主混音只用 `Q31`（Q1.30 定点），浮点只作为边界表示。
 //! 2. 削波是显式的 `clip`，不是隐藏的饱和；判据见 [`is_no_clip`]。
 //! 3. 运行状态是 K3 三值：Active / Inactive / Unknown，Unknown 必须带原因码。
+//! 4. 控制面混合进制打包：5 trit/byte 与 12×8×32×5 参数帧，保留码位必须拒绝。
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+
+pub mod pack;
 
 /// Q1.30 的 1.0。
 pub const ONE: i32 = 1 << 30;
@@ -70,7 +73,7 @@ impl From<i16> for Q31 {
 }
 
 impl From<Q31> for i16 {
-    fn from(x: Q31) -> Self {
+    fn from(x: Q31) -> i16 {
         ((x.0 as i64) >> 15).clamp(-32768, 32767) as i16
     }
 }
