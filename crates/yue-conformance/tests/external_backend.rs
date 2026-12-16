@@ -105,11 +105,7 @@ fn external_raw16_factory_roundtrips_multiple_frames() {
     let mut encoder = open_encoder(&factory, config).unwrap();
     let mut decoder = open_decoder(&factory, config).unwrap();
 
-    let frames = [
-        [1i16, -2, 300, -400],
-        [500, -600, 700, -800],
-        [9, 8, 7, 6],
-    ];
+    let frames = [[1i16, -2, 300, -400], [500, -600, 700, -800], [9, 8, 7, 6]];
     for (index, pcm) in frames.iter().enumerate() {
         let mut packet = Vec::new();
         let info = encoder.encode_into(pcm, &mut packet).unwrap();
