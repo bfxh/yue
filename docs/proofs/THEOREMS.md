@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **11 个模块、71 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **12 个模块、75 个定理**。
 
 ## 逐条清单
 
@@ -83,6 +83,20 @@ x >  ONE → ONE
 | `casPut_idempotent` | 重复写入同一个键值对是幂等的 |
 | `casPut_length_le` | 每次写入最多让存储多出一个条目 |
 | `casPut_unique` | 写入保持"无重复键"不变量 |
+
+### `Yue/Remote.lean`（4 条）
+
+模型：`casPull remote hs local` 沿哈希列表 `hs` 在 `remote` 中 `casLookup`，命中则对
+`local` 执行 `casPut`（不覆盖已有键）；清单中重复哈希由 `casPut` 的幂等性吸收。
+
+| 定理 | 内容 |
+| --- | --- |
+| `casLookup_put_preserve_some` | 若 `casLookup h s = some b`，则对任意键 `x` 写入后仍有 `casLookup h (casPut x b' s) = some b` |
+| `casLookup_pull_some` | 本地已有对象 `h` 时，按任意哈希列表拉取后仍查回原值（不覆盖） |
+| `casLookup_pull_none_mem` | 本地缺失 `h`、`h` 在清单中且远端有 `h → b` 时，拉取后本地查回 `b` |
+| `casLookup_pull_present` | 只要 `h` 在清单中且远端有 `h → b`，拉取后本地必存在 `h`（原有则保留，否则写入 `b`） |
+
+该模块只覆盖键值拉取语义；不建模 HTTP 报文、超时、SHA-256 校验、并发或 Rust 实现。
 
 ### `Yue/Auth.lean`（4 条）
 
@@ -174,11 +188,12 @@ x >  ONE → ONE
 | `Time.sampleAtBar` / `barOfSample`（`Nat`） | `yue_time::Tempo::sample_at` / `bar_of_sample`（`i128`、`u64`） | 只覆盖 bar 边界（`beat = tick = 0`），`ticks_per_beat` 约掉；假设一小节至少一个样本；未建模 `i128` 溢出、负数截断与任意 `beat`/`tick` | **无** |
 | `Rle.runs` / `expand`（`List α`） | `yue_codec::encode_rle` / `decode_rle`（`YRL1` 字节格式） | 不含魔数、长度头、字节序、`u16` 游程上限 65535 的拆分；只证值序列层面的往返 | **无** |
 | `Bank.casLookup` / `casPut`（`Nat` 做哈希、`List Nat` 做字节） | `yue_bank::LocalStore`（`objects/xx/...` 文件） | 只建模键值语义（不覆盖、幂等、无重复键、条目数上界）；未建模 SHA-256 碰撞、目录布局、`tmp` 暂存、原子改名、`fsync`、并发与 IO 错误 | **无** |
+| `Remote.casPull`（`CasStore` 与 `List CasHash`） | `yue_bank::remote::{RemoteStore, HttpRemote, ObjectBackend}` | 只建模“按清单哈希从远端查值并写入本地、不覆盖已有键”的键值语义；未建模 SHA-256 校验、HTTP 解析/超时/响应上限、Bearer 令牌、`contains`/`put` 竞赛、清单字节数核对、并发或 Rust 实现 | **无** |
 | `Graph.padList_aligns` / `blockLen_add`（`Nat`） | `yue_graph::{compile_exec_with_resampling, Executor}`（`u64`/`u128`、`i32` 缓冲、延迟线、零阶保持/多相 FIR 边重采样） | 只建模 PDC 补齐与 `ceil` 分块长度代数；未建模拓扑排序存在性、延迟传播、跨速率到达换算的逐样本精化、延迟线/`pending` 环形缓冲、跨块 `last` 采样、预分配边界、`u64`/`u128` 溢出；两种边重采样的频响/失真也没有模型 | **无** |
 | `Auth.ctEqAux` / `verifyTag`（`List Nat`） | `yue_bank::{verify_hmac_sha256, ManifestSignature::verify}`（固定 32 字节 `u8` 标签） | 只建模固定长度字节序列的“是否相等”累加器语义；未建模 `u8` 位运算、HMAC-SHA256 计算、SHA-256 压缩函数、常数时间执行（编译器是否重排）与校验失败时的错误返回 | **无** |
 | `Resample.phaseAt` / `centerAt` / `outCount` / `latencyOut`（`Nat`） | `yue_resample::Resampler` 与 `yue_graph` 的 FIR 边（`u32`/`u64`、Q31 `i32`、`i128` 累加、固定环形历史、Blackman-windowed sinc 系数、`pending` 输出队列） | 只建模有理位置调度（相位/整数中心/周期/单调）、总输出数代数与 `ceil` 延迟取整的次可加性；未建模系数生成与 `sin_pi` 浮点逼近、Q31 量化、`i128` 累加/舍入/饱和、环形缓冲/`pending` 索引、`process_into`/`flush_into` 状态机、跨块消费与 PDC 的逐样本精化、错误预检与 `u64`/`u128` 溢出；频响/混叠/群延迟/量化误差没有解析界 | **无** |
 
-因此，README 里只说"71 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"75 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。
@@ -201,6 +216,7 @@ x >  ONE → ONE
 - 语音池抢占不变量（Rust 侧有 100 组 × 500 次随机操作）。
 - SHA-256 与 HMAC-SHA256 的密码学安全性（抗碰撞、PRF/不可伪造性）、Rust 实现与 FIPS 180-4 / RFC 2104 的逐位精化，以及常数时间执行（只有 NIST/RFC 4231 测试向量与流式对拍；Lean 只证比较函数返回值语义）。
 - 本地 CAS 的文件系统布局、原子改名、`fsync` 与并发行为（只有单进程测试，没有形式模型）。
+- 远端对象存储的 HTTP 报文解析、TCP 超时、响应体上限、Bearer 令牌、SHA-256 校验与后端冲突语义（Lean 只证 `casPull` 的键值存在性与不覆盖，不证网络实现或服务端行为）。
 
 ## 待证清单（按价值排序）
 
@@ -210,7 +226,7 @@ x >  ONE → ONE
 2. 图拓扑序存在性与延迟传播（DAG 上的归纳）；执行器精化与零阶保持重采样的误差模型（PDC 补齐与分块恒等式已由 `Yue.Graph` 覆盖）；多相 FIR 重采样的卷积/累加/环形缓冲精化与频响误差模型（位置调度与输出数已由 `Yue.Resample` 覆盖）。
 3. 语音池：活动数 ≤ 上限、只抢严格更低优先级（状态机 + 偏序）。
 4. 时间任意 `beat`/`tick` 与 `i128` 路径；RLE 字节层与 65535 拆分。
-5. 本地 CAS 的字节层布局与文件系统操作细化（当前只有键值抽象模型）。
+5. 本地 CAS 的字节层布局与文件系统操作细化；远端对象存储的 HTTP 传输与校验实现细化（键值层已由 `Yue.Remote` 覆盖）。
 
 ## 为什么不用 Mathlib
 
