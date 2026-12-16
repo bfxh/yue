@@ -75,7 +75,7 @@ const K: [u32; 64] = [
     0x78a5_636f,
     0x84c8_7814,
     0x8cc7_0208,
-    0x90be_fffa,
+    0x90be_bfa8,
     0xa450_6ceb,
     0xbef9_a3f7,
     0xc671_78f2,
