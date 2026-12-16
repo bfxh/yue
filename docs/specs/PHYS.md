@@ -2,12 +2,12 @@
 
 `yue-phys` 是 `yue` 面向 PHYS-AUDIO 项目的**离线**兼容桥：消费物理侧输出的离散 `Impulse` 事件，校验、渲染为参考脉冲 WAV，并与另一份 WAV 做对拍。它**不实现物理建模**（波动方程、模态、房间声学、麦克风），也**不承诺实时回调**（C2）。
 
-契约定义与协商流程见 [`docs/integration/PHYS-AUDIO.md`](../integration/PHYS-AUDIO.md)；本文件说明 `yue-phys` crate 的已实现行为、API、CLI、测试覆盖与证明边界。
+契约定义与协商流程见 [`docs/integration/PHYS-AUDIO.md`](../integration/PHYS-AUDIO.md)；向对方仓库提交 C0 的现成材料见 [`docs/interop/yue-c0.md`](../interop/yue-c0.md) 与 [`docs/interop/README.md`](../interop/README.md)；本文件说明 `yue-phys` crate 的已实现行为、API、CLI、测试覆盖与证明边界。
 
 ## 状态口径
 
-- **C0 数据契约**：`yue` 侧解析、校验与拒绝规则已实现并有单元/一致性测试。
-- **C1 离线桥（yue 侧）**：参考渲染、64 字节 ABI 笔试解码、WAV 对拍与 golden 向量已实现并自测通过。
+- **C0 数据契约**：`yue` 侧解析、校验与拒绝规则已实现并有单元/一致性测试；提交给 PHYS-AUDIO 的独立契约文本、5 个 golden 与最小校验脚本已备好在 `docs/interop/` 与 `interop/phys-c0/`，尚未向对方仓库开 issue/PR。
+- **C1 离线桥（yue 侧）**：参考渲染、64 字节 ABI 笔试解码、WAV 对拍与 golden 向量已实现并自测通过；ABI 字段宽度/偏移与保留零校验另有 Lean 模型（`Yue.Wire`）。
 - **尚未完成**：与 PHYS-AUDIO 实际仓库联合运行同一组 golden 并逐字节确认；对方向仓库的 C0/C1 PR 未提交。文档和对外表述不得写成“双方已对拍通过”。
 
 ## 模块与 API
@@ -18,6 +18,8 @@
 | --- | --- |
 | `PHYS_CONTRACT_VERSION = 1` | C0 manifest 与事件契约版本 |
 | `PHYS_ABI_VERSION = 1`、`PHYS_ABI_BYTES = 64` | C1 草案结构体版本与固定字节数 |
+| `ABI_OFFSET_*`（`VERSION`/`FLAGS`/`FRAME`/`POSITION`/`NORMAL`/`ENERGY`/`MATERIAL_ID`/`RESERVED0`/`RESERVED1`） | C1 字段字节偏移常量（0/4/8/16/28/40/44/48/52） |
+| `ABI_FIELD_WIDTHS = [4,4,8,12,12,4,4,4,12]` | C1 字段宽度表，与 Lean `Yue.Wire.abiV1Widths` 一致 |
 | `NORMAL_UNIT_TOLERANCE = 1e-6` | 法线长度与 1.0 的允许偏差 |
 | `REFERENCE_PEAK = 0.25f32` | 参考脉冲在 Q31 域的峰值因子 |
 | `MAX_RENDER_FRAMES = 10_000_000`、`MAX_SAMPLE_RATE = 192_000` | 防畸形 manifest 触发超大分配 |
@@ -95,6 +97,15 @@
 
 输入字节数不是 64 返回 `AbiLength`。字段读取与校验顺序：长度 → 版本 → flags → frame → 读取各字段 → `reserved0`/`reserved1` 必须全零（否则 `AbiBadReserved`）→ `position` 有限 → `normal` 有限 → `energy` 有限 → `energy` 范围 → `normal` 单位长度。任何字段变更必须升 `abi_version`，不复用布局。
 
+Rust 解码器直接使用公开常量 `ABI_OFFSET_*` 与 `ABI_FIELD_WIDTHS` 定位字段；`crates/yue-conformance/tests/phys_abi.rs` 验证这些常量与 Lean `Yue.Wire.abiV1Widths` / `fieldOffsets` 的累计偏移表 `[0,4,8,16,28,40,44,48,52,64]` 逐项一致、字段区间无重叠且覆盖 0..64。
+
+Lean 侧 `Yue.Wire` 对 64 字节布局给出的整数模型（不代替 Rust 实现精化）：
+
+- `abiV1Widths.sum = 64`、`abiV1Bytes = 64`；
+- `fieldOffsets abiV1Widths = [0, 4, 8, 16, 28, 40, 44, 48, 52, 64]`；
+- 9 个字段宽度依次为 `abiV1Widths` 且每值小于 `256^宽度` 时，小端串接后按宽度切分逐字段还原（`abiV1_decode_encode`），合法字段串编码长度恰为 64（`abiV1_encode_length`）；
+- 字段值小于 `256^w` 时其 `w` 字节小端编码全零当且仅当字段值为 0（`leBytesAux_eq_zero_iff`），对应 `reserved0`（`w=4`）与 `reserved1[12]`（`w=12`）的全零校验。
+
 ## 参考渲染语义（C1 离线桥）
 
 `render_impulses` 是**确定性参考脉冲桥**，不是物理模型：
@@ -141,6 +152,13 @@
 - `bad_normal` 必须返回 `Err(NormalNotUnit)`；
 - `compare_wav` 相同 WAV 通过、480 延迟对齐通过、样本 +100 损坏时相对误差与 SNR 双判据均失败。
 
+`crates/yue-conformance/tests/phys_abi.rs`（4 个测试）：
+
+- `c1_abi_offsets_match_lean_field_offsets`：偏移常量与 Lean 累计偏移逐项一致、宽度和 64、字段区间无重叠且满覆盖；
+- `c1_abi_decodes_each_field_at_its_documented_offset`：逐字段写小端值验证只影响对应字段（含 `position`/`normal` 分量偏移）；
+- `c1_abi_reject_branches_cover_all_malformed_classes`：全部 `0..64` 与 `65..72` 长度、非法版本、flags bit1..31 逐位、frame 边界、保留区 48..64 逐字节多取值、position/normal 各分量 NaN/±Inf、非单位法线、energy 非有限/越界；
+- `c1_abi_reject_priority_follows_documented_order`：成对触发时错误按“长度 → 版本 → flags → frame → 保留区 → position/normal/energy 有限 → energy 范围 → normal 单位长度”优先返回。
+
 ### CLI
 
 ```bash
@@ -161,11 +179,12 @@ cargo run -p yue-cli -- phys compare <ref.wav> <cand.wav> \
 ## 测试与治理
 
 - `yue-phys` 单元测试 8 个：bundle 解析/参考渲染、JSON 未知字段与转义/代理对、畸形 JSON/类型/重复字段、事件字段拒绝、manifest 校验和与配置、饱和与排序、64 字节 ABI 布局、`compare_wav` 延迟/阈值/稀疏噪声 SNR 分支。
-- `crates/yue-conformance/tests/phys_c1.rs` 4 个；`crates/yue-cli/tests/cli.rs` 新增 `phys_render_and_compare_roundtrip` 1 个（动态生成临时 manifest/events，不提交音频素材）。
+- `crates/yue-conformance/tests/phys_c1.rs` 4 个；`crates/yue-conformance/tests/phys_abi.rs` 4 个（C1 字节偏移与拒绝分支性质测试）；`crates/yue-cli/tests/cli.rs` 新增 `phys_render_and_compare_roundtrip` 1 个（动态生成临时 manifest/events，不提交音频素材）。
+- `interop/phys-c0/validate_c0.py` 是给 PHYS-AUDIO 仓库的最小 C0 校验脚本（仅 Python 标准库）；`--self-test interop/phys-c0/golden` 覆盖 5 个 golden（4 通过 + `bad_normal` 拒绝）。
 - `scripts/check_repo.py` 将 `yue-phys` 列入期望 crate 清单；`yue-phys` 不属于热路径 crate（含 `Vec`/`String` 解析与离线渲染分配），不受“热路径禁 `dyn`/禁隐式分配”约束，但仍零第三方依赖、无 `unsafe`。
 
 ## 形式化边界
 
-`yue-phys` 的 JSON 解析器、SHA-256 校验、浮点合法性、参考渲染与 WAV 对拍判据**没有 Lean 精化证明**，只有 Rust 单元与一致性测试；理由：涉及浮点 `f32`/`f64`、指数格式数字解析、变长 JSON 与 `Vec` 实现，当前没有可信的误差与解析器模型。相邻的整数字节层（小端/大端字节表、字段串编解码、YLA1 字段宽度）由 `proofs/Yue/Wire.lean` 的 18 条定理覆盖（见 `docs/proofs/THEOREMS.md`）。C1 64 字节布局目前只以 Rust 测试锁定字节偏移与拒绝分支；若要把 ABI 布局形式化，应先在 `Yue/Wire.lean` 增加 64 字节字段布局模型与字段级精化，再在 Rust 侧加字节级性质测试。
+`yue-phys` 的 JSON 解析器、SHA-256 校验、浮点合法性、参考渲染与 WAV 对拍判据**没有 Lean 精化证明**，只有 Rust 单元与一致性测试；理由：涉及浮点 `f32`/`f64`、指数格式数字解析、变长 JSON 与 `Vec` 实现，当前没有可信的误差与解析器模型。相邻的整数字节层（小端/大端字节表、字段串编解码、YLA1 前缀宽度）由 `proofs/Yue/Wire.lean` 的 18 条基础定理覆盖；C1 64 字节 ABI 另新增 10 条定理（`abiV1Widths` 宽度和 64、`fieldOffsets` 累计偏移表、`abiV1_decode_encode` 字段级精化、`abiV1_encode_length`、`leBytesAux_eq_zero_iff` 保留零判定），共 28 条（见 `docs/proofs/THEOREMS.md`）。这些定理仍不建模 Rust `to_le_bytes`/`f32` 解码器与错误优先级；`phys_abi.rs` 的 4 个性质测试在 Rust 侧锁定偏移与拒绝分支。
 
 不证明、不承诺：连续声波/房间声学、感知音质、真实硬件时序、与 PHYS-AUDIO 实际实现是否渲染一致（需双方联合对拍后确认）、C2 实时回调。
