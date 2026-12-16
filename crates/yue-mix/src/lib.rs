@@ -8,7 +8,63 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+use std::fmt;
+
 use yue_core::ONE;
+
+/// 单个总线允许的最大贡献路数：保证 `i64` 累加不溢出。
+pub const MAX_VOICES: usize = 64;
+
+/// `mix_into` / `mix_slice_into` 的输入校验错误。
+///
+/// 校验发生在写入输出缓冲区之前，出错时 `out` 保持不变。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MixError {
+    /// 贡献数超过 [`MAX_VOICES`]。
+    TooManyVoices,
+    /// `id` 不是严格升序（重复 id 也属于此类）。
+    IdsNotStrictlyIncreasing,
+    /// 增益不在 `[-ONE, ONE]`。
+    GainOutOfRange,
+    /// 任一样本不在 `[-ONE, ONE]`。
+    SampleOutOfRange,
+}
+
+impl fmt::Display for MixError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let msg = match self {
+            Self::TooManyVoices => "too many contributions (limit is 64)",
+            Self::IdsNotStrictlyIncreasing => "contribution ids must be strictly increasing",
+            Self::GainOutOfRange => "gain outside [-ONE, ONE]",
+            Self::SampleOutOfRange => "sample outside [-ONE, ONE]",
+        };
+        f.write_str(msg)
+    }
+}
+
+impl std::error::Error for MixError {}
+
+fn validate(contribs: &[Contribution<'_>]) -> Result<(), MixError> {
+    if contribs.len() > MAX_VOICES {
+        return Err(MixError::TooManyVoices);
+    }
+    let mut prev: Option<u32> = None;
+    for c in contribs {
+        if let Some(p) = prev {
+            if c.id <= p {
+                return Err(MixError::IdsNotStrictlyIncreasing);
+            }
+        }
+        prev = Some(c.id);
+        if !(-ONE..=ONE).contains(&c.gain) {
+            return Err(MixError::GainOutOfRange);
+        }
+        if c.samples.iter().any(|&x| !(-ONE..=ONE).contains(&x)) {
+            return Err(MixError::SampleOutOfRange);
+        }
+    }
+    Ok(())
+}
 
 /// 一条语音对总线的贡献。
 #[derive(Clone, Copy, Debug)]
@@ -53,6 +109,56 @@ pub fn mix(contribs: &[Contribution<'_>], len: usize) -> Vec<i32> {
 #[must_use]
 pub fn mix_slice(contribs: &[Contribution<'_>], start: usize, len: usize) -> Vec<i32> {
     saturate(&accumulate(contribs, start, len))
+}
+
+/// 把整段混音写入调用方提供的缓冲区；零堆分配，可在音频回调里调用。
+///
+/// 与 [`mix`] 的数值语义相同，但要求 `contribs` 已按 `id` **严格升序**排列，
+/// 且路数不超过 [`MAX_VOICES`]、增益与样本都在 `[-ONE, ONE]` 内；校验失败时
+/// 返回 [`MixError`] 且不改动 `out`。
+///
+/// # Errors
+///
+/// 输入不满足上述契约时返回对应的 [`MixError`]。
+pub fn mix_into(contribs: &[Contribution<'_>], out: &mut [i32]) -> Result<(), MixError> {
+    validate(contribs)?;
+    for (t, slot) in out.iter_mut().enumerate() {
+        let mut acc: i64 = 0;
+        for c in contribs {
+            if let Some(&x) = c.samples.get(t) {
+                acc += (i64::from(x) * i64::from(c.gain) + (1 << 29)) >> 30;
+            }
+        }
+        *slot = acc.clamp(-i64::from(ONE), i64::from(ONE)) as i32;
+    }
+    Ok(())
+}
+
+/// 把 `[start, start + out.len())` 分段混音写入 `out`；零堆分配。
+///
+/// 数值语义与 [`mix_slice`] 相同，输入契约与错误语义同 [`mix_into`]。
+///
+/// # Errors
+///
+/// 输入不满足 [`mix_into`] 描述的契约时返回对应的 [`MixError`]。
+pub fn mix_slice_into(
+    contribs: &[Contribution<'_>],
+    start: usize,
+    out: &mut [i32],
+) -> Result<(), MixError> {
+    validate(contribs)?;
+    for (t, slot) in out.iter_mut().enumerate() {
+        let mut acc: i64 = 0;
+        if let Some(pos) = start.checked_add(t) {
+            for c in contribs {
+                if let Some(&x) = c.samples.get(pos) {
+                    acc += (i64::from(x) * i64::from(c.gain) + (1 << 29)) >> 30;
+                }
+            }
+        }
+        *slot = acc.clamp(-i64::from(ONE), i64::from(ONE)) as i32;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -118,6 +224,151 @@ mod tests {
         joined.extend(mix_slice(&cs, 32, 16));
         joined.extend(mix_slice(&cs, 48, 16));
         assert_eq!(joined, whole);
+    }
+
+    #[test]
+    fn into_matches_mix_for_sorted_inputs() {
+        let mut state: u32 = 0x1234_5678;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        for _ in 0..200 {
+            let voices = (next() % 8) as usize;
+            let mut ids: Vec<u32> = (0..voices).map(|i| i as u32 * 3 + 1).collect();
+            ids.sort_unstable();
+            let buffers: Vec<Vec<i32>> = ids
+                .iter()
+                .map(|_| {
+                    let n = (next() % 40) as usize;
+                    (0..n)
+                        .map(|_| (next() % (2 * ONE as u32 + 1)) as i32 - ONE)
+                        .collect()
+                })
+                .collect();
+            let gains: Vec<i32> = ids
+                .iter()
+                .map(|_| (next() % (2 * ONE as u32 + 1)) as i32 - ONE)
+                .collect();
+            let len = (next() % 48) as usize;
+            let contribs: Vec<Contribution<'_>> = ids
+                .iter()
+                .enumerate()
+                .map(|(i, &id)| Contribution {
+                    id,
+                    gain: gains[i],
+                    samples: &buffers[i],
+                })
+                .collect();
+            let expect = mix(&contribs, len);
+            let mut got = vec![i32::MIN; len];
+            assert_eq!(mix_into(&contribs, &mut got), Ok(()));
+            assert_eq!(got, expect);
+        }
+    }
+
+    #[test]
+    fn into_accepts_empty_and_longer_out_is_silence() {
+        let mut out = [7; 3];
+        assert_eq!(mix_into(&[], &mut out), Ok(()));
+        assert_eq!(out, [0, 0, 0]);
+        let xs = [ONE / 2];
+        let cs = [v(1, ONE, &xs)];
+        let mut out = [9; 3];
+        assert_eq!(mix_into(&cs, &mut out), Ok(()));
+        assert_eq!(out, [ONE / 2, 0, 0]);
+    }
+
+    #[test]
+    fn into_rejects_unsorted_and_duplicate_ids_without_writing() {
+        let xs = [ONE];
+        let cs = [v(2, ONE, &xs), v(1, ONE, &xs)];
+        let mut out = [123; 4];
+        assert_eq!(
+            mix_into(&cs, &mut out),
+            Err(MixError::IdsNotStrictlyIncreasing)
+        );
+        assert_eq!(out, [123; 4]);
+        let cs = [v(1, ONE, &xs), v(1, ONE, &xs)];
+        assert_eq!(
+            mix_into(&cs, &mut out),
+            Err(MixError::IdsNotStrictlyIncreasing)
+        );
+        assert_eq!(out, [123; 4]);
+    }
+
+    #[test]
+    fn into_rejects_out_of_range_gain_and_sample() {
+        let xs = [ONE];
+        let mut out = [5; 1];
+        assert_eq!(
+            mix_into(&[v(1, ONE + 1, &xs)], &mut out),
+            Err(MixError::GainOutOfRange)
+        );
+        assert_eq!(
+            mix_into(&[v(1, -ONE - 1, &xs)], &mut out),
+            Err(MixError::GainOutOfRange)
+        );
+        let bad = [-ONE - 1];
+        assert_eq!(
+            mix_into(&[v(1, ONE, &bad)], &mut out),
+            Err(MixError::SampleOutOfRange)
+        );
+        let bad = [ONE + 1];
+        assert_eq!(
+            mix_into(&[v(1, ONE, &bad)], &mut out),
+            Err(MixError::SampleOutOfRange)
+        );
+        assert_eq!(out, [5]);
+        // 边界值本身必须被接受。
+        let edge = [-ONE, ONE];
+        let mut out = [0; 2];
+        assert_eq!(mix_into(&[v(1, ONE, &edge)], &mut out), Ok(()));
+        assert_eq!(out, edge);
+    }
+
+    #[test]
+    fn into_rejects_more_than_max_voices() {
+        let xs = [0i32];
+        let cs: Vec<Contribution<'_>> = (0..=MAX_VOICES as u32).map(|i| v(i, ONE, &xs)).collect();
+        let mut out = [7; 1];
+        assert_eq!(mix_into(&cs, &mut out), Err(MixError::TooManyVoices));
+        assert_eq!(out, [7]);
+        let cs: Vec<Contribution<'_>> = (0..MAX_VOICES as u32).map(|i| v(i, ONE, &xs)).collect();
+        assert_eq!(mix_into(&cs, &mut out), Ok(()));
+        assert_eq!(out, [0]);
+    }
+
+    #[test]
+    fn into_sixty_four_full_scale_voices_saturate_without_overflow() {
+        let xs = [ONE, -ONE];
+        let cs: Vec<Contribution<'_>> = (0..MAX_VOICES as u32).map(|i| v(i, ONE, &xs)).collect();
+        let mut out = [0; 2];
+        assert_eq!(mix_into(&cs, &mut out), Ok(()));
+        assert_eq!(out, [ONE, -ONE]);
+    }
+
+    #[test]
+    fn slice_into_matches_mix_slice_and_whole() {
+        let xs: Vec<i32> = (0..64).map(|i| (i * 1000) - 32000).collect();
+        let ys: Vec<i32> = (0..64).map(|i| 64000 - (i * 500)).collect();
+        let cs = [v(1, ONE / 2, &xs), v(2, ONE / 2, &ys)];
+        let whole = mix(&cs, 64);
+        let mut joined = Vec::new();
+        for chunk in 0..4 {
+            let start = chunk * 16;
+            let mut part = [0; 16];
+            assert_eq!(mix_slice_into(&cs, start, &mut part), Ok(()));
+            assert_eq!(part.to_vec(), mix_slice(&cs, start, 16));
+            joined.extend_from_slice(&part);
+        }
+        assert_eq!(joined, whole);
+        // start 溢出时按静音处理，不 panic。
+        let mut out = [1; 2];
+        assert_eq!(mix_slice_into(&cs, usize::MAX, &mut out), Ok(()));
+        assert_eq!(out, [0, 0]);
     }
 
     #[test]
