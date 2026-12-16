@@ -132,6 +132,17 @@ pub struct FrameInfo {
     pub concealed: bool,
 }
 
+/// 有损后端适配层报告错误时所在阶段。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackendStage {
+    /// 编码。
+    Encode,
+    /// 解码。
+    Decode,
+    /// 丢包补偿。
+    Conceal,
+}
+
 /// 帧编解码错误。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FrameError {
@@ -151,7 +162,7 @@ pub enum FrameError {
         /// 实际字节数。
         got: usize,
     },
-    /// 魔数不是 `YFR1`。
+    /// 魔数不是预期容器魔数（参考容器为 `YFR1`，适配容器为 `YLA1`）。
     BadMagic,
     /// 不支持的容器版本。
     BadVersion(u8),
@@ -188,6 +199,13 @@ pub enum FrameError {
         expected: u32,
         /// 实际收到的序号。
         got: u32,
+    },
+    /// 有损编码后端失败；错误码由后端定义（0 保留为“无具体码”）。
+    Backend {
+        /// 失败发生的阶段。
+        stage: BackendStage,
+        /// 后端错误码。
+        code: u16,
     },
 }
 
@@ -229,6 +247,14 @@ impl fmt::Display for FrameError {
             }
             Self::OutOfOrder { expected, got } => {
                 write!(f, "frame out of order: expected {expected}, got {got}")
+            }
+            Self::Backend { stage, code } => {
+                let name = match stage {
+                    BackendStage::Encode => "encode",
+                    BackendStage::Decode => "decode",
+                    BackendStage::Conceal => "conceal",
+                };
+                write!(f, "backend error during {name} (code {code:#06x})")
             }
         }
     }
@@ -533,7 +559,7 @@ fn parse_packet(packet: &[u8], config: &FrameConfig) -> Result<ParsedPacket, Fra
     })
 }
 
-fn crc32_parts(header_prefix: &[u8], payload: &[u8]) -> u32 {
+pub(crate) fn crc32_parts(header_prefix: &[u8], payload: &[u8]) -> u32 {
     let crc = crc32_update(0xFFFF_FFFF, header_prefix);
     crc32_update(crc, payload) ^ 0xFFFF_FFFF
 }
