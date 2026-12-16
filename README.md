@@ -38,7 +38,7 @@
 
 ## 仓库结构
 
-15 个 crate，零第三方运行时依赖（`Cargo.lock` 里只有本仓库成员）：
+16 个 crate，零第三方运行时依赖（`Cargo.lock` 里只有本仓库成员）：
 
 | crate | 职责 | 关键不变量 |
 | --- | --- | --- |
@@ -48,15 +48,16 @@
 | `yue-filt` | Biquad、单极点、RBJ 低通 | 稳定三角形 `|a2| < 1 && |a1| < 1 + a2` |
 | `yue-fft` | DFT、基 2 FFT、卷积 | `ifft(fft(x)) == x`（浮点容差内） |
 | `yue-resample` | 有理速率多相 FIR 重采样（Q31 定点、窗函数 sinc、流式零堆分配） | 每相位系数和恰为 `ONE`；分块与整块逐样本一致；相位/中心调度有 Lean 模型 |
-| `yue-codec` | 16-bit PCM WAV、RLE、固定帧长编码接口与 PCM16 参考帧容器（`YFR1`，CRC32/序号）、有损后端适配层（`LossyBackend`/`YLA1`）与 IMA ADPCM 4-bit 整数后端 | `decode_rle(encode_rle(x)) == x`；帧往返/补偿遇错不推进序号；IMA 码流与独立参考逐字节对拍 |
+| `yue-codec` | 16-bit PCM WAV、RLE、固定帧长编码接口与 PCM16 参考帧容器（`YFR1`，CRC32/序号）、有损后端适配层（`LossyBackend`/`YLA1`）、`lossy_wire` 字节层纯函数、`external-backend` 工厂骨架与 IMA ADPCM 4-bit 整数后端 | `decode_rle(encode_rle(x)) == x`；帧往返/补偿遇错不推进序号；IMA 码流与独立参考逐字节对拍；外部后端不链接第三方 |
 | `yue-graph` | 图编译、拓扑序、延迟传播、PDC、多速率块执行器（ZOH / 可选多相 FIR 边重采样） | 无环；扇入 ≤64；PDC 补齐与分块望远镜有整数模型；FIR 前瞻计入 PDC；执行器热路径零堆分配 |
 | `yue-mix` | 总线求和、饱和、分段一致 | 结果与输入顺序无关；分段拼接与整段一致 |
 | `yue-voice` | 语音池、虚拟化、抢占 | 只抢严格更低优先级；活动数不超过上限 |
 | `yue-event` | 四状态三命令状态机 | 只有 `Start` 能进入 `Playing`；`Stop` 永不起播 |
 | `yue-bank` | SHA-256（流式/一次性）、HMAC-SHA256、清单签名、清单、本地 CAS、远端对象存储（`ObjectBackend` 抽象 + 校验推拉 + 纯 HTTP/1.1 后端）、内容身份 | 相同内容只有一个身份；对象读回必校验哈希，损坏不覆盖；清单可往返；签名绑定 key id 与规范清单文本；远端损坏字节不写入本地 |
 | `yue-doctor` | 链路诊断与解释 | 返回第一处非 `Active` 跳，不吞原因 |
-| `yue-cli` | `hash` / `info` / `render` / `doctor` / `store` / `remote` / `sign` | 真实进程端到端测试 |
-| `yue-conformance` | 随机化一致性测试（只承载 `tests/`） | 固定种子、可复现 |
+| `yue-phys` | 与 PHYS-AUDIO 的 C0/C1 离线桥：manifest/JSONL 严格解析、参考脉冲渲染、64 字节 ABI 笔试解码、WAV 延迟对齐与误差/SNR 对拍（`docs/specs/PHYS.md`） | 非法字段/帧越界/校验和不符/非单位法线拒绝；参考渲染 48 kHz 单声道确定性；ABI 纯安全 Rust 解码 |
+| `yue-cli` | `hash` / `info` / `render` / `doctor` / `store` / `remote` / `sign` / `verify-signature` / `phys` | 真实进程端到端测试 |
+| `yue-conformance` | 随机化与 golden 一致性测试（只承载 `tests/`） | 固定种子、可复现 |
 
 `proofs/` 是独立的 Lean 4 工程（`lake build`），与 Rust 实现共享同一套语义定义，不共享代码。
 
@@ -89,6 +90,10 @@ cargo run -p yue-cli -- remote push /tmp/yue-cas http://127.0.0.1:8080/bucket ba
 cargo run -p yue-cli -- remote check http://127.0.0.1:8080/bucket bank.manifest
 cargo run -p yue-cli -- remote pull /tmp/yue-cas-b http://127.0.0.1:8080/bucket bank.manifest
 
+# PHYS-AUDIO 离线桥：渲染 C0 事件并对拍 WAV
+cargo run -p yue-cli -- phys render manifest.json events.jsonl out.wav
+cargo run -p yue-cli -- phys compare ref.wav cand.wav --delay-ref 0 --delay-cand 0
+
 # 形式化证明（需要 elan）
 cd proofs && lake build
 ```
@@ -102,7 +107,7 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 
 ## 形式化证明
 
-`proofs/` 当前 15 个模块、89 个定理，全部 `lake build` 通过，无 `sorry`、无自定义 `axiom`：
+`proofs/` 当前 15 个模块、102 个定理，全部 `lake build` 通过，无 `sorry`、无自定义 `axiom`：
 
 - `Yue.Basic`：`absLe` 抽象、两路/三路求和的界、削波边界与幂等。
 - `Yue.Mix`：饱和加法交换律、任意长度总线累加器的输出恒在 `[-ONE, ONE]`。
@@ -115,29 +120,29 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 - `Yue.Remote`：远端拉取的键值模型——写入不破坏其它键的绑定、拉取不覆盖本地已有对象、远端有且清单包含时拉取后本地必存在该键（不覆盖则保留旧值，否则写入远端值）。
 - `Yue.Frame`：固定帧长分包的列表级往返——按容量切块后拼接还原原列表；32 位帧序号在未到最大值时严格加一、到最大值后回绕到 0（不覆盖 `YFR1` 字节头与 CRC32）。
 - `Yue.Adpcm`：IMA ADPCM 的 nibble 打包/拆包往返（偶数还原、奇数末尾补 0）与步长索引始终钳在 `[0, 88]` 的上下界（不覆盖预测器数值、饱和、误差界或 `YLA1` 容器）。
-- `Yue.Wire`：`YLA1` 头部小端字节表的数值往返——任意 `x < 256^n` 经 `n` 个小端字节编解码不变，含 16 位/32 位特例；前缀字段宽度和 22、固定头总长 26（不覆盖 `u8` 数组实现、CRC32 或校验顺序）。
+- `Yue.Wire`：`YLA1` 小端/大端字节表往返（16/32 位特例、长度恒为 `n`、拼接权重与反转恒等式）、字段串按宽度切分与串联编解码精化（`takeFieldLE`/`takeFieldBE`/`encodeFields`/`decodeFields`）、`YLA1` 前缀字段宽度和 22 与头部总长 26（不覆盖 `u8` 数组实现、CRC32、校验顺序或外部后端工厂）。
 - `Yue.Auth`：常数时间标签比较的整数模型——失配累加器为 0 当且仅当两个序列逐项相等；`verifyTag` 返回 `true` 当且仅当标签与期望相等（不覆盖 SHA-256/HMAC 安全性与执行时间）。
 - `Yue.Graph`：多速率块划分 `ceil` 望远镜恒等式与单调性；PDC 补齐——任意到达时刻列表补到最大值后恰好对齐。
 - `Yue.Resample`：多相重采样相位 `(n*down) mod up` 与整数中心 `(n*down)/up` 的分解、周期、单调性，总输出数 `ceil(len*up/down)` 的零值/单调/`down=1` 特例，以及 `ceil` 次可加性与 `outCount_latency_gap`（FIR 边延迟取整的输出充足性）。
 
 证明覆盖的是**整数抽象模型**，不是浮点实现本身。哪些证了、哪些没证、假设是什么，逐条写在 [`docs/proofs/THEOREMS.md`](docs/proofs/THEOREMS.md)。简版边界：
 
-- 证了：定点范围、削波、求和界、状态机不变量、诊断首故障、三进制打包可逆、参数帧组合可逆、小节边界时间互逆、列表级 RLE 往返、本地 CAS 的键值语义（不覆盖、幂等、无重复键）、远端拉取的键值存在性与不覆盖、标签比较返回值语义、PDC 补齐与多速率块划分望远镜恒等式、重采样相位/中心调度、总输出数代数与 `ceil` 延迟取整代数、固定帧长分包往返与 32 位序号回绕、`YLA1` 小端数值往返与头部字段宽度算术。
-- 没证：f32 与 Q31 的逐位精化、完整 beat/tick 时间路径与 `i128` 缩放、RLE 字节层与游程上限、本地 CAS 的文件系统原子性/并发、远端 HTTP 报文解析/超时/响应上限/令牌校验或服务端行为、SHA-256/HMAC 的密码学安全性、清单签名的常数时间执行与密钥管理、图拓扑排序存在性/延迟传播与执行器精化、固定帧容器与有损适配容器的完整字节头/CRC32 检错与真实 Opus 位流、IMA ADPCM 的量化失真/信噪比界与 `i16` 饱和精化、零阶保持重采样的频响/失真界、多相 FIR 重采样的频响/混叠/量化误差界与流式实现精化、连续声波/房间声学、感知音质、真实硬件时序、FFT 浮点误差界。
+- 证了：定点范围、削波、求和界、状态机不变量、诊断首故障、三进制打包可逆、参数帧组合可逆、小节边界时间互逆、列表级 RLE 往返、本地 CAS 的键值语义（不覆盖、幂等、无重复键）、远端拉取的键值存在性与不覆盖、标签比较返回值语义、PDC 补齐与多速率块划分望远镜恒等式、重采样相位/中心调度、总输出数代数与 `ceil` 延迟取整代数、固定帧长分包往返与 32 位序号回绕、`YLA1` 小端/大端字节表往返、字段串编解码精化与头部字段宽度算术。
+- 没证：f32 与 Q31 的逐位精化、完整 beat/tick 时间路径与 `i128` 缩放、RLE 字节层与游程上限、本地 CAS 的文件系统原子性/并发、远端 HTTP 报文解析/超时/响应上限/令牌校验或服务端行为、SHA-256/HMAC 的密码学安全性、清单签名的常数时间执行与密钥管理、图拓扑排序存在性/延迟传播与执行器精化、固定帧容器与有损适配容器的完整字节头/CRC32 检错与真实 Opus 位流、IMA ADPCM 的量化失真/信噪比界与 `i16` 饱和精化、外部后端工厂、零阶保持重采样的频响/失真界、多相 FIR 重采样的频响/混叠/量化误差界与流式实现精化、PHYS-AUDIO 离线桥的 JSON 解析/浮点校验/参考渲染/WAV 对拍判据（仅测试）、连续声波/房间声学、感知音质、真实硬件时序、FFT 浮点误差界。
 
 ## 与"物理音频"项目的兼容
 
 `yue` 不实现物理建模。它把物理侧的输出当作**事件流**：一条 `Impulse` 携带时刻、位置、法线、能量、材质 id，`yue` 负责把它变成可混音的样本并保留来源。
 
-接口契约、版本化 C ABI 草案、golden impulse 测试向量、以及向对方仓库提 PR 的步骤，见 [`docs/integration/PHYS-AUDIO.md`](docs/integration/PHYS-AUDIO.md)。当前只承诺 **C0 数据契约**；C1 离线桥与 C2 实时回调要等双方测试向量对齐后再谈。
+接口契约、版本化 C ABI 草案、golden impulse 测试向量、以及向对方仓库提 PR 的步骤，见 [`docs/integration/PHYS-AUDIO.md`](docs/integration/PHYS-AUDIO.md)；`yue-phys` 的解析/渲染/对拍/ABI 解码细节见 [`docs/specs/PHYS.md`](docs/specs/PHYS.md)。当前 `yue` 侧已实现 **C0 解析校验**与 **C1 离线参考桥 + golden 自测**；与 PHYS-AUDIO 实际仓库的联合对拍、对方向仓库的 PR 尚未完成，C2 实时回调不做。
 
 ## 状态与路线
 
-当前是 **M1 内容库（本地 CAS + 清单签名 + 远端对象存储）+ M2 图执行器（含多相 FIR 边重采样接入）+ M3 帧编码接口层（PCM16 参考帧容器 + 有损后端适配层与 IMA ADPCM 后端）**。
+当前是 **M1 内容库（本地 CAS + 清单签名 + 远端对象存储）+ M2 图执行器（含多相 FIR 边重采样接入）+ M3 帧编码接口层（PCM16 参考帧容器 + 有损后端适配层与 IMA ADPCM 后端 + 外部工厂骨架）+ M4 PHYS-AUDIO C1 离线桥（`yue` 侧）**。
 
-- [x] 15 个 crate，219 个测试（含 12 个一致性套件 + 12 个 CLI 端到端用例；`--all-features` 编译 `external-backend` 测试）
+- [x] 16 个 crate，237 个测试（含 15 个一致性套件 + 13 个 CLI 端到端用例；`--all-features` 编译 `external-backend` 测试）
 - [x] `forbid(unsafe_code)`、`missing_docs`、workspace 统一 lint
-- [x] Lean 4 证明工程可编译，89 个定理
+- [x] Lean 4 证明工程可编译，102 个定理
 - [x] `yue-bank` 本地 CAS：内容寻址对象布局、原子写入、读回校验、清单核对、`yue store` 命令
 - [x] `yue-bank` 清单签名：流式 SHA-256、HMAC-SHA256（RFC 4231 向量）、分离式 `ManifestSignature` 与 `yue sign` / `verify-signature` 命令（规范见 `docs/specs/AUTH.md`）
 - [x] `yue-bank` 远端对象存储：`ObjectBackend` 传输抽象、`RemoteStore` 带 SHA-256 校验的推拉/清单同步、纯 std HTTP/1.1 `HttpRemote`（Bearer 令牌、超时与响应体上限、损坏字节拒绝落盘）与 `yue remote push|pull|check` 命令（规范见 `docs/specs/REMOTE.md`）
@@ -148,9 +153,10 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 - [ ] M2 后续：更多图算子/调度、真实回调基准，以及评估是否把 FIR 设为默认边模式
 - [x] M3 接口层：`yue-codec::frame` 提供 `FrameEncoder`/`FrameDecoder`、Opus 类采样率/帧时长配置（`FrameConfig::opus_class`）与纯 std PCM16 参考帧容器 `YFR1`（26 字节头、32 位序号回绕、CRC32、严格错误预检、静音丢包补偿；规范见 `docs/specs/FRAME.md`）
 - [x] M3 适配层：`yue-codec::adapter` 提供 `LossyBackend` 后端 trait、`LossyEncoder`/`LossyDecoder` 适配（`YLA1` 26 字节头、32 位序号、CRC32、错误阶段映射、失败无副作用）与内置 IMA ADPCM 4-bit 整数后端；4 组独立 Python 参考实现生成的 golden 码流逐字节对拍（规范见 `docs/specs/ADAPTER.md`）
-- [x] M3 适配层细化：`yue-codec::lossy_wire` 把 `YLA1` 头部拆成公开偏移常量与纯函数（编码/读取/逐字段校验/长度/CRC），补字节级性质测试；`external-backend` feature 提供外部 `LossyBackend` 工厂骨架 `ExternalFormat`/`ExternalBackendFactory`/`open_encoder`/`open_decoder`（仍不引入第三方运行时）
+- [x] M3 适配层细化：`yue-codec::lossy_wire` 把 `YLA1` 头部拆成公开偏移常量与纯函数（编码/读取/逐字段校验/长度/CRC），补字节级性质测试；`external-backend` feature 提供外部 `LossyBackend` 工厂骨架 `ExternalFormat`/`ExternalBackendFactory`/`open_encoder`/`open_decoder` 与示例 doctest（仍不引入第三方运行时）
+- [x] M4 PHYS-AUDIO C1 离线桥（`yue` 侧）：新增 `yue-phys` crate 与 CLI `phys render`/`phys compare`，实现 C0 manifest/JSONL 严格解析、参考脉冲渲染、64 字节 ABI 笔试解码、WAV 延迟对齐与误差/SNR 对拍；5 组 golden 向量与独立参考实现逐样本对拍（规范见 `docs/specs/PHYS.md`）
 - [ ] M3 后续：真实 Opus 位流兼容适配器（需外部后端实现，本仓库仍不引第三方运行时、不实现 Opus 码流）
-- [ ] M4：物理音频 C1 离线桥 + 双方的 golden 向量对拍
+- [ ] M4 后续：与 PHYS-AUDIO 实际仓库联合运行 golden 对拍并提交 C0/C1 PR（当前仅 `yue` 侧自测通过）
 
 路线图只写"下一步能验证什么"，不写"对标某商业产品"。
 
