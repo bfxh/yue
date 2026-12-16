@@ -1,0 +1,14 @@
+[package]
+name = "yue-resample"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "乐（yue）多相 FIR 有理速率重采样器（Q31 定点、确定系数、零堆分配热路径）"
+
+[lints]
+workspace = true
+
+[dependencies]
+yue-core = { path = "../yue-core" }

@@ -1,0 +1,769 @@
+//! 有理速率多相 FIR 重采样器（Q31 定点、确定系数、零堆分配热路径）。
+//!
+//! 语义：
+//! - 比例 `up/down` 表示**输出样本数 / 输入样本数**（输出/输入采样率）。
+//! - 输出样本 `n` 的连续时间位置是输入样本 `n * down / up`；写成
+//!   `q = floor(n*down/up)`、`r = (n*down) mod up`，滤波中心在 `q + r/up`。
+//! - 原型是窗函数 sinc 低通，系数在构造时用固定多项式 `sin_pi` 生成并量化到 Q31；
+//!   每个相位（`r = 0..up-1`）单独归一化，使相位系数之和恰好为 `ONE`（DC 增益 1）。
+//! - 每个输出使用 `2*half_len+1` 个输入抽头，范围 `q-half_len ..= q+half_len`；
+//!   因此因果前瞻为 `half_len` 个输入样本（见 [`Resampler::latency_input_samples`]）。
+//! - 流式：构造后 `process_into`/`flush_into` 不分配；状态只有一个固定环形输入历史。
+//! - 重采样器当前是独立 crate，尚未接入 `yue-graph::Executor` 的边重采样/PDC。
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+use std::fmt;
+
+use yue_core::ONE;
+
+/// 最大相位数量（约分后的 `up` 上限）。
+pub const MAX_PHASES: u32 = 2048;
+/// 最大单边抽头数（总抽头 `2*half+1`）。
+pub const MAX_HALF_LEN: usize = 128;
+/// 最大系数表条目数（`up * (2*half+1)`）。
+pub const MAX_COEFFICIENTS: usize = 1 << 20;
+
+const PI: f64 = std::f64::consts::PI;
+
+/// 重采样错误。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResampleError {
+    /// `up` 或 `down` 为 0。
+    ZeroRatio,
+    /// 约分后的 `up` 超过 [`MAX_PHASES`]。
+    RatioTooLarge {
+        /// 约分后的 up。
+        up: u32,
+        /// 约分后的 down。
+        down: u32,
+    },
+    /// `half_len` 不在 `1..=MAX_HALF_LEN`。
+    InvalidHalfLen(usize),
+    /// 系数表超过 [`MAX_COEFFICIENTS`]。
+    CoefficientsTooLarge {
+        /// 需要的系数条目数。
+        count: usize,
+    },
+    /// 输入样本不在 `[-ONE, ONE]`。
+    InputOutOfRange {
+        /// 本次输入切片中的下标。
+        index: usize,
+    },
+    /// 输出缓冲区不足；返回前未修改状态。
+    OutputTooSmall {
+        /// 需要的样本数。
+        needed: usize,
+        /// 提供的样本数。
+        got: usize,
+    },
+    /// 已经调用过 `flush_into` 后不能再送入新输入。
+    AlreadyFlushed,
+    /// 全局样本索引或计数溢出。
+    PositionOverflow,
+}
+
+impl fmt::Display for ResampleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ZeroRatio => f.write_str("resample ratio has zero component"),
+            Self::RatioTooLarge { up, down } => {
+                write!(
+                    f,
+                    "resample ratio {up}/{down} exceeds max phases {MAX_PHASES}"
+                )
+            }
+            Self::InvalidHalfLen(h) => {
+                write!(f, "half_len {h} outside 1..={MAX_HALF_LEN}")
+            }
+            Self::CoefficientsTooLarge { count } => {
+                write!(f, "coefficient table {count} exceeds {MAX_COEFFICIENTS}")
+            }
+            Self::InputOutOfRange { index } => {
+                write!(f, "input sample at block index {index} outside [-ONE, ONE]")
+            }
+            Self::OutputTooSmall { needed, got } => {
+                write!(f, "output buffer needs {needed} samples, got {got}")
+            }
+            Self::AlreadyFlushed => f.write_str("resampler already flushed"),
+            Self::PositionOverflow => f.write_str("resample position overflow"),
+        }
+    }
+}
+
+impl std::error::Error for ResampleError {}
+
+fn gcd(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+/// 确定性 `sin(pi * x)`：只使用 IEEE-754 基本四则运算与固定泰勒级数，
+/// 不调用平台 libm 的 `sin`/`cos`。
+fn sin_pi(x: f64) -> f64 {
+    let n = x.floor();
+    let half_n = n * 0.5;
+    let sign = if half_n - half_n.floor() != 0.0 {
+        -1.0
+    } else {
+        1.0
+    };
+    let mut y = x - n;
+    if y > 0.5 {
+        y = 1.0 - y;
+    }
+    let z = PI * y;
+    let z2 = z * z;
+    let mut term = z;
+    let mut sum = z;
+    let mut k = 1u32;
+    while k <= 11 {
+        term = -term * z2 / f64::from(2 * k * (2 * k + 1));
+        sum += term;
+        k += 1;
+    }
+    sign * sum
+}
+
+/// Blackman 窗，`t` 在 `[-1, 1]`。
+fn blackman(t: f64) -> f64 {
+    if !(-1.0..1.0).contains(&t) {
+        return 0.0;
+    }
+    0.42 + 0.5 * sin_pi(t + 0.5) + 0.08 * sin_pi(2.0 * t + 0.5)
+}
+
+fn sinc(z: f64) -> f64 {
+    if z.abs() < 1e-15 {
+        1.0
+    } else {
+        sin_pi(z) / (PI * z)
+    }
+}
+
+fn default_half(up: u32, down: u32) -> usize {
+    let factor = if down > up {
+        u64::from(down.div_ceil(up))
+    } else {
+        1
+    };
+    let half = 16u64.saturating_mul(factor).min(MAX_HALF_LEN as u64);
+    half as usize
+}
+
+/// 预计算系数的有理速率多相 FIR 重采样器。
+#[derive(Clone, Debug)]
+pub struct Resampler {
+    up: u32,
+    down: u32,
+    half: usize,
+    taps: usize,
+    coeffs: Vec<i32>,
+    ring: Vec<i32>,
+    ring_pos: usize,
+    in_count: u64,
+    next_out: u64,
+    flushed: bool,
+}
+
+impl Resampler {
+    /// 用默认单边抽头数构造：`half_len = min(128, 16 * max(1, ceil(down/up)))`。
+    ///
+    /// # Errors
+    ///
+    /// 比例为 0、约分后 `up > MAX_PHASES`、系数表过大时返回 [`ResampleError`]。
+    pub fn new(up: u32, down: u32) -> Result<Self, ResampleError> {
+        if up == 0 || down == 0 {
+            return Err(ResampleError::ZeroRatio);
+        }
+        let g = gcd(up, down);
+        let u = up / g;
+        let d = down / g;
+        if u > MAX_PHASES {
+            return Err(ResampleError::RatioTooLarge { up: u, down: d });
+        }
+        Self::with_half_len_reduced(u, d, default_half(u, d))
+    }
+
+    /// 指定单边抽头数构造（总抽头 `2*half_len+1`）。
+    ///
+    /// # Errors
+    ///
+    /// 同上；`half_len` 必须在 `1..=MAX_HALF_LEN`。
+    pub fn with_half_len(up: u32, down: u32, half_len: usize) -> Result<Self, ResampleError> {
+        if up == 0 || down == 0 {
+            return Err(ResampleError::ZeroRatio);
+        }
+        let g = gcd(up, down);
+        let u = up / g;
+        let d = down / g;
+        if u > MAX_PHASES {
+            return Err(ResampleError::RatioTooLarge { up: u, down: d });
+        }
+        if half_len == 0 || half_len > MAX_HALF_LEN {
+            return Err(ResampleError::InvalidHalfLen(half_len));
+        }
+        Self::with_half_len_reduced(u, d, half_len)
+    }
+
+    fn with_half_len_reduced(up: u32, down: u32, half: usize) -> Result<Self, ResampleError> {
+        let taps = half
+            .checked_mul(2)
+            .and_then(|x| x.checked_add(1))
+            .ok_or(ResampleError::PositionOverflow)?;
+        let count = (up as usize)
+            .checked_mul(taps)
+            .ok_or(ResampleError::PositionOverflow)?;
+        if count > MAX_COEFFICIENTS {
+            return Err(ResampleError::CoefficientsTooLarge { count });
+        }
+        let cut = if up >= down {
+            0.5
+        } else {
+            0.5 * f64::from(up) / f64::from(down)
+        };
+        let pi_one = f64::from(ONE);
+        let mut coeffs = vec![0i32; count];
+        for phase in 0..up as usize {
+            let frac = phase as f64 / f64::from(up);
+            let base = phase * taps;
+            let mut sum = 0i64;
+            for j in 0..taps {
+                let m = j as isize - half as isize;
+                let x = m as f64 - frac;
+                let w = blackman(x / (half as f64 + 1.0));
+                let raw = 2.0 * cut * sinc(2.0 * cut * x) * w;
+                let q = (raw * pi_one).round();
+                let q = if q > pi_one {
+                    ONE as i64
+                } else if q < -pi_one {
+                    -(ONE as i64)
+                } else {
+                    q as i64
+                };
+                sum += q;
+                coeffs[base + j] = q as i32;
+            }
+            // 把中心抽头（m=0，即 j=half）调整到该相位系数和恰为 ONE。
+            let center = base + half;
+            let adjusted = i64::from(coeffs[center]) + (i64::from(ONE) - sum);
+            coeffs[center] = adjusted.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+        }
+        Ok(Self {
+            up,
+            down,
+            half,
+            taps,
+            coeffs,
+            ring: vec![0; taps],
+            ring_pos: 0,
+            in_count: 0,
+            next_out: 0,
+            flushed: false,
+        })
+    }
+
+    /// 约分后的输出/输入速率分子。
+    #[must_use]
+    pub fn up(&self) -> u32 {
+        self.up
+    }
+
+    /// 约分后的输出/输入速率分母。
+    #[must_use]
+    pub fn down(&self) -> u32 {
+        self.down
+    }
+
+    /// 单边抽头数 `K`（总抽头 `2K+1`）。
+    #[must_use]
+    pub fn half_len(&self) -> usize {
+        self.half
+    }
+
+    /// 总抽头数。
+    #[must_use]
+    pub fn taps(&self) -> usize {
+        self.taps
+    }
+
+    /// 因果前瞻的输入样本数（等于 `half_len`）。
+    #[must_use]
+    pub fn latency_input_samples(&self) -> usize {
+        self.half
+    }
+
+    /// 已送入的输入样本总数（含 flush 补的零）。
+    #[must_use]
+    pub fn total_input_samples(&self) -> u64 {
+        self.in_count
+    }
+
+    /// 已产出的输出样本总数。
+    #[must_use]
+    pub fn total_output_samples(&self) -> u64 {
+        self.next_out
+    }
+
+    fn ready_after(&self, in_count: u64) -> Result<u64, ResampleError> {
+        let usable = in_count.saturating_sub(self.half as u64);
+        if usable == 0 {
+            return Ok(0);
+        }
+        let numer = u128::from(usable) * u128::from(self.up);
+        let denom = u128::from(self.down);
+        let ready = numer.div_ceil(denom);
+        u64::try_from(ready).map_err(|_| ResampleError::PositionOverflow)
+    }
+
+    /// 若再送入 `input_len` 个输入样本，本次 `process_into` 将能产出多少输出样本。
+    ///
+    /// # Errors
+    ///
+    /// 计数溢出时返回 [`ResampleError::PositionOverflow`]。
+    pub fn output_capacity(&self, input_len: usize) -> Result<usize, ResampleError> {
+        let add = u64::try_from(input_len).map_err(|_| ResampleError::PositionOverflow)?;
+        let final_count = self
+            .in_count
+            .checked_add(add)
+            .ok_or(ResampleError::PositionOverflow)?;
+        let ready = self.ready_after(final_count)?;
+        let pending = ready.saturating_sub(self.next_out);
+        usize::try_from(pending).map_err(|_| ResampleError::PositionOverflow)
+    }
+
+    fn next_center(&self) -> Result<Option<(u64, usize)>, ResampleError> {
+        let a = u128::from(self.next_out)
+            .checked_mul(u128::from(self.down))
+            .ok_or(ResampleError::PositionOverflow)?;
+        let q128 = a / u128::from(self.up);
+        let r = (a % u128::from(self.up)) as usize;
+        let q = u64::try_from(q128).map_err(|_| ResampleError::PositionOverflow)?;
+        let need = q
+            .checked_add(self.half as u64)
+            .ok_or(ResampleError::PositionOverflow)?;
+        if need < self.in_count {
+            Ok(Some((q, r)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn push_sample(&mut self, x: i32) {
+        self.ring[self.ring_pos] = x;
+        self.ring_pos += 1;
+        if self.ring_pos == self.taps {
+            self.ring_pos = 0;
+        }
+        self.in_count = self.in_count.saturating_add(1);
+    }
+
+    fn sample_at(&self, global: u64) -> i32 {
+        if global >= self.in_count {
+            return 0;
+        }
+        let age = self.in_count - 1 - global;
+        let age = age as usize;
+        if age >= self.taps {
+            return 0;
+        }
+        let idx = (self.ring_pos + self.taps - 1 - age) % self.taps;
+        self.ring[idx]
+    }
+
+    fn compute_at(&self, q: u64, r: usize) -> i32 {
+        let base = r * self.taps;
+        let k = self.half as u64;
+        let mut acc = 0i128;
+        for j in 0..self.taps {
+            let qj = q + j as u64;
+            let sample = if qj < k { 0 } else { self.sample_at(qj - k) };
+            acc += i128::from(sample) * i128::from(self.coeffs[base + j]);
+        }
+        let v = (acc + (1i128 << 29)) >> 30;
+        let one = i128::from(ONE);
+        if v > one {
+            ONE
+        } else if v < -one {
+            -ONE
+        } else {
+            v as i32
+        }
+    }
+
+    fn drain_ready(&mut self, out: &mut [i32], written: &mut usize) -> Result<(), ResampleError> {
+        while let Some((q, r)) = self.next_center()? {
+            let value = self.compute_at(q, r);
+            out[*written] = value;
+            *written += 1;
+            self.next_out = self
+                .next_out
+                .checked_add(1)
+                .ok_or(ResampleError::PositionOverflow)?;
+        }
+        Ok(())
+    }
+
+    /// 清空流状态与历史，保留已设计好的系数表（可复用，无分配）。
+    pub fn reset(&mut self) {
+        self.ring.fill(0);
+        self.ring_pos = 0;
+        self.in_count = 0;
+        self.next_out = 0;
+        self.flushed = false;
+    }
+
+    /// 流式处理一个输入块，把可确定的输出写入 `out[..返回的样本数]`。
+    ///
+    /// 输入样本必须在 `[-ONE, ONE]`；`out.len()` 至少为
+    /// [`Self::output_capacity`]`(input.len())`。所有错误在修改状态前返回。
+    /// 尾部 `half_len` 个输入抽头的输出需要后续输入或 [`Self::flush_into`]。
+    ///
+    /// # Errors
+    ///
+    /// 输入越界、输出缓冲不足、已 flush 后继续送输入或计数溢出。
+    pub fn process_into(&mut self, input: &[i32], out: &mut [i32]) -> Result<usize, ResampleError> {
+        if self.flushed && !input.is_empty() {
+            return Err(ResampleError::AlreadyFlushed);
+        }
+        for (i, &x) in input.iter().enumerate() {
+            if !(-ONE..=ONE).contains(&x) {
+                return Err(ResampleError::InputOutOfRange { index: i });
+            }
+        }
+        let needed = self.output_capacity(input.len())?;
+        if out.len() < needed {
+            return Err(ResampleError::OutputTooSmall {
+                needed,
+                got: out.len(),
+            });
+        }
+        let mut written = 0usize;
+        for &x in input {
+            self.push_sample(x);
+            self.drain_ready(out, &mut written)?;
+        }
+        Ok(written)
+    }
+
+    /// 结束流：补 `half_len` 个零输入抽头，把剩余输出排空到 `out`。
+    ///
+    /// 输出总数为 `ceil(L * up / down)`（其中 `L` 是 flush 前的输入样本数）。
+    /// 重复调用返回 `Ok(0)`；之后 `process_into` 非空输入返回
+    /// [`ResampleError::AlreadyFlushed`]。错误在修改状态前返回。
+    ///
+    /// # Errors
+    ///
+    /// 输出缓冲不足或计数溢出。
+    pub fn flush_into(&mut self, out: &mut [i32]) -> Result<usize, ResampleError> {
+        if self.flushed {
+            return Ok(0);
+        }
+        let after = self
+            .in_count
+            .checked_add(self.half as u64)
+            .ok_or(ResampleError::PositionOverflow)?;
+        let ready = self.ready_after(after)?;
+        let pending = ready.saturating_sub(self.next_out);
+        let needed = usize::try_from(pending).map_err(|_| ResampleError::PositionOverflow)?;
+        if out.len() < needed {
+            return Err(ResampleError::OutputTooSmall {
+                needed,
+                got: out.len(),
+            });
+        }
+        let mut written = 0usize;
+        for _ in 0..self.half {
+            self.push_sample(0);
+            self.drain_ready(out, &mut written)?;
+        }
+        self.flushed = true;
+        Ok(written)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sine(cycles_per_sample: f64, len: usize) -> Vec<i32> {
+        (0..len)
+            .map(|n| {
+                let s = sin_pi(2.0 * cycles_per_sample * n as f64);
+                (s * f64::from(ONE))
+                    .round()
+                    .clamp(f64::from(-ONE), f64::from(ONE)) as i32
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ratio_validation_and_reduction() {
+        assert_eq!(Resampler::new(0, 1).unwrap_err(), ResampleError::ZeroRatio);
+        assert_eq!(Resampler::new(1, 0).unwrap_err(), ResampleError::ZeroRatio);
+        assert_eq!(
+            Resampler::with_half_len(1, 1, 0).unwrap_err(),
+            ResampleError::InvalidHalfLen(0)
+        );
+        assert_eq!(
+            Resampler::with_half_len(1, 1, MAX_HALF_LEN + 1).unwrap_err(),
+            ResampleError::InvalidHalfLen(MAX_HALF_LEN + 1)
+        );
+        assert!(matches!(
+            Resampler::new(MAX_PHASES + 1, 1).unwrap_err(),
+            ResampleError::RatioTooLarge { .. }
+        ));
+        let r = Resampler::new(48000, 44100).unwrap();
+        assert_eq!((r.up(), r.down()), (160, 147));
+        assert_eq!(r.taps(), 33);
+        assert_eq!(r.latency_input_samples(), 16);
+    }
+
+    #[test]
+    fn dc_gain_is_unity_in_steady_state() {
+        let mut r = Resampler::new(3, 2).unwrap();
+        let input = vec![ONE; 200];
+        let cap = r.output_capacity(input.len()).unwrap();
+        let mut out = vec![0; cap + 8];
+        let n = r.process_into(&input, &mut out).unwrap();
+        assert_eq!(n, cap);
+        // 前 2*half 个输出处于启动瞬态；之后每相位的 DC 增益都必须恰好为 ONE。
+        let warm = r.taps() * 2;
+        assert!(n > warm);
+        for &x in &out[warm..n] {
+            assert_eq!(x, ONE);
+        }
+    }
+
+    #[test]
+    fn flush_drains_exact_output_count() {
+        for (up, down, len) in [(1, 1, 17), (2, 3, 19), (3, 2, 23), (1, 4, 11), (5, 2, 7)] {
+            let mut r = Resampler::new(up, down).unwrap();
+            let input = vec![ONE / 4; len];
+            let cap = r.output_capacity(len).unwrap();
+            let mut out = vec![0; cap + 4];
+            let n1 = r.process_into(&input, &mut out).unwrap();
+            let mut tail = vec![0; 64];
+            let n2 = r.flush_into(&mut tail).unwrap();
+            let expected = (len as u128 * up as u128).div_ceil(down as u128) as usize;
+            assert_eq!(n1 + n2, expected, "ratio {up}/{down} len {len}");
+            assert_eq!(r.flush_into(&mut tail).unwrap(), 0);
+            assert_eq!(
+                r.process_into(&[0], &mut out).unwrap_err(),
+                ResampleError::AlreadyFlushed
+            );
+        }
+    }
+
+    #[test]
+    fn chunking_is_invariant_for_varied_blocks() {
+        let input = sine(0.07, 137);
+        for (up, down) in [(3, 2), (2, 3), (1, 2), (2, 1), (5, 3)] {
+            let mut whole = Resampler::new(up, down).unwrap();
+            let mut whole_out = vec![0; whole.output_capacity(input.len()).unwrap() + 8];
+            let n_whole = whole.process_into(&input, &mut whole_out).unwrap();
+            let mut flush_buf = vec![0; 256];
+            let n_flush = whole.flush_into(&mut flush_buf).unwrap();
+            whole_out.truncate(n_whole);
+            whole_out.extend_from_slice(&flush_buf[..n_flush]);
+
+            let mut chunked = Resampler::new(up, down).unwrap();
+            let mut got = Vec::new();
+            let mut pos = 0usize;
+            let sizes = [1usize, 7, 2, 13, 5];
+            let mut si = 0usize;
+            while pos < input.len() {
+                let len = sizes[si % sizes.len()].min(input.len() - pos);
+                si += 1;
+                let mut buf = vec![0; chunked.output_capacity(len).unwrap() + 1];
+                let n = chunked
+                    .process_into(&input[pos..pos + len], &mut buf)
+                    .unwrap();
+                got.extend_from_slice(&buf[..n]);
+                pos += len;
+            }
+            let mut tail = vec![0; 128];
+            let n = chunked.flush_into(&mut tail).unwrap();
+            got.extend_from_slice(&tail[..n]);
+            assert_eq!(got, whole_out, "ratio {up}/{down}");
+        }
+    }
+
+    #[test]
+    fn errors_do_not_mutate_state() {
+        let mut r = Resampler::with_half_len(1, 1, 2).unwrap();
+        let bad = [0, ONE + 1, 0];
+        let mut out = vec![0; 64];
+        assert_eq!(
+            r.process_into(&bad, &mut out).unwrap_err(),
+            ResampleError::InputOutOfRange { index: 1 }
+        );
+        assert_eq!(r.total_input_samples(), 0);
+        let good = [0, 1, 2, 3, 4, 5, 6, 7];
+        let cap = r.output_capacity(good.len()).unwrap();
+        let mut tiny = vec![0; cap.saturating_sub(1)];
+        assert_eq!(
+            r.process_into(&good, &mut tiny).unwrap_err(),
+            ResampleError::OutputTooSmall {
+                needed: cap,
+                got: tiny.len()
+            }
+        );
+        assert_eq!(r.total_input_samples(), 0);
+        let n = r.process_into(&good, &mut out).unwrap();
+        assert_eq!(n, cap);
+        assert_eq!(r.total_input_samples(), good.len() as u64);
+    }
+
+    #[test]
+    fn downsampling_suppresses_nyquist_tone() {
+        // Input alternates +ONE/-ONE (0.5 cycles/input). Downsample by 2:
+        // this tone sits at the output Nyquist; Blackman-windowed FIR should strongly attenuate it.
+        let mut r = Resampler::new(1, 2).unwrap();
+        let input: Vec<i32> = (0..600)
+            .map(|n| if n % 2 == 0 { ONE / 2 } else { -ONE / 2 })
+            .collect();
+        let cap = r.output_capacity(input.len()).unwrap();
+        let mut out = vec![0; cap];
+        let n = r.process_into(&input, &mut out).unwrap();
+        assert!(n > 100);
+        let peak = out[60..n].iter().map(|x| x.abs()).max().unwrap();
+        assert!(peak < ONE / 100, "peak {peak} not attenuated enough");
+    }
+
+    #[test]
+    fn upsampling_passes_low_frequency_sine() {
+        // 0.05 cycles/input upsampled 2x should stay near the input sine amplitude.
+        let input = sine(0.05, 400);
+        let mut r = Resampler::new(2, 1).unwrap();
+        let cap = r.output_capacity(input.len()).unwrap();
+        let mut out = vec![0; cap];
+        let n = r.process_into(&input, &mut out).unwrap();
+        let start = 80;
+        let peak = out[start..n].iter().map(|x| x.abs()).max().unwrap();
+        let rms_ratio = {
+            let num: f64 = out[start..n]
+                .iter()
+                .map(|&x| f64::from(x) * f64::from(x))
+                .sum();
+            let den: f64 = (n - start) as f64 * (f64::from(ONE).powi(2) / 2.0);
+            (num / den).sqrt()
+        };
+        assert!(peak > ONE / 4, "peak too low: {peak}");
+        assert!((0.85..1.15).contains(&rms_ratio), "rms ratio {rms_ratio}");
+    }
+
+    #[test]
+    fn phase_tables_are_normalized_and_symmetric_at_zero_phase() {
+        for (up, down, half) in [(1u32, 1u32, 4usize), (3, 2, 8), (2, 3, 9), (5, 7, 6)] {
+            let r = Resampler::with_half_len(up, down, half).unwrap();
+            for phase in 0..up as usize {
+                let base = phase * r.taps();
+                let sum: i64 = r.coeffs[base..base + r.taps()]
+                    .iter()
+                    .map(|&c| i64::from(c))
+                    .sum();
+                assert_eq!(sum, i64::from(ONE), "phase {phase} of {up}/{down}");
+            }
+            // frac = 0 时 sinc 与 Blackman 窗都是偶函数，中心抽头调整后仍保持对称。
+            let base = 0;
+            for j in 0..r.taps() {
+                assert_eq!(
+                    r.coeffs[base + j],
+                    r.coeffs[base + r.taps() - 1 - j],
+                    "tap {j} of {up}/{down}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn flush_capacity_error_does_not_mutate_state() {
+        let mut r = Resampler::new(1, 1).unwrap();
+        let input = vec![ONE / 3; 40];
+        let cap = r.output_capacity(input.len()).unwrap();
+        let mut out = vec![0; cap];
+        let n = r.process_into(&input, &mut out).unwrap();
+        assert_eq!(n, cap);
+        let before_in = r.total_input_samples();
+        let before_out = r.total_output_samples();
+        let mut tiny = [0i32; 1];
+        // flush 需要补 half 个零，至少要产出 1 个输出；用 1 格缓冲肯定不够。
+        let needed_flush = {
+            let mut probe = r.clone();
+            let mut tmp = vec![0; 128];
+            probe.flush_into(&mut tmp).unwrap()
+        };
+        assert!(needed_flush > 1);
+        assert_eq!(
+            r.flush_into(&mut tiny).unwrap_err(),
+            ResampleError::OutputTooSmall {
+                needed: needed_flush,
+                got: 1
+            }
+        );
+        assert_eq!(r.total_input_samples(), before_in);
+        assert_eq!(r.total_output_samples(), before_out);
+        let mut tail = vec![0; needed_flush];
+        assert_eq!(r.flush_into(&mut tail).unwrap(), needed_flush);
+        assert_eq!(r.total_input_samples(), before_in + r.half as u64);
+    }
+
+    #[test]
+    fn reset_clears_stream_but_reuses_coefficients() {
+        let mut r = Resampler::new(3, 2).unwrap();
+        let input = sine(0.11, 50);
+        let cap = r.output_capacity(input.len()).unwrap();
+        let mut a = vec![0; cap + 32];
+        let n = r.process_into(&input, &mut a).unwrap();
+        let mut tail = vec![0; 32];
+        let m = r.flush_into(&mut tail).unwrap();
+        a.truncate(n);
+        a.extend_from_slice(&tail[..m]);
+
+        r.reset();
+        assert_eq!(r.total_input_samples(), 0);
+        assert_eq!(r.total_output_samples(), 0);
+        let cap = r.output_capacity(input.len()).unwrap();
+        let mut b = vec![0; cap + 32];
+        let n = r.process_into(&input, &mut b).unwrap();
+        let mut tail = vec![0; 32];
+        let m = r.flush_into(&mut tail).unwrap();
+        b.truncate(n);
+        b.extend_from_slice(&tail[..m]);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn short_input_buffers_until_lookahead_is_available() {
+        let mut r = Resampler::with_half_len(1, 1, 4).unwrap();
+        let mut out = [0i32; 8];
+        let n = r.process_into(&[ONE, ONE, ONE, ONE], &mut out).unwrap();
+        assert_eq!(n, 0);
+        assert_eq!(r.output_capacity(1).unwrap(), 1);
+        let n = r.process_into(&[ONE], &mut out).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(out[0], ONE);
+    }
+
+    #[test]
+    fn impulse_response_is_finite_and_bounded() {
+        let mut r = Resampler::with_half_len(3, 2, 8).unwrap();
+        let mut input = vec![0; 33];
+        input[10] = ONE;
+        let cap = r.output_capacity(input.len()).unwrap();
+        let mut out = vec![0; cap + 32];
+        let n = r.process_into(&input, &mut out).unwrap();
+        let mut tail = vec![0; 32];
+        let m = r.flush_into(&mut tail).unwrap();
+        assert!(n + m > 0);
+        assert!(out[..n].iter().all(|&x| (-ONE..=ONE).contains(&x)));
+        assert!(tail[..m].iter().all(|&x| (-ONE..=ONE).contains(&x)));
+        assert!(out[..n].iter().any(|&x| x != 0));
+    }
+}
