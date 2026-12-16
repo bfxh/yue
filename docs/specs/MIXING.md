@@ -34,11 +34,11 @@ Contribution {
 - 设计上限 **64 路**（`2^60 × 2^6 = 2^66`，仍在 `i64` 内）；
 - 超过 64 路时，先分组预混或改用 `i128`，不能直接堆到同一个 `acc`。
 
-这个数字是**契约**，不是建议。`yue-mix` 当前没有在运行时检查路数（M0 由调用方保证），M2 的执行器会在编译图时检查总线扇入。
+这个数字是**契约**，不是建议。`mix`/`mix_slice` 不在运行时检查路数（调用方保证）；`mix_into`/`mix_slice_into` 会检查并把超限报告为 `MixError::TooManyVoices`。M2 的执行器会在编译图时检查总线扇入。
 
 ## 确定性
 
-- 顺序由 `id` 唯一决定；相同 `id` 的贡献是调用方错误（应在图编译期拒绝）。
+- 顺序由 `id` 唯一决定；相同 `id` 的贡献是调用方错误（应在图编译期拒绝；`mix_into` 运行时也会返回 `IdsNotStrictlyIncreasing`）。
 - 整数运算无平台差异；没有 FMA、没有浮点重排。
 - 分段渲染：`mix_slice(contribs, start, len)` 必须与整段渲染的对应区间逐样本相等。随机化测试 `mix_determinism.rs` 覆盖 200 组 × 乱序/分段组合。
 
@@ -50,18 +50,20 @@ Contribution {
 
 ## 分配与实时性（重要）
 
-M0 的 API 是**离线/分段**语义：
+离线/分段 API：
 
-- `mix()` / `mix_slice()` 返回 `Vec<i32>`，内部还会为排序分配 `Vec<usize>`。
-- 它们**不是**硬实时接口，不能放在音频回调里。
+- `mix()` / `mix_slice()` 返回 `Vec<i32>`，内部还会为排序分配 `Vec<usize>`。它们**不是**硬实时接口，不能放在音频回调里。
 
-M2 的执行器会改成：
+零堆分配 API（当前已实现，位于 `yue-mix`）：
 
 ```
 fn mix_into(contribs: &[Contribution<'_>], out: &mut [i32]) -> Result<(), MixError>
+fn mix_slice_into(contribs: &[Contribution<'_>], start: usize, out: &mut [i32]) -> Result<(), MixError>
 ```
 
-调用方提供输出缓冲区，排序顺序在图编译期固定，回调内零分配。这是路线图承诺，不是当前已实现的能力。
+调用方提供输出缓冲区；要求 `contribs` 已按 `id` **严格升序**（排序顺序在图编译期固定），不排序、不分配。写入前完整校验：路数 ≤ `MAX_VOICES`（64）、`id` 严格递增、`gain`/`samples` 都在 `[-ONE, ONE]`，失败时返回 `MixError` 且不改动 `out`。校验通过后逐样本按 `id` 升序用 `i64` 累加并在出口饱和，数值与 `mix`/`mix_slice` 对应区间逐样本一致。M2 的图执行器将直接调用这些接口。
+
+注意：每次调用都会扫描输入做范围校验（这是 `i64` 不溢出的前提）；若调用方已在图编译期保证契约，开销只是线性扫描，不涉及分配。
 
 ## 与 Lean 模型的关系
 

@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **5 个模块、26 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **7 个模块、35 个定理**。
 
 ## 逐条清单
 
@@ -65,6 +65,29 @@ x >  ONE → ONE
 | `unpack5_exact` | `n < 243 → unpack5 n = n` |
 | `unpack5_range` | `n < 243 → unpack5 n < 243` |
 
+### `Yue/Time.lean`（5 条）
+
+模型：`sampleAtBar N B P b = (b * (B * P) + N - 1) / N`，`barOfSample N B P s = (s * N) / (B * P)`；其中 `N = bpm.num`、`B = beats_per_bar`、`P = 60 * bpm.den * sample_rate`，只覆盖小节边界（`beat = tick = 0`，`ticks_per_beat` 约掉）。
+
+| 定理 | 内容 |
+| --- | --- |
+| `sampleAtBar_mono` | 固定的 `N B P` 下，`b1 ≤ b2 → sampleAtBar … b1 ≤ sampleAtBar … b2` |
+| `barOfSample_sampleAtBar` | `0 < N`、`0 < B`、`0 < P`、`N ≤ B*P` 时，`barOfSample … (sampleAtBar … b) = b` |
+| `sampleAtBar_strict` | 同上前提下 `b1 < b2 → sampleAtBar … b1 < sampleAtBar … b2` |
+| `sampleAtBar_zero` | `0 < N → sampleAtBar N B P 0 = 0` |
+| `barOfSample_mono` | `s1 ≤ s2 → barOfSample … s1 ≤ barOfSample … s2` |
+
+### `Yue/Rle.lean`（4 条）
+
+模型：`runs : List α → List (Nat × α)` 贪心切出游程，`expand` 把每个 `(n, x)` 展开成 `n` 个 `x`。
+
+| 定理 | 内容 |
+| --- | --- |
+| `spanEq_length` | `(spanEq x xs).2.length ≤ xs.length` |
+| `spanEq_spec` | `spanEq x xs = (n, rest) → List.replicate n x ++ rest = xs` |
+| `expand_runs_aux` | 对长度 ≤ n 的列表的加强归纳：`expand (runs xs) = xs` |
+| `expand_runs` | 任意列表：`expand (runs xs) = xs` |
+
 ## 模型与实现的差异（必须读）
 
 这些定理证明的是 **Lean 的抽象模型**，不是 Rust 代码本身。没有做"精化证明"的地方，一条条列在这里：
@@ -77,14 +100,17 @@ x >  ONE → ONE
 | `State.step` | `yue_event::step` | 12 种组合逐项一致（人工核对 + Rust 穷举测试），但无形式精化 | **无** |
 | `Doctor.diagnoseAux` | `yue_doctor::diagnose` | 非空链逻辑一致；原因码用 `Nat` 抽象，未逐码映射 | **无** |
 | `Pack.unpack5` | 尚未实现 Rust 参数帧编解码 | 只有 Lean 侧 | **无** |
+| `Time.sampleAtBar` / `barOfSample`（`Nat`） | `yue_time::Tempo::sample_at` / `bar_of_sample`（`i128`、`u64`） | 只覆盖 bar 边界（`beat = tick = 0`），`ticks_per_beat` 约掉；假设一小节至少一个样本；未建模 `i128` 溢出、负数截断与任意 `beat`/`tick` | **无** |
+| `Rle.runs` / `expand`（`List α`） | `yue_codec::encode_rle` / `decode_rle`（`YRL1` 字节格式） | 不含魔数、长度头、字节序、`u16` 游程上限 65535 的拆分；只证值序列层面的往返 | **无** |
 
-因此，README 里只说"26 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"35 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。
-3. 把 `mix` 的"先累加后钳位"作为独立模型，证明其输出有界（需要路数上限与 `i64` 不溢出的前提）。
+3. 把 `mix` 的"先累加后钳位"作为独立模型，证明其输出有界（需要路数上限与 `i64` 不溢出的前提）；并把 `mix_into` 的校验/写入行为与模型对齐。
+4. 把时间模型扩展到任意 `beat`/`tick`，并覆盖 `i128` 与 `u64` 截断；把 RLE 模型扩展到字节层与 65535 拆分。
 
-这三项是 M1–M2 的证明任务，当前**未完成**。
+前几项是 M1–M2 的证明任务，当前**未完成**。
 
 ## 明确没有证明的部分
 
@@ -93,18 +119,20 @@ x >  ONE → ONE
 - 真实浮点 DSP 与硬件的端到端时序。
 - FFT 的浮点误差界（Rust 侧只有 `ifft(fft(x))` 的容差测试）。
 - Biquad 稳定判据与复极点位置的等价性（Rust 的 `is_stable` 是判据，不是定理）。
-- 无损 RLE 的 Lean 往返定理（Rust 侧有 500 组随机测试）。
+- RLE 的字节容器、长度头与 65535 游程上限（Lean 只证列表级 `expand (runs xs) = xs`；字节层由 500 组随机往返测试覆盖）。
+- `Tempo::sample_at` 的完整 `beat`/`tick` 路径与 `i128` 缩放（Lean 只证 bar 边界模型）。
 - 图无环、延迟传播、PDC 的形式化（Rust 侧有 100 个随机 DAG 对拍）。
 - 语音池抢占不变量（Rust 侧有 100 组 × 500 次随机操作）。
 - SHA-256 的正确性（只有 NIST 三组向量，不是证明）。
 
 ## 待证清单（按价值排序）
 
-1. `sample_at` 单调性与 `bar_of_sample(sample_at(b)) = b`（时间层，见 `docs/specs/TIME.md`）。
-2. `decode_rle(encode_rle(xs)) = xs`（编码层，列表递归 + 游程计数）。
-3. `mix` 输出有界（需要 `i64` 不溢出前提：路数 × `ONE^2 < 2^63`）。
-4. 图拓扑序存在性与延迟传播（DAG 上的归纳）。
-5. 语音池：活动数 ≤ 上限、只抢严格更低优先级（状态机 + 偏序）。
+已完成（原清单 1、2 的抽象模型）：bar 边界时间互逆见 `Yue.Time`，列表级 RLE 往返见 `Yue.Rle`；与 Rust 的差异见上表。剩余：
+
+1. `mix` 输出有界（需要 `i64` 不溢出前提：路数 × `ONE^2 < 2^63`），以及 `mix_into` 的校验/写入细化。
+2. 图拓扑序存在性与延迟传播（DAG 上的归纳）。
+3. 语音池：活动数 ≤ 上限、只抢严格更低优先级（状态机 + 偏序）。
+4. 时间任意 `beat`/`tick` 与 `i128` 路径；RLE 字节层与 65535 拆分。
 
 ## 为什么不用 Mathlib
 
