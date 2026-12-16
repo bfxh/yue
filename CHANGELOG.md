@@ -2,6 +2,20 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 SemVer（0.x 期间 API 可变，数据契约按语义管理）。
 
+## [Unreleased]
+
+### 新增
+
+- `yue-mix`：`mix_into` / `mix_slice_into`（零堆分配，写入调用方缓冲区）、`MixError`、`MAX_VOICES = 64`。写入前校验严格递增 `id`、路数上限与 Q31 范围，失败时不改动 `out`；固定种子 200 组与 `mix`/`mix_slice` 逐样本对拍。
+- Lean：`Yue.Time`（5 条定理）——小节边界样本号模型 `sampleAtBar` 的单调性、严格递增、`barOfSample (sampleAtBar b) = b` 等。
+- Lean：`Yue.Rle`（4 条定理）——`spanEq` 剩余不增长与还原性质，列表级 `expand (runs xs) = xs` 往返。
+- `yue-mix` 新增 7 个测试（全仓共 108 个 `#[test]`）。
+
+### 变更
+
+- 同步 `docs/specs/MIXING.md`、`docs/specs/TIME.md`、`docs/proofs/THEOREMS.md`、`proofs/README.md`、`README.md`：新接口、35 条定理与未建模边界。
+- `mix`/`mix_slice` 仍为离线分配接口；零分配入口已可用，M2 图执行器接线仍在路线图中。
+
 ## [0.1.0] - 2026-12-09
 
 M0：可验证的音频底座。

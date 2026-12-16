@@ -7,7 +7,7 @@ cd proofs
 lake build          # 首次会下载 Lean 4.36.0
 ```
 
-当前 5 个模块、26 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
+当前 7 个模块、35 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
 
 ## 目录
 
@@ -21,7 +21,9 @@ proofs/
     ├── Mix.lean        # satAdd、busSum
     ├── State.lean      # 4 状态 × 3 命令
     ├── Doctor.lean     # 诊断扫描
-    └── Pack.lean       # 5 trits / byte
+    ├── Pack.lean       # 5 trits / byte
+    ├── Time.lean       # 小节边界样本号模型
+    └── Rle.lean        # 列表级游程编码往返
 ```
 
 ## 约定
@@ -39,6 +41,7 @@ proofs/
 4. **结构体字面量需要类型**：`{ name := ..., state := ... }` 单独出现时 Lean 推不出类型，要写成 `({ ... } : Hop)` 或放在已知类型的列表/构造器里。
 5. **`<;>` 没有两个分号的变体**：Lean 4 只有 `<;>`；多策略串联用 `<;>`。
 6. **嵌套 `match` 的化简**：`diagnose` 里对 `rest` 再匹配 `[]` 会让 `simp` 需要 `List.cons_ne_nil`；用 `diagnoseAux` 把"空链"和"链首"分开，证明干净很多。
+7. **良基递归展开**：`runs` 用 `termination_by xs.length`，证明里用 `simp only [runs]` 展开；`cases hsp : spanEq x xs` 之后目标是 `(m, rest).fst` 这类投影，直接 `simp only` 化简，不要再 `rw [hsp]`。加强归纳要对列表 `generalizing xs`，否则 `cases xs` 会把归纳假设特化掉。
 
 ## 加新定理的流程
 
