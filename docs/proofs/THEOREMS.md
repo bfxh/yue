@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **7 个模块、35 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **7 个模块、39 个定理**。
 
 ## 逐条清单
 
@@ -57,13 +57,17 @@ x >  ONE → ONE
 | `diagnose_singleton_active` | 单跳 `Active` → `audible` |
 | `diagnose_head_inactive` | 链首 `Inactive` → `silent name intentional`，不再往后扫 |
 
-### `Yue/Pack.lean`（3 条）
+### `Yue/Pack.lean`（7 条）
 
 | 定理 | 内容 |
 | --- | --- |
 | `five_trits_fit_one_byte` | `3^5 ≤ 256` |
 | `unpack5_exact` | `n < 243 → unpack5 n = n` |
 | `unpack5_range` | `n < 243 → unpack5 n < 243` |
+| `param_states_fit_14_bits` | `12 * 8 * 32 * 5 ≤ 2^14` |
+| `packParam_range` | `p < 12`、`o < 8`、`v < 32`、`a < 5` 时 `packParam p o v a < 15360` |
+| `unpackParam_packParam` | 同上前提下，四个解包函数（`unpackPitch/Octave/Velocity/Articulation`）从 `packParam` 精确还原字段 |
+| `unpackParam_bounds` | `n < 15360` 时解出的字段分别 `< 12 / < 8 / < 32 / < 5` |
 
 ### `Yue/Time.lean`（5 条）
 
@@ -99,11 +103,11 @@ x >  ONE → ONE
 | `Mix.satAdd`（逐路钳位） | `mix()`（全部 `i64` 累加，出口一次钳位） | **不是同一个函数**；只共享"输出有界"的弱不变量 | **无** |
 | `State.step` | `yue_event::step` | 12 种组合逐项一致（人工核对 + Rust 穷举测试），但无形式精化 | **无** |
 | `Doctor.diagnoseAux` | `yue_doctor::diagnose` | 非空链逻辑一致；原因码用 `Nat` 抽象，未逐码映射 | **无** |
-| `Pack.unpack5` | 尚未实现 Rust 参数帧编解码 | 只有 Lean 侧 | **无** |
+| `Pack.unpack5` / `Pack.packParam` | `yue_core::pack::{pack_trits, unpack_trits, ParamFrame}` | 值域、低位在前、保留码位拒绝一致（穷举 243 字节与 15360 码位测试）；无形式精化证明 | **无** |
 | `Time.sampleAtBar` / `barOfSample`（`Nat`） | `yue_time::Tempo::sample_at` / `bar_of_sample`（`i128`、`u64`） | 只覆盖 bar 边界（`beat = tick = 0`），`ticks_per_beat` 约掉；假设一小节至少一个样本；未建模 `i128` 溢出、负数截断与任意 `beat`/`tick` | **无** |
 | `Rle.runs` / `expand`（`List α`） | `yue_codec::encode_rle` / `decode_rle`（`YRL1` 字节格式） | 不含魔数、长度头、字节序、`u16` 游程上限 65535 的拆分；只证值序列层面的往返 | **无** |
 
-因此，README 里只说"35 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"39 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。
