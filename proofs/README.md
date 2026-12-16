@@ -7,7 +7,7 @@ cd proofs
 lake build          # 首次会下载 Lean 4.36.0
 ```
 
-当前 7 个模块、39 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
+当前 8 个模块、45 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
 
 ## 目录
 
@@ -23,7 +23,8 @@ proofs/
     ├── Doctor.lean     # 诊断扫描
     ├── Pack.lean       # 5 trits / byte、12×8×32×5 参数帧
     ├── Time.lean       # 小节边界样本号模型
-    └── Rle.lean        # 列表级游程编码往返
+    ├── Rle.lean        # 列表级游程编码往返
+    └── Bank.lean       # 本地 CAS 键值模型（不覆盖、幂等、无重复键）
 ```
 
 ## 约定
@@ -42,6 +43,8 @@ proofs/
 5. **`<;>` 没有两个分号的变体**：Lean 4 只有 `<;>`；多策略串联用 `<;>`。
 6. **嵌套 `match` 的化简**：`diagnose` 里对 `rest` 再匹配 `[]` 会让 `simp` 需要 `List.cons_ne_nil`；用 `diagnoseAux` 把"空链"和"链首"分开，证明干净很多。
 7. **良基递归展开**：`runs` 用 `termination_by xs.length`，证明里用 `simp only [runs]` 展开；`cases hsp : spanEq x xs` 之后目标是 `(m, rest).fst` 这类投影，直接 `simp only` 化简，不要再 `rw [hsp]`。加强归纳要对列表 `generalizing xs`，否则 `cases xs` 会把归纳假设特化掉。
+8. **`unfold` 会展开所有同名调用**：证 `casPut_idempotent` 时，目标里嵌套了两次 `casPut`；`unfold casPut` 会把内层也展开，导致 `rw [hsome]` 找不到 `casLookup h (casPut h b s)`。用 `change (match casLookup h (casPut h b s) with ...) = ...` 只把最外层按定义展开，再 `rw` 即可。
+9. **`simp` 报告未使用的参数**：`casLookup_put_ne` 的 `none` 分支里，`hc` 在 `cases` 后已不需要；`simp [casLookup, Ne.symm hne]` 即可（`if` 条件是 `h' = h`，需要 `Ne.symm` 把 `h' ≠ h` 转成 `¬ h' = h` 的匹配形式）。
 
 ## 加新定理的流程
 
