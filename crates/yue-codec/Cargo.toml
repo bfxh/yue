@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "乐（yue）编解码：最小 WAV 读写与可逆 RLE 容器"
+description = "乐（yue）编解码：WAV/RLE、固定帧接口与有损后端适配层"
 
 [lints]
 workspace = true
