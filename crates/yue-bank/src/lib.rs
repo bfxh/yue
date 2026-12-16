@@ -1,4 +1,4 @@
-//! 资产库 M0：内容寻址（SHA-256）与文本 manifest。
+//! 资产库：内容寻址（SHA-256）、文本 manifest 与本地 CAS。
 //!
 //! 这里刻意不引第三方哈希库：SHA-256 自带实现、带 NIST 测试向量。
 //! 生产版会换 BLAKE3 + CDC 分块（路线图见 README 的 M1），
@@ -6,6 +6,10 @@
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+
+pub mod store;
+
+pub use store::{LocalStore, StoreError, StoredObject};
 
 use std::collections::HashSet;
 use std::fmt;

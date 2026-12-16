@@ -1,0 +1,479 @@
+//! 本地内容寻址存储（Local CAS）。
+//!
+//! 目录布局固定为 `<root>/objects/<哈希前 2 位>/<其余 62 位>`，哈希是对象
+//! 字节的 SHA-256 小写十六进制。写入先落到 `<root>/tmp/` 再原子改名；
+//! 目标已存在时重新校验，内容一致则去重成功，不一致返回 `StoreError::Corrupt`，
+//! 绝不覆盖已有对象。读取总是重新计算哈希，不信任文件名。
+
+#![forbid(unsafe_code)]
+
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::{hex, parse_hex, sha256, Manifest};
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// 本地 CAS 错误。
+#[derive(Debug)]
+pub enum StoreError {
+    /// 文件系统错误。
+    Io(io::Error),
+    /// 对象不存在。
+    NotFound([u8; 32]),
+    /// 对象字节与内容哈希不一致。
+    Corrupt {
+        /// 期望的哈希（路径或清单给出的）。
+        expected: [u8; 32],
+        /// 实际读到的字节的哈希。
+        actual: [u8; 32],
+    },
+    /// 清单声明的字节数与对象实际字节数不一致。
+    SizeMismatch {
+        /// 对象哈希。
+        hash: [u8; 32],
+        /// 清单声明的字节数。
+        expected: u64,
+        /// 实际字节数。
+        actual: u64,
+    },
+    /// 对象目录下出现不符合 `objects/xx/<62 位十六进制>` 命名规则的条目。
+    InvalidObjectName(PathBuf),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "store io error: {e}"),
+            Self::NotFound(h) => write!(f, "object not found: {}", hex(h)),
+            Self::Corrupt { expected, actual } => write!(
+                f,
+                "object corrupt: expected {}, got {}",
+                hex(expected),
+                hex(actual)
+            ),
+            Self::SizeMismatch {
+                hash,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "object {} size mismatch: manifest says {expected}, store has {actual}",
+                hex(hash)
+            ),
+            Self::InvalidObjectName(p) => {
+                write!(f, "invalid object entry: {}", p.display())
+            }
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<io::Error> for StoreError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// `verify_all` 返回的一个已校验对象。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoredObject {
+    /// 内容哈希。
+    pub hash: [u8; 32],
+    /// 字节数。
+    pub bytes: u64,
+}
+
+/// 文件系统上的内容寻址存储。
+///
+/// 只持有根目录路径，所有方法都接收 `&self`；并发写入同一对象由临时文件
+/// + 原子改名 + 写后校验保证不会出现半截对象。
+#[derive(Clone, Debug)]
+pub struct LocalStore {
+    root: PathBuf,
+}
+
+impl LocalStore {
+    /// 打开（必要时创建）根目录及其 `objects/`、`tmp/` 子目录。
+    pub fn open(root: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let root = root.as_ref().to_path_buf();
+        fs::create_dir_all(root.join("objects"))?;
+        fs::create_dir_all(root.join("tmp"))?;
+        Ok(Self { root })
+    }
+
+    /// 根目录。
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// 某个哈希对应的对象路径（不保证文件存在）。
+    #[must_use]
+    pub fn object_path(&self, hash: &[u8; 32]) -> PathBuf {
+        let id = hex(hash);
+        self.root.join("objects").join(&id[..2]).join(&id[2..])
+    }
+
+    /// 对象文件是否存在（只检查路径，不校验内容）。
+    pub fn contains(&self, hash: &[u8; 32]) -> Result<bool, StoreError> {
+        match fs::metadata(self.object_path(hash)) {
+            Ok(meta) => Ok(meta.is_file()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// 写入字节并返回其哈希；同一内容重复写入只保留一个对象。
+    ///
+    /// 若目标路径已存在，会先读回并校验：一致则返回哈希，不一致返回
+    /// `StoreError::Corrupt`，不覆盖、不修补。
+    pub fn put(&self, bytes: &[u8]) -> Result<[u8; 32], StoreError> {
+        let hash = sha256(bytes);
+        let path = self.object_path(&hash);
+        if path.try_exists()? {
+            let _ = self.read_verified(&hash)?;
+            return Ok(hash);
+        }
+
+        let parent = path.parent().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "object path has no parent")
+        })?;
+        fs::create_dir_all(parent)?;
+
+        let id = hex(&hash);
+        let (tmp, mut file) = self.create_temp(&id)?;
+        let staged = (|| -> io::Result<()> {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&tmp, &path)
+        })();
+        if let Err(e) = staged {
+            let _ = fs::remove_file(&tmp);
+            // 并发写入同一内容时，另一个写入者可能已经完成改名。
+            if path.try_exists().unwrap_or(false) && self.read_verified(&hash).is_ok() {
+                return Ok(hash);
+            }
+            return Err(StoreError::Io(e));
+        }
+        Ok(hash)
+    }
+
+    /// 读取对象并重新校验哈希。
+    pub fn get(&self, hash: &[u8; 32]) -> Result<Vec<u8>, StoreError> {
+        let (bytes, _) = self.read_verified(hash)?;
+        Ok(bytes)
+    }
+
+    /// 校验对象并返回其字节数。
+    pub fn verify_object(&self, hash: &[u8; 32]) -> Result<u64, StoreError> {
+        let (_, bytes) = self.read_verified(hash)?;
+        Ok(bytes)
+    }
+
+    /// 校验清单里的每个 Cue：对象存在、内容哈希正确、字节数与清单一致。
+    pub fn verify_manifest(&self, manifest: &Manifest) -> Result<(), StoreError> {
+        for cue in &manifest.cues {
+            let bytes = self.get(&cue.hash)?;
+            let actual = bytes.len() as u64;
+            if actual != cue.bytes {
+                return Err(StoreError::SizeMismatch {
+                    hash: cue.hash,
+                    expected: cue.bytes,
+                    actual,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// 扫描 `objects/`，校验所有对象并按哈希排序返回。
+    ///
+    /// 任何不符合 `objects/xx/<62 位小写十六进制>` 的条目（例如遗留临时文件、
+    /// 错层文件、符号链接）都会返回 `StoreError::InvalidObjectName`。
+    pub fn verify_all(&self) -> Result<Vec<StoredObject>, StoreError> {
+        let mut out = Vec::new();
+        for shard in fs::read_dir(self.root.join("objects"))? {
+            let shard = shard?;
+            let shard_path = shard.path();
+            let shard_name = shard.file_name();
+            let Some(shard_str) = shard_name.to_str() else {
+                return Err(StoreError::InvalidObjectName(shard_path));
+            };
+            if !shard.file_type()?.is_dir() || !is_lower_hex(shard_str) || shard_str.len() != 2 {
+                return Err(StoreError::InvalidObjectName(shard_path));
+            }
+            for entry in fs::read_dir(&shard_path)? {
+                let entry = entry?;
+                let path = entry.path();
+                let name = entry.file_name();
+                let Some(name_str) = name.to_str() else {
+                    return Err(StoreError::InvalidObjectName(path));
+                };
+                if !entry.file_type()?.is_file() || !is_lower_hex(name_str) || name_str.len() != 62
+                {
+                    return Err(StoreError::InvalidObjectName(path));
+                }
+                let mut full = String::with_capacity(64);
+                full.push_str(shard_str);
+                full.push_str(name_str);
+                let hash =
+                    parse_hex(&full).ok_or_else(|| StoreError::InvalidObjectName(path.clone()))?;
+                let bytes = self.get(&hash)?;
+                out.push(StoredObject {
+                    hash,
+                    bytes: bytes.len() as u64,
+                });
+            }
+        }
+        out.sort_by_key(|o| o.hash);
+        Ok(out)
+    }
+
+    fn read_verified(&self, hash: &[u8; 32]) -> Result<(Vec<u8>, u64), StoreError> {
+        let path = self.object_path(hash);
+        match fs::read(&path) {
+            Ok(bytes) => {
+                let actual = sha256(&bytes);
+                if actual != *hash {
+                    return Err(StoreError::Corrupt {
+                        expected: *hash,
+                        actual,
+                    });
+                }
+                let len = bytes.len() as u64;
+                Ok((bytes, len))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(StoreError::NotFound(*hash)),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn create_temp(&self, id: &str) -> Result<(PathBuf, File), StoreError> {
+        let tmp_dir = self.root.join("tmp");
+        let pid = std::process::id();
+        for _ in 0..64 {
+            let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = tmp_dir.join(format!("{id}.{pid}.{n}.tmp"));
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(file) => return Ok((path, file)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(StoreError::Io(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate temporary object file",
+        )))
+    }
+}
+
+fn is_lower_hex(s: &str) -> bool {
+    s.bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempRoot {
+        path: PathBuf,
+    }
+
+    impl TempRoot {
+        fn new(tag: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "yue-bank-{tag}-{}-{}-{nanos}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self { path }
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn store_put_get_roundtrip_and_dedupe() {
+        let tmp = TempRoot::new("roundtrip");
+        let store = LocalStore::open(&tmp.path).unwrap();
+        let h1 = store.put(b"hello yue").unwrap();
+        assert_eq!(h1, sha256(b"hello yue"));
+        assert_eq!(store.get(&h1).unwrap(), b"hello yue");
+        assert!(store.contains(&h1).unwrap());
+        let h2 = store.put(b"hello yue").unwrap();
+        assert_eq!(h1, h2);
+        let all = store.verify_all().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].bytes, 9);
+    }
+
+    #[test]
+    fn store_reopen_sees_existing_objects() {
+        let tmp = TempRoot::new("reopen");
+        let hash = {
+            let store = LocalStore::open(&tmp.path).unwrap();
+            store.put(b"persist").unwrap()
+        };
+        let reopened = LocalStore::open(&tmp.path).unwrap();
+        assert_eq!(reopened.get(&hash).unwrap(), b"persist");
+    }
+
+    #[test]
+    fn store_get_missing_is_not_found() {
+        let tmp = TempRoot::new("missing");
+        let store = LocalStore::open(&tmp.path).unwrap();
+        let hash = sha256(b"nope");
+        assert!(!store.contains(&hash).unwrap());
+        assert!(matches!(
+            store.get(&hash),
+            Err(StoreError::NotFound(h)) if h == hash
+        ));
+    }
+
+    #[test]
+    fn store_rejects_corrupted_object_on_get() {
+        let tmp = TempRoot::new("corrupt-get");
+        let store = LocalStore::open(&tmp.path).unwrap();
+        let hash = store.put(b"original").unwrap();
+        fs::write(store.object_path(&hash), b"tampered").unwrap();
+        let err = store.get(&hash).unwrap_err();
+        match err {
+            StoreError::Corrupt { expected, actual } => {
+                assert_eq!(expected, hash);
+                assert_eq!(actual, sha256(b"tampered"));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        assert!(matches!(
+            store.verify_object(&hash),
+            Err(StoreError::Corrupt { .. })
+        ));
+    }
+
+    #[test]
+    fn store_put_does_not_overwrite_corrupt_object() {
+        let tmp = TempRoot::new("corrupt-put");
+        let store = LocalStore::open(&tmp.path).unwrap();
+        let hash = store.put(b"original").unwrap();
+        fs::write(store.object_path(&hash), b"tampered").unwrap();
+        assert!(matches!(
+            store.put(b"original"),
+            Err(StoreError::Corrupt { expected, .. }) if expected == hash
+        ));
+        assert_eq!(fs::read(store.object_path(&hash)).unwrap(), b"tampered");
+    }
+
+    #[test]
+    fn store_verify_manifest_checks_size_and_presence() {
+        let tmp = TempRoot::new("manifest");
+        let store = LocalStore::open(&tmp.path).unwrap();
+        let hash = store.put(b"click").unwrap();
+        let good = Manifest {
+            cues: vec![crate::Cue {
+                name: "ui/click".into(),
+                hash,
+                bytes: 5,
+            }],
+        };
+        store.verify_manifest(&good).unwrap();
+
+        let bad_size = Manifest {
+            cues: vec![crate::Cue {
+                name: "ui/click".into(),
+                hash,
+                bytes: 6,
+            }],
+        };
+        assert!(matches!(
+            store.verify_manifest(&bad_size),
+            Err(StoreError::SizeMismatch {
+                expected: 6,
+                actual: 5,
+                ..
+            })
+        ));
+
+        let missing = Manifest {
+            cues: vec![crate::Cue {
+                name: "ui/missing".into(),
+                hash: sha256(b"missing"),
+                bytes: 7,
+            }],
+        };
+        assert!(matches!(
+            store.verify_manifest(&missing),
+            Err(StoreError::NotFound(h)) if h == sha256(b"missing")
+        ));
+    }
+
+    #[test]
+    fn store_verify_all_reports_objects_sorted() {
+        let tmp = TempRoot::new("verify-all");
+        let store = LocalStore::open(&tmp.path).unwrap();
+        let a = store.put(b"a").unwrap();
+        let b = store.put(b"bb").unwrap();
+        let c = store.put(b"ccc").unwrap();
+        let all = store.verify_all().unwrap();
+        assert_eq!(all.len(), 3);
+        let mut expected = vec![
+            StoredObject { hash: a, bytes: 1 },
+            StoredObject { hash: b, bytes: 2 },
+            StoredObject { hash: c, bytes: 3 },
+        ];
+        expected.sort_by_key(|o| o.hash);
+        assert_eq!(all, expected);
+    }
+
+    #[test]
+    fn store_verify_all_rejects_unexpected_entry() {
+        let tmp = TempRoot::new("verify-bad");
+        let store = LocalStore::open(&tmp.path).unwrap();
+        store.put(b"ok").unwrap();
+        let stray = tmp.path.join("objects").join("stray.txt");
+        fs::write(&stray, b"x").unwrap();
+        assert!(matches!(
+            store.verify_all(),
+            Err(StoreError::InvalidObjectName(p)) if p == stray
+        ));
+    }
+
+    #[test]
+    fn store_put_empty_bytes() {
+        let tmp = TempRoot::new("empty");
+        let store = LocalStore::open(&tmp.path).unwrap();
+        let hash = store.put(b"").unwrap();
+        assert_eq!(
+            hex(&hash),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(store.get(&hash).unwrap(), b"");
+        assert_eq!(store.verify_object(&hash).unwrap(), 0);
+    }
+
+    #[test]
+    fn store_tmp_is_clean_after_put() {
+        let tmp = TempRoot::new("tmp-clean");
+        let store = LocalStore::open(&tmp.path).unwrap();
+        store.put(b"staged").unwrap();
+        let leftovers: Vec<_> = fs::read_dir(tmp.path.join("tmp")).unwrap().collect();
+        assert!(leftovers.is_empty());
+    }
+}
