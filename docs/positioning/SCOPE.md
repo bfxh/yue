@@ -14,7 +14,7 @@
 - DFT/FFT/卷积的离散算法与对拍。
 - PCM/WAV/μ-law/RLE 等**容器与无损编码**。
 - 混音图编译、拓扑序、延迟传播、PDC。
-- 多速率采样域与零分配块执行器（当前重采样为确定性零阶保持；高质量抗混叠重采样另立后续实现）。
+- 多速率采样域与零分配块执行器；独立 `yue-resample` 多相 FIR 有理速率重采样器（图执行器当前仍用确定性零阶保持，接入与 PDC 联动属后续）。
 - 总线求和、语音池、虚拟化、抢占。
 - 事件状态机与三值诊断、原因码。
 - 内容寻址清单、SHA-256、去重率、本地内容寻址存储（Local CAS）。
@@ -47,8 +47,8 @@
 本仓库把"禁止上对象"落成三条可检查的规则：
 
 1. **禁止 `unsafe`**：所有 crate `#![forbid(unsafe_code)]`。
-2. **实时热路径禁止 trait object**：`yue-core` / `yue-mix` / `yue-graph` / `yue-voice` / `yue-event` / `yue-filt` / `yue-fft` 的 `src/` 不出现 `dyn`。
-3. **实时热路径禁止动态分配**：`yue-mix` 的 `mix_into`/`mix_slice_into` 与 `yue-graph` 的 `Executor::process_block` 已提供零堆分配接口，只读写调用方缓冲区或预分配状态；后续语音池操作、状态机转移的 into/无分配接口同样只读写调用方提供的缓冲区或固定数组。`mix`/`mix_slice` 返回 `Vec`，明确标注为**离线/分段**用途，不得放进音频回调。
+2. **实时热路径禁止 trait object**：`yue-core` / `yue-mix` / `yue-graph` / `yue-voice` / `yue-event` / `yue-filt` / `yue-fft` / `yue-resample` 的 `src/` 不出现 `dyn`。
+3. **实时热路径禁止动态分配**：`yue-mix` 的 `mix_into`/`mix_slice_into`、`yue-graph` 的 `Executor::process_block` 与 `yue-resample` 的 `Resampler::process_into`/`flush_into`（构造时预分配系数与环形历史）已提供零堆分配接口，只读写调用方缓冲区或预分配状态；后续语音池操作、状态机转移的 into/无分配接口同样只读写调用方提供的缓冲区或固定数组。`mix`/`mix_slice` 返回 `Vec`，明确标注为**离线/分段**用途，不得放进音频回调。
 
 第 2、3 条由 `scripts/check_repo.py` 做静态扫描；代码评审兜底。新 API 若必须分配，函数名或文档必须带 `alloc`/`offline` 标记。
 

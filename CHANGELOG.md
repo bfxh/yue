@@ -6,6 +6,18 @@
 
 ### 新增
 
+- `yue-resample`（第 15 个 crate）：新增 Q31 定点、有理速率多相 FIR 重采样器
+  `Resampler`（`new` / `with_half_len` / `output_capacity` / `process_into` / `flush_into` /
+  `reset` / `latency_input_samples`）与 `ResampleError`。窗函数 sinc + Blackman 窗系数在构造时
+  用固定泰勒级数 `sin_pi` 生成（不调用平台 libm），每相位系数和调整到恰为 `ONE`；输出位置
+  `q = floor(n*down/up)`、相位 `r = (n*down) mod up`；`i128` 累加、舍入并饱和到 `[-ONE, ONE]`；
+  环形输入历史固定 `2*half_len+1`，`process_into`/`flush_into` 热路径不分配，输入/输出/缓冲
+  预检失败不改状态；`flush_into` 输出数恰为 `ceil(L*up/down)`。
+- 规范：新增 `docs/specs/RESAMPLE.md`（比例语义、确定性系数设计、流式/预检/错误语义、测试覆盖与未证边界）。
+- Lean：`Yue.Resample`（10 条定理）——相位 `< up`、相位/中心零点、`center*up + phase = n*down` 分解、
+  中心单调、相位周期 `up`、中心每周期前进 `down`、总输出数 `ceil(len*up/down)` 的零值/单调/`down=1` 特例。
+- `yue-resample` 新增 12 个单元测试，`yue-conformance` 新增 `resample_stream.rs`（36 组随机比例/分块对拍），
+  全仓共 154 个 `#[test]`（9 个随机化一致性套件 + 8 个 CLI 端到端用例）。
 - `yue-graph`：新增多速率 + PDC 图执行器（`crates/yue-graph/src/exec.rs`）：
   `Rate`、`Op`（`Source`/`Gain`/`Mix`）、`ExecNode`、`compile_exec`、`ExecCompiled`、
   `ExecError`、`Executor`。节点延迟按自身采样率计并由延迟线真实执行；跨速率到达时刻向上取整，
@@ -36,10 +48,10 @@
 
 ### 变更
 
-- 同步 `docs/specs/MIXING.md`、`docs/specs/GRAPH.md`、`docs/specs/TIME.md`、`docs/specs/PACKING.md`、`docs/specs/STORE.md`、`docs/proofs/THEOREMS.md`、`proofs/README.md`、`README.md`：新接口、55 条定理与未建模边界。
+- 同步 `docs/specs/MIXING.md`、`docs/specs/GRAPH.md`、`docs/specs/RESAMPLE.md`、`docs/specs/TIME.md`、`docs/specs/PACKING.md`、`docs/specs/STORE.md`、`docs/proofs/THEOREMS.md`、`proofs/README.md`、`README.md`：新接口、65 条定理与未建模边界。
 - 参数帧字段名统一为设计稿的「音级 12 × 八度 8 × 力度 32 × 奏法 5」。
 - `mix`/`mix_slice` 仍为离线分配接口；零分配入口已可用，M2 图执行器已通过 `mix_into` 接线。
-- M2 当前只提供 `Source`/`Gain`/`Mix` 与零阶保持重采样；高质量抗混叠重采样、更多算子/调度与真实回调基准仍在路线图中。
+- M2 图执行器当前只提供 `Source`/`Gain`/`Mix` 与零阶保持重采样；`yue-resample` 多相 FIR 已作为独立 crate 实现，但尚未接入图执行器边重采样与 PDC。更多算子/调度与真实回调基准仍在路线图中。
 
 ## [0.1.0] - 2026-12-09
 
