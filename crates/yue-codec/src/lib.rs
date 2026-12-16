@@ -5,13 +5,18 @@
 //! 但 `YRL1` 字节头、字节序与 65535 游程拆分上限未建模（见 docs/proofs/THEOREMS.md）。
 //! `frame` 模块提供 Opus 级帧编码接口与未压缩 PCM16 参考帧容器；它不实现 Opus 位流。
 //! `adapter` 模块提供有损后端适配层与内置 IMA ADPCM 整数后端（`YLA1` 容器），
-//! 不引入第三方运行时，也不实现 Opus 位流。
+//! 不引入第三方运行时，也不实现 Opus 位流；`lossy_wire` 是 `YLA1` 头部的纯字节
+//! 编解码与逐字段校验；开启 `external-backend` feature 时 `external` 提供外部后端
+//! 工厂骨架（仍不链接任何第三方编解码器）。
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod adapter;
+#[cfg(feature = "external-backend")]
+pub mod external;
 pub mod frame;
+pub mod lossy_wire;
 
 pub use adapter::{
     BackendError, ImaAdpcmBackend, LossyBackend, LossyDecoder, LossyEncoder,

@@ -11,3 +11,7 @@ description = "乐（yue）编解码：WAV/RLE、固定帧接口与有损后端�
 workspace = true
 
 [dependencies]
+
+[features]
+default = []
+external-backend = []
