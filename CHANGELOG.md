@@ -6,6 +6,22 @@
 
 ### 新增
 
+- `yue-bank`：新增流式 `Sha256`（`new` / `update` / `finalize`，内部固定缓冲不分配）；
+  `sha256` 改为其一次性封装，任意分块与一次性结果一致。
+- `yue-bank`：新增 `hmac_sha256`（RFC 2104，零堆分配，超过 64 字节密钥先哈希）、
+  `verify_hmac_sha256`（固定 32 字节常数时间比较）与 `SignatureError`。
+- `yue-bank`：新增 `ManifestSignature`（`sign` / `verify` / `to_text` / `parse`）与
+  `MANIFEST_SIG_DOMAIN` / `MANIFEST_SIG_HEADER`：对
+  `"yue.manifest.v1\n" || key_id || "\n" || Manifest::to_text()` 做 HMAC-SHA256，
+  三行文本格式 `yue-manifest-signature-v1` / `key-id` / `tag`；空密钥、非法 key id、未知版本与
+  多余内容均拒绝；改动清单字段、key id 或标签都会使验证失败。
+- `yue-cli`：新增 `sign <manifest> <key-id> <key-file> <sig-out>` 与
+  `verify-signature <manifest> <sig-file> <key-file>` 子命令。
+- 测试：`yue-bank` 新增 5 个单元测试（流式 SHA-256 分块对拍、RFC 4231 HMAC 用例、标签篡改、
+  签名往返/篡改、解析校验），`yue-cli` 新增 2 个端到端测试；全仓共 169 个 `#[test]`。
+- Lean：新增 `Yue/Auth.lean`（4 条定理）——常数时间标签比较失配累加器的清零当且仅当序列相等、
+  `verifyTag` 等价性与自比较归零；全工程 11 个模块、71 条定理。
+- 规范：新增 `docs/specs/AUTH.md`（HMAC-SHA256 构造、规范消息、签名文本格式、API/CLI、安全边界）。
 - `yue-graph`：新增 `ResampleMode::{ZeroOrderHold, PolyphaseFir}`、`compile_exec_with_resampling`、
   `Executor::prepare_with_resampling` 与 `Executor::resample_mode`，把 `yue-resample` 多相 FIR
   接入异速率边重采样与 PDC：源块增量送入每边 `Resampler::process_into`，前瞻 `half` 源样本换算为
@@ -16,9 +32,9 @@
   默认 `compile_exec` / `Executor::prepare` 仍为确定性零阶保持，兼容既有输出。
 - `yue-graph` 新增 7 个 FIR/PDC 单元测试（延迟与补齐、单边与独立 `Resampler + delayDst` 逐样本对拍、
   整块/逐块一致、同速率直通、比例超限拒绝、FIR 并行路径 PDC 对齐、最大 2048 相位上采样）；
-  `yue-conformance` 新增 40 组固定种子随机多速率 FIR DAG 分块一致性测试。全仓共 162 个 `#[test]`。
+  `yue-conformance` 新增 40 组固定种子随机多速率 FIR DAG 分块一致性测试。全仓当时共 162 个 `#[test]`（后续增量见上）。
 - Lean：`Yue.Resample` 新增 `ceilDivR_add_ge`（`ceil` 次可加性）与 `outCount_latency_gap`
-  （FIR 边延迟取整后已产出输出足以消费的整数依据），模块共 12 条定理；全工程共 67 条。
+  （FIR 边延迟取整后已产出输出足以消费的整数依据），模块共 12 条定理；全工程当时共 67 条（后续增量见上）。
 - `yue-resample`（第 15 个 crate）：新增 Q31 定点、有理速率多相 FIR 重采样器
   `Resampler`（`new` / `with_half_len` / `output_capacity` / `process_into` / `flush_into` /
   `reset` / `latency_input_samples`）与 `ResampleError`。窗函数 sinc + Blackman 窗系数在构造时
@@ -30,7 +46,7 @@
 - Lean：`Yue.Resample`（10 条初始定理）——相位 `< up`、相位/中心零点、`center*up + phase = n*down` 分解、
   中心单调、相位周期 `up`、中心每周期前进 `down`、总输出数 `ceil(len*up/down)` 的零值/单调/`down=1` 特例。
 - `yue-resample` 新增 12 个单元测试，`yue-conformance` 新增 `resample_stream.rs`（36 组随机比例/分块对拍），
-  全仓共 162 个 `#[test]`（9 个随机化一致性套件 + 8 个 CLI 端到端用例）。
+  全仓当时共 162 个 `#[test]`（9 个随机化一致性套件 + 8 个 CLI 端到端用例；后续增量见上）。
 - `yue-graph`：新增多速率 + PDC 图执行器（`crates/yue-graph/src/exec.rs`）：
   `Rate`、`Op`（`Source`/`Gain`/`Mix`）、`ExecNode`、`compile_exec`、`ExecCompiled`、
   `ExecError`、`Executor`。节点延迟按自身采样率计并由延迟线真实执行；跨速率到达时刻向上取整，
@@ -61,9 +77,10 @@
 
 ### 变更
 
-- 同步 `docs/specs/MIXING.md`、`docs/specs/GRAPH.md`、`docs/specs/RESAMPLE.md`、`docs/specs/TIME.md`、`docs/specs/PACKING.md`、`docs/specs/STORE.md`、`docs/proofs/THEOREMS.md`、`proofs/README.md`、`README.md`：新接口、67 条定理与未建模边界。
+- 同步 `docs/specs/MIXING.md`、`docs/specs/GRAPH.md`、`docs/specs/RESAMPLE.md`、`docs/specs/AUTH.md`、`docs/specs/TIME.md`、`docs/specs/PACKING.md`、`docs/specs/STORE.md`、`docs/proofs/THEOREMS.md`、`proofs/README.md`、`README.md`：新接口、71 条定理与未建模边界。
 - 参数帧字段名统一为设计稿的「音级 12 × 八度 8 × 力度 32 × 奏法 5」。
 - `mix`/`mix_slice` 仍为离线分配接口；零分配入口已可用，M2 图执行器已通过 `mix_into` 接线。
+- `yue-bank` 清单真实性：`ManifestSignature` 使用对称密钥 HMAC-SHA256，仅覆盖清单规范文本与 key id；不提供公钥可验证性、不可否认性、防重放或密钥管理。
 - M2 图执行器提供 `Source`/`Gain`/`Mix`，保留默认零阶保持边，并可通过 `ResampleMode::PolyphaseFir` 使用多相 FIR 边重采样与联动 PDC；更多算子/调度、真实回调基准以及是否把 FIR 设为默认模式仍在路线图中。
 
 ## [0.1.0] - 2026-12-09

@@ -17,7 +17,7 @@
 - 多速率采样域与零分配块执行器；`yue-resample` 多相 FIR 有理速率重采样器，并已通过 `ResampleMode::PolyphaseFir` 接入图执行器异速率边与 PDC（默认 `ZeroOrderHold` 保留兼容）。
 - 总线求和、语音池、虚拟化、抢占。
 - 事件状态机与三值诊断、原因码。
-- 内容寻址清单、SHA-256、去重率、本地内容寻址存储（Local CAS）。
+- 内容寻址清单、SHA-256、HMAC-SHA256 清单签名、去重率、本地内容寻址存储（Local CAS）。
 - 上述所有环节的 Lean 4 定理、随机化一致性测试、CLI 端到端测试。
 
 ## 不收（out of scope）
