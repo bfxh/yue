@@ -1,7 +1,8 @@
 //! 编解码 M0：16-bit PCM WAV 的最小读写，加一个可逆的 RLE 容器。
 //!
 //! 这里只做「可逆」这件事：`decode(encode(x)) == x` 是硬约束。
-//! Rust 侧用随机化测试覆盖；Lean 侧尚未建模这条往返（见 docs/proofs/THEOREMS.md）。
+//! Rust 侧用随机化测试覆盖；Lean 侧证明列表级游程模型的往返 (`Yue.Rle`)，
+//! 但 `YRL1` 字节头、字节序与 65535 游程拆分上限未建模（见 docs/proofs/THEOREMS.md）。
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
