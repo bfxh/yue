@@ -6,7 +6,7 @@ use std::env;
 use std::fs;
 use std::process::ExitCode;
 
-use yue_bank::{hex, parse_hex, sha256, LocalStore, Manifest};
+use yue_bank::{hex, parse_hex, sha256, LocalStore, Manifest, ManifestSignature};
 use yue_codec::{read_wav, write_wav, Wav};
 use yue_core::UnknownReason;
 use yue_doctor::{diagnose, explain, Hop};
@@ -22,7 +22,9 @@ fn usage() -> ExitCode {
          yue store put <root> <file>\n  \
          yue store get <root> <hash> <out>\n  \
          yue store check <root>\n  \
-         yue store verify <root> <manifest>\n"
+         yue store verify <root> <manifest>\n  \
+         yue sign <manifest> <key-id> <key-file> <sig-out>\n  \
+         yue verify-signature <manifest> <sig-file> <key-file>\n"
     );
     ExitCode::from(2)
 }
@@ -239,6 +241,79 @@ fn cmd_store(args: &[String]) -> ExitCode {
     }
 }
 
+fn read_manifest(path: &str) -> Result<Manifest, String> {
+    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    Manifest::parse(&text).map_err(|e| e.to_string())
+}
+
+fn cmd_sign(manifest: &str, key_id: &str, key_file: &str, sig_out: &str) -> ExitCode {
+    let parsed = match read_manifest(manifest) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("yue: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let key = match fs::read(key_file) {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("yue: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let sig = match ManifestSignature::sign(key_id, &key, &parsed) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("yue: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(e) = fs::write(sig_out, sig.to_text()) {
+        eprintln!("yue: {e}");
+        return ExitCode::FAILURE;
+    }
+    println!("signed key-id={} tag={}", sig.key_id, hex(&sig.tag));
+    ExitCode::SUCCESS
+}
+
+fn cmd_verify_signature(manifest: &str, sig_file: &str, key_file: &str) -> ExitCode {
+    let parsed = match read_manifest(manifest) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("yue: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let sig_text = match fs::read_to_string(sig_file) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("yue: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let sig = match ManifestSignature::parse(&sig_text) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("yue: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let key = match fs::read(key_file) {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("yue: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if sig.verify(&key, &parsed) {
+        println!("ok key-id={} cues={}", sig.key_id, parsed.cues.len());
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("yue: signature mismatch or invalid key");
+        ExitCode::FAILURE
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -253,6 +328,14 @@ fn main() -> ExitCode {
         }
         Some("doctor") => cmd_doctor(),
         Some("store") => cmd_store(&args[1..]),
+        Some("sign") => match (args.get(1), args.get(2), args.get(3), args.get(4)) {
+            (Some(m), Some(id), Some(k), Some(o)) => cmd_sign(m, id, k, o),
+            _ => usage(),
+        },
+        Some("verify-signature") => match (args.get(1), args.get(2), args.get(3)) {
+            (Some(m), Some(s), Some(k)) => cmd_verify_signature(m, s, k),
+            _ => usage(),
+        },
         Some("help" | "--help" | "-h") => usage(),
         _ => usage(),
     }

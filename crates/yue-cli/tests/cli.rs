@@ -166,3 +166,87 @@ fn store_verify_manifest_rejects_wrong_size() {
     let _ = fs::remove_file(input);
     let _ = fs::remove_file(manifest);
 }
+
+#[test]
+fn sign_then_verify_signature_roundtrip() {
+    let manifest = tmp("sig-manifest.txt");
+    let key = tmp("sig-key.bin");
+    let sig = tmp("sig.txt");
+    let payload = tmp("sig-payload.bin");
+    fs::write(&payload, b"click").unwrap();
+    let hash = yue_bank::hex(&yue_bank::sha256(b"click"));
+    fs::write(&manifest, format!("cue ui/click {hash} 5\n")).unwrap();
+    fs::write(&key, b"0123456789abcdef").unwrap();
+
+    let out = run(&[
+        "sign",
+        manifest.to_str().unwrap(),
+        "release-2026",
+        key.to_str().unwrap(),
+        sig.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{:?}", out);
+    let printed = String::from_utf8(out.stdout).unwrap();
+    assert!(printed.contains("key-id=release-2026"), "{printed}");
+    let sig_text = fs::read_to_string(&sig).unwrap();
+    assert!(sig_text.starts_with("yue-manifest-signature-v1\n"));
+
+    let out = run(&[
+        "verify-signature",
+        manifest.to_str().unwrap(),
+        sig.to_str().unwrap(),
+        key.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{:?}", out);
+    assert!(String::from_utf8(out.stdout)
+        .unwrap()
+        .contains("ok key-id=release-2026"));
+
+    let _ = fs::remove_file(manifest);
+    let _ = fs::remove_file(key);
+    let _ = fs::remove_file(sig);
+    let _ = fs::remove_file(payload);
+}
+
+#[test]
+fn verify_signature_rejects_tampered_manifest_and_bad_key() {
+    let manifest = tmp("sig2-manifest.txt");
+    let key = tmp("sig2-key.bin");
+    let sig = tmp("sig2.txt");
+    let hash = yue_bank::hex(&yue_bank::sha256(b"click"));
+    fs::write(&manifest, format!("cue ui/click {hash} 5\n")).unwrap();
+    fs::write(&key, b"secret-key").unwrap();
+    let out = run(&[
+        "sign",
+        manifest.to_str().unwrap(),
+        "prod",
+        key.to_str().unwrap(),
+        sig.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{:?}", out);
+
+    // 改清单字节数后签名必须失效。
+    fs::write(&manifest, format!("cue ui/click {hash} 6\n")).unwrap();
+    let out = run(&[
+        "verify-signature",
+        manifest.to_str().unwrap(),
+        sig.to_str().unwrap(),
+        key.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+
+    // 换密钥同样失败。
+    fs::write(&manifest, format!("cue ui/click {hash} 5\n")).unwrap();
+    fs::write(&key, b"wrong-key").unwrap();
+    let out = run(&[
+        "verify-signature",
+        manifest.to_str().unwrap(),
+        sig.to_str().unwrap(),
+        key.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+
+    let _ = fs::remove_file(manifest);
+    let _ = fs::remove_file(key);
+    let _ = fs::remove_file(sig);
+}
