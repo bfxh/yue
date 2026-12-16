@@ -382,6 +382,66 @@ struct StubServer {
     join: Option<std::thread::JoinHandle<()>>,
 }
 
+#[test]
+fn phys_render_and_compare_roundtrip() {
+    let events = concat!(
+        "{\"v\":1,\"frame\":0,\"position\":[0,0,1],\"normal\":[0,0,-1],",
+        "\"energy\":1,\"material\":\"reference\"}"
+    );
+    let checksum = yue_bank::hex(&yue_bank::sha256(events.as_bytes()));
+    let manifest = format!(
+        "{{\"v\":1,\"sample_rate\":48000,\"channels\":1,\"frame_count\":48000,\
+         \"source\":\"phys-audio\",\"checksum\":\"{checksum}\"}}"
+    );
+    let manifest_path = tmp("phys-manifest.json");
+    let events_path = tmp("phys-events.jsonl");
+    let out_path = tmp("phys-render.wav");
+    let bad_path = tmp("phys-bad.wav");
+    fs::write(&manifest_path, manifest).unwrap();
+    fs::write(&events_path, events).unwrap();
+
+    let out = run(&[
+        "phys",
+        "render",
+        manifest_path.to_str().unwrap(),
+        events_path.to_str().unwrap(),
+        out_path.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let printed = String::from_utf8(out.stdout).unwrap();
+    assert!(printed.contains("frames=48000"), "{printed}");
+    let wav = yue_codec::read_wav(&out_path).unwrap();
+    assert_eq!(wav.samples.len(), 48_000);
+    assert_eq!(wav.samples[0], 8192);
+    assert!(wav.samples[1..].iter().all(|&x| x == 0));
+
+    let same = run(&[
+        "phys",
+        "compare",
+        out_path.to_str().unwrap(),
+        out_path.to_str().unwrap(),
+    ]);
+    assert!(same.status.success(), "{same:?}");
+    assert!(String::from_utf8(same.stdout).unwrap().contains("ok"));
+
+    let mut bad = wav;
+    bad.samples[0] += 100;
+    yue_codec::write_wav(&bad_path, &bad).unwrap();
+    let diff = run(&[
+        "phys",
+        "compare",
+        out_path.to_str().unwrap(),
+        bad_path.to_str().unwrap(),
+    ]);
+    assert_eq!(diff.status.code(), Some(1));
+    assert!(String::from_utf8(diff.stdout).unwrap().contains("fail"));
+
+    let _ = fs::remove_file(manifest_path);
+    let _ = fs::remove_file(events_path);
+    let _ = fs::remove_file(out_path);
+    let _ = fs::remove_file(bad_path);
+}
+
 impl StubServer {
     fn start() -> Self {
         use std::sync::atomic::{AtomicBool, Ordering};
