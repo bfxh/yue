@@ -7,7 +7,7 @@ cd proofs
 lake build          # 首次会下载 Lean 4.36.0
 ```
 
-当前 11 个模块、71 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
+当前 12 个模块、75 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
 
 ## 目录
 
@@ -26,6 +26,7 @@ proofs/
     ├── Rle.lean        # 列表级游程编码往返
     ├── Bank.lean       # 本地 CAS 键值模型（不覆盖、幂等、无重复键）
     ├── Auth.lean       # 常数时间标签比较的整数模型（相等当且仅当序列相等）
+    ├── Remote.lean     # 远端拉取键值模型（不覆盖、清单命中后本地存在）
     ├── Graph.lean      # PDC 补齐与多速率 ceil 分块恒等式
     └── Resample.lean   # 多相重采样相位/中心调度、总输出数与 ceil 延迟取整代数
 ```
@@ -55,6 +56,8 @@ proofs/
 12. **`ceil` 次可加性用 `Nat.div_le_iff_le_mul_add_pred`**：证 `ceilDivR (a+b) d ≤ ceilDivR a d + ceilDivR b d` 时，别直接展开 div 硬算；先由 `Nat.div_add_mod` 与 `Nat.mod_lt` 得到 `a ≤ d * ceilDivR a d`、`b ≤ d * ceilDivR b d`，再对目标应用 `(Nat.div_le_iff_le_mul_add_pred hd).2`，最后 `omega` 收尾。`outCount_latency_gap` 里 `len * up` 拆成 `(len-half)*up + half*up` 用 `rw [← Nat.add_mul, Nat.sub_add_cancel hlen]`。
 
 13. **`if_pos`/`if_neg` 在 Lean 4.36 已弃用**：`simp only [ctEqAux, hif]` 里不要用 `if_pos`/`if_neg`；直接 `simp only [ctEqAux, heq, ↓reduceIte]`，或用 `eq_false` 把否定命题改写成 `False` 再化简。`omega` 也不会自动知道 `ctEqAux (acc+1) ... ≠ 0`，需要调用归纳假设取 `acc+1=0` 再收尾。
+
+14. **`local` 是关键字，且 `List.Mem` 用构造子消去更稳**：变量名不能叫 `local`（`local notation` 等命令的起始关键字），证明里统一改叫 `loc`。对 `h ∈ x :: xs` 做分支时，直接 `cases hmem with | head => ... | tail _ h => ...` 比 `rcases hmem with hhead | htail` 更稳，避免分支假设名在后续 tactic 中不可见。
 
 ## 加新定理的流程
 
