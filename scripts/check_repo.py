@@ -30,7 +30,7 @@ HOT_CRATES = {
 EXPECTED_CRATES = {
     "yue-core", "yue-pcm", "yue-time", "yue-filt", "yue-fft", "yue-codec",
     "yue-graph", "yue-mix", "yue-voice", "yue-event", "yue-bank", "yue-doctor",
-    "yue-cli", "yue-conformance", "yue-resample",
+    "yue-cli", "yue-conformance", "yue-resample", "yue-phys",
 }
 
 errors: list[str] = []

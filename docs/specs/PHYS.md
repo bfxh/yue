@@ -1,0 +1,171 @@
+# PHYS：PHYS-AUDIO 离线桥（C0 / C1 参考实现）
+
+`yue-phys` 是 `yue` 面向 PHYS-AUDIO 项目的**离线**兼容桥：消费物理侧输出的离散 `Impulse` 事件，校验、渲染为参考脉冲 WAV，并与另一份 WAV 做对拍。它**不实现物理建模**（波动方程、模态、房间声学、麦克风），也**不承诺实时回调**（C2）。
+
+契约定义与协商流程见 [`docs/integration/PHYS-AUDIO.md`](../integration/PHYS-AUDIO.md)；本文件说明 `yue-phys` crate 的已实现行为、API、CLI、测试覆盖与证明边界。
+
+## 状态口径
+
+- **C0 数据契约**：`yue` 侧解析、校验与拒绝规则已实现并有单元/一致性测试。
+- **C1 离线桥（yue 侧）**：参考渲染、64 字节 ABI 笔试解码、WAV 对拍与 golden 向量已实现并自测通过。
+- **尚未完成**：与 PHYS-AUDIO 实际仓库联合运行同一组 golden 并逐字节确认；对方向仓库的 C0/C1 PR 未提交。文档和对外表述不得写成“双方已对拍通过”。
+
+## 模块与 API
+
+`crates/yue-phys`，零第三方依赖，`#![forbid(unsafe_code)]`，`#![warn(missing_docs)]`；依赖 `yue-bank`（SHA-256/十六进制）、`yue-codec`（`Wav`）、`yue-core`（`Q31`/`ONE`）。
+
+| 项 | 作用 |
+| --- | --- |
+| `PHYS_CONTRACT_VERSION = 1` | C0 manifest 与事件契约版本 |
+| `PHYS_ABI_VERSION = 1`、`PHYS_ABI_BYTES = 64` | C1 草案结构体版本与固定字节数 |
+| `NORMAL_UNIT_TOLERANCE = 1e-6` | 法线长度与 1.0 的允许偏差 |
+| `REFERENCE_PEAK = 0.25f32` | 参考脉冲在 Q31 域的峰值因子 |
+| `MAX_RENDER_FRAMES = 10_000_000`、`MAX_SAMPLE_RATE = 192_000` | 防畸形 manifest 触发超大分配 |
+| `DEFAULT_MAX_RELATIVE_ERROR = 1e-4`、`DEFAULT_MIN_SNR_DB = 80.0` | 默认对拍容差 |
+| `PhysError` | 解析、校验、ABI、WAV 对拍错误（无 `unsafe`、无 panic 路径） |
+| `PhysManifest` | C0 `manifest.json` 解析结果 |
+| `Impulse` | 一条 C0 JSONL 事件 |
+| `AbiImpulseV1` | C1 64 字节结构体解出的只读字段 |
+| `CompareTolerance`、`CompareReport` | 对拍容差与报告 |
+| `parse_manifest(text)` | 解析并校验 manifest |
+| `verify_manifest_checksum(&manifest, events_bytes)` | 对事件 JSONL **原始字节**算 SHA-256 并比对 |
+| `parse_events(text, frame_count)` | 解析 JSONL 并逐条校验 |
+| `parse_bundle(manifest_text, events_text)` | 先验 SHA-256，再解析事件 |
+| `decode_abi_impulse_v1(bytes, frame_count)` | 解码 64 字节小端结构体并校验 |
+| `render_impulses(&manifest, &events)` | 渲染参考脉冲为 PCM16 `Wav` |
+| `compare_wav(reference, candidate, delay_reference, delay_candidate, tolerance)` | 延迟对齐与逐样本/SNR 对拍 |
+
+## C0：Manifest 与事件
+
+### `manifest.json`
+
+```json
+{
+  "v": 1,
+  "sample_rate": 48000,
+  "channels": 1,
+  "frame_count": 48000,
+  "source": "phys-audio",
+  "checksum": "<事件 JSONL 原始字节的 SHA-256，64 位小写/大写十六进制>",
+  "delay_samples": 0
+}
+```
+
+- 必需字段：`v`、`sample_rate`、`channels`、`frame_count`、`source`、`checksum`。
+- `delay_samples` 可选，缺省为 0；仅保存在 `PhysManifest` 里，不参与参考渲染，供调用方传给 `compare_wav` 或 CLI `--delay-ref/--delay-cand`。
+- 未知字段忽略；任何已知字段出现两次直接返回 `DuplicateField`（避免解析器与调用方对“哪个值权威”产生分歧）。
+- 配置限制：`v == 1`；`1 <= sample_rate <= 192000`；`channels == 1`；`frame_count <= 10_000_000`。不满足分别映射为 `UnsupportedVersion` 或 `InvalidConfig`。
+- `checksum` 必须恰好是 `parse_hex` 接受的 64 位十六进制（32 字节），否则 `BadChecksumField`。
+- 校验和按事件文本的**原始字节**计算，换行符、空格与字段顺序都影响结果；调用方不要先重新序列化。
+
+### `events.jsonl`
+
+一行一个 JSON 对象，UTF-8；空行忽略；未知字段忽略；已知字段重复拒绝。
+
+```json
+{"v":1,"frame":0,"position":[0.0,0.0,1.0],"normal":[0.0,0.0,-1.0],"energy":1.0,"material":"reference"}
+```
+
+逐条校验顺序（`parse_events` 与 `render_impulses` 共用 `validate_impulse`）：
+
+1. `v == 1`（否则 `UnsupportedVersion`）；
+2. `frame < frame_count`（否则 `FrameOutOfRange`）；
+3. `position` / `normal` / `energy` 全部有限（否则 `NonFinite`）；
+4. `energy` 在 `[0.0, 1.0]` 内（否则 `EnergyOutOfRange`）；
+5. `normal` 长度在 `1 ± 1e-6` 内（f64 计算长度，否则 `NormalNotUnit`）；
+6. 事件按 `frame` 非降序（否则 `NotSorted`）；同一帧多条事件允许并保持输入顺序。
+
+`material` 是不透明字符串，只允许 JSON 字符串类型，不参与语义比较。内置 JSON 解析器拒绝注释、尾随逗号、前导零数字、非法转义与尾随字符；字符串支持 `\uXXXX` 代理对（含 surrogate pair）。
+
+## C1：64 字节结构体字节布局（草案）
+
+`decode_abi_impulse_v1` 只做纯安全 Rust 的字节解码，**不提供 C FFI/链接符号**（全仓 `forbid(unsafe_code)`）。布局固定 64 字节、小端：
+
+| 偏移 | 字节 | 字段 | 类型 | 校验 |
+| --- | --- | --- | --- | --- |
+| 0 | 4 | `abi_version` | `u32` | 必须为 1，否则 `UnsupportedVersion` |
+| 4 | 4 | `flags` | `u32` | 只允许 bit0，其余位为 1 返回 `AbiBadFlags` |
+| 8 | 8 | `frame` | `u64` | `< frame_count`，否则 `FrameOutOfRange` |
+| 16 | 12 | `position[3]` | `f32` ×3 | 全部有限 |
+| 28 | 12 | `normal[3]` | `f32` ×3 | 全部有限且长度在 `1 ± 1e-6`，否则 `NormalNotUnit` |
+| 40 | 4 | `energy` | `f32` | 有限且在 `[0, 1]` |
+| 44 | 4 | `material_id` | `u32` | 不透明 |
+| 48 | 4 | `reserved0` | `u32` | 必须为 0，否则 `AbiBadReserved` |
+| 52 | 12 | `reserved1[12]` | `[u8; 12]` | 必须全 0，否则 `AbiBadReserved` |
+
+输入字节数不是 64 返回 `AbiLength`。字段读取与校验顺序：长度 → 版本 → flags → frame → 读取各字段 → `reserved0`/`reserved1` 必须全零（否则 `AbiBadReserved`）→ `position` 有限 → `normal` 有限 → `energy` 有限 → `energy` 范围 → `normal` 单位长度。任何字段变更必须升 `abi_version`，不复用布局。
+
+## 参考渲染语义（C1 离线桥）
+
+`render_impulses` 是**确定性参考脉冲桥**，不是物理模型：
+
+- 输出单声道 PCM16 `Wav`，`sample_rate` 与 `frame_count` 来自 manifest，长度恰为 `frame_count` 个样本。
+- 每个事件只在 `frame` 这一个样本位置贡献：`gain = Q31::from_f32(energy * 0.25)`（`REFERENCE_PEAK = 0.25`，即 `energy = 1.0` 时 Q31 幅度 0.25、PCM16 样本 8192）。
+- 同帧多条事件在 `i64` 累加器中求和，累加后钳到 `[-ONE, ONE]`（`ONE = 2^30`），再经 `i16::from(Q31)` 转 PCM16。
+- 全零事件数组或无事件都渲染为全零 WAV。
+- 浮点只出现在 `Q31::from_f32` 与法线长度校验；采样点本身是整数定点路径，同输入同输出。
+
+## WAV 对拍语义
+
+`compare_wav` 对两份 `Wav` 的判据：
+
+1. 两份都必须是单声道（`channels == 1`）且采样率相同，否则 `WavFormatMismatch`。
+2. 容差必须有限且非负（`max_relative_error >= 0`、`min_snr_db >= 0`），否则 `InvalidTolerance`。
+3. 分别丢弃 `delay_reference` / `delay_candidate` 个前导样本；延迟超过对应总帧数返回 `DelayOutOfRange`。
+4. 对齐后的两段只比较较短一方长度；未参与比较的尾部长度记录在 `a_tail_frames` / `b_tail_frames`。
+5. 每对样本（`x` 参考，`y` 候选）：
+   - 绝对差 `|y - x|`，记录最大绝对差；
+   - 相对误差 `|y - x| / max(|x|, 1.0)`，记录最大相对误差（分母以 i16 样本单位为量纲）；
+   - 累加信号功率 `Σx²` 与误差功率 `Σ(y - x)²`。
+6. SNR：误差全零为 `snr_db = None`（视为无限 SNR，`passes_snr = true`）；否则信号功率为 0 时 `snr_db = Some(-∞)`；否则 `10 * log10(signal_power / error_power)`。
+7. 通过判据：`passes_relative = max_relative_error <= max_relative_error 阈值`；`passes_snr = snr_db >= min_snr_db`；`passed = passes_relative || passes_snr`（任一满足即通过）。
+
+局限：尾部多出的样本不参与比较，也不判失败；只比较单声道 PCM16，不支持多声道/浮点 WAV；延迟由调用方显式给出，不从数据自动估计。
+
+## Golden 向量
+
+位于 `crates/yue-conformance/tests/golden/phys/<用例>/{manifest.json,events.jsonl}`（纯文本，无二进制音频素材）。每个 manifest 的 `checksum` 是该目录 `events.jsonl` 原始字节的 SHA-256，`sample_rate = 48000`、`channels = 1`、`frame_count = 48000`。
+
+| 用例 | 事件 | 期望参考渲染 | `events.jsonl` SHA-256 |
+| --- | --- | --- | --- |
+| `unit_origin` | `frame=0, energy=1` | 样本 0 = 8192，其余全 0 | `5743c5715109ac989b38d6dd394e5f4afc1d921784773446f57dcb60a0e44b7d` |
+| `delayed` | `frame=480, energy=1` | 前 480 样本为 0，从 480 起与 `unit_origin` 平移一致 | `d0ae7b2bdde45ae6529373437398d168478b408c04b6a5475e9003c6acaa78af` |
+| `double` | 同帧两条 `energy=1` | 该样本 = 16384（单条 2 倍，不削波） | `5bbe1e4fd79e509b3e2069495158ac6e0323ee0fd03c601c991ee695440db0a6` |
+| `silent` | `frame=0, energy=0` | 全 0 | `6c354007608691eaf9049d036511ea33e6f5245940d698f25276b742dfde9795` |
+| `bad_normal` | `normal=[0,0,0]` | 拒绝：`NormalNotUnit`，不渲染 | `9ace5f0252b8fa0f373c11cb11d258ae67de3230ce6ab971e65f47fc2135ec3c` |
+
+`crates/yue-conformance/tests/phys_c1.rs`（4 个测试）：
+
+- golden 与独立参考实现（直接按 `round(energy*0.25*32768)` 计算期望样本）逐样本对拍；
+- 逐用例硬约束：首样本/延迟/双事件倍数/全零；
+- `bad_normal` 必须返回 `Err(NormalNotUnit)`；
+- `compare_wav` 相同 WAV 通过、480 延迟对齐通过、样本 +100 损坏时相对误差与 SNR 双判据均失败。
+
+### CLI
+
+```bash
+# manifest + events → PCM16 WAV（写文件）
+cargo run -p yue-cli -- phys render <manifest.json> <events.jsonl> <out.wav>
+
+# 对拍两份 WAV；不通过时退出码 1；输出 ok/fail frames=... max_abs=... max_rel=... snr_db=...
+cargo run -p yue-cli -- phys compare <ref.wav> <cand.wav> \
+  [--delay-ref N] [--delay-cand N] [--rel 1e-4] [--snr-db 80]
+```
+
+`phys render` 按 `parse_bundle`（先校验 SHA-256，再解析）→ `render_impulses` 渲染 → 写 16-bit PCM WAV；任何解析/校验/写文件错误都以非零退出码和错误消息返回。`phys compare` 使用 `CompareTolerance::default()`，可用 `--rel` / `--snr-db` 覆盖；`snr_db=inf` 表示零误差。
+
+## 错误模型
+
+`PhysError` 变体：`MalformedJson`、`MissingField(&'static str)`、`DuplicateField(&'static str)`、`WrongFieldType(&'static str)`、`InvalidNumber(&'static str)`、`UnsupportedVersion(u32)`、`InvalidConfig(&'static str)`、`FrameOutOfRange { frame, frame_count }`、`NonFinite(&'static str)`、`EnergyOutOfRange`、`NormalNotUnit`、`NotSorted { prev, current }`、`BadChecksumField`、`ChecksumMismatch { expected, actual }`、`AbiLength { expected, got }`、`AbiBadFlags(u32)`、`AbiBadReserved`、`WavFormatMismatch`、`DelayOutOfRange { delay, frames }`、`InvalidTolerance`。实现 `std::error::Error`，所有公开结构体与函数均有文档。
+
+## 测试与治理
+
+- `yue-phys` 单元测试 8 个：bundle 解析/参考渲染、JSON 未知字段与转义/代理对、畸形 JSON/类型/重复字段、事件字段拒绝、manifest 校验和与配置、饱和与排序、64 字节 ABI 布局、`compare_wav` 延迟/阈值/稀疏噪声 SNR 分支。
+- `crates/yue-conformance/tests/phys_c1.rs` 4 个；`crates/yue-cli/tests/cli.rs` 新增 `phys_render_and_compare_roundtrip` 1 个（动态生成临时 manifest/events，不提交音频素材）。
+- `scripts/check_repo.py` 将 `yue-phys` 列入期望 crate 清单；`yue-phys` 不属于热路径 crate（含 `Vec`/`String` 解析与离线渲染分配），不受“热路径禁 `dyn`/禁隐式分配”约束，但仍零第三方依赖、无 `unsafe`。
+
+## 形式化边界
+
+`yue-phys` 的 JSON 解析器、SHA-256 校验、浮点合法性、参考渲染与 WAV 对拍判据**没有 Lean 精化证明**，只有 Rust 单元与一致性测试；理由：涉及浮点 `f32`/`f64`、指数格式数字解析、变长 JSON 与 `Vec` 实现，当前没有可信的误差与解析器模型。相邻的整数字节层（小端/大端字节表、字段串编解码、YLA1 字段宽度）由 `proofs/Yue/Wire.lean` 的 18 条定理覆盖（见 `docs/proofs/THEOREMS.md`）。C1 64 字节布局目前只以 Rust 测试锁定字节偏移与拒绝分支；若要把 ABI 布局形式化，应先在 `Yue/Wire.lean` 增加 64 字节字段布局模型与字段级精化，再在 Rust 侧加字节级性质测试。
+
+不证明、不承诺：连续声波/房间声学、感知音质、真实硬件时序、与 PHYS-AUDIO 实际实现是否渲染一致（需双方联合对拍后确认）、C2 实时回调。

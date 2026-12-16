@@ -22,11 +22,11 @@
 
 | 级别 | 内容 | 状态 |
 | --- | --- | --- |
-| C0 | 数据契约：JSONL 事件格式 + 字段语义 + golden 向量 | 本文定义，待对方确认 |
-| C1 | 离线桥：同一组事件，双方各渲染一段 WAV，逐样本对拍 | 未开始 |
+| C0 | 数据契约：JSONL 事件格式 + 字段语义 + golden 向量 | 本文定义；`yue-phys` 已实现解析与拒绝规则并通过自测；待对方确认 |
+| C1 | 离线桥：同一组事件，双方各渲染一段 WAV，逐样本对拍；64 字节结构体字节解码 | `yue` 侧离线桥、golden 与自测已实现（见 `docs/specs/PHYS.md`）；与 PHYS-AUDIO 实际仓库的联合对拍待做 |
 | C2 | 实时回调：共享时钟、逐块回调、固定延迟 | 不做（短期） |
 
-先做 C0。C0 不需要函数调用、不需要链接、不需要 ABI 兼容，最容易达成一致。
+先做 C0。C0 不需要函数调用、不需要链接、不需要 ABI 兼容，最容易达成一致。C1 在 C0 之后启用，且目前只在 `yue` 侧实现，**不声称双方已对齐**。
 
 ## C0：Impulse 事件格式
 
@@ -56,12 +56,19 @@
 1. `frame < frame_count`；越界事件必须拒绝，不能截断后静默播放。
 2. `position`/`normal` 的有限性：`NaN`/`Inf` 必须拒绝。
 3. `normal` 长度在 `1e-6` 容差内为 1；否则拒绝（或由适配层归一化并记录警告，二选一，首版选拒绝）。
-4. 事件按 `frame` 非降序；同一帧多条事件允许，顺序即混音顺序（按 `material` 的稳定 id 再排序，见下）。
+4. 事件按 `frame` 非降序；同一帧多条事件允许，按输入顺序渲染（不额外按 `material` 排序）。
 5. 未知字段忽略；未知 `v` 拒绝。
 
-## C1（未来）：版本化 C ABI
+## C1：离线桥与版本化 ABI（`yue` 侧已实现）
 
-只在 C0 稳定后启用。结构体固定 64 字节、`repr(C)`、小端：
+`yue-phys` crate 已实现 C0 解析、参考渲染、64 字节 ABI 笔试解码与 WAV 对拍，详细 API、CLI、校验顺序与边界见 [`docs/specs/PHYS.md`](../specs/PHYS.md)。要点：
+
+- `manifest.json` 实际字段为 `v`/`sample_rate`/`channels`/`frame_count`/`source`/`checksum`，可选 `delay_samples`；`channels` 目前只支持 1，`sample_rate <= 192000`，`frame_count <= 10_000_000`。
+- `checksum` 是 `events.jsonl` 原始字节的 SHA-256；`parse_bundle` 先校验和再解析事件。
+- 参考渲染：每个事件在 `frame` 处贡献一个样本 `Q31::from_f32(energy * 0.25)`（48 kHz 单声道、`energy=1` 时 PCM16 样本 8192），同帧事件 `i64` 累加、出口钳到 `[-ONE, ONE]` 转 `i16`。
+- `decode_abi_impulse_v1` 只接受恰好 64 字节的纯安全 Rust 字节切片，不导出 C FFI（全仓 `forbid(unsafe_code)`）。
+
+版本化 C ABI 草案结构体固定 64 字节、`repr(C)`、小端：
 
 ```c
 typedef struct yue_phys_impulse_v1 {
@@ -79,7 +86,7 @@ typedef struct yue_phys_impulse_v1 {
 
 静态断言：`sizeof == 64`、`offsetof(frame) == 8`、`alignof == 8`。任何字段改动都必须升 `abi_version`，不能复用。
 
-投递方向（C1）：
+投递方向（C1 草案，尚未在本仓库实现 C 回调/FFI）：
 
 ```c
 typedef int (*yue_phys_emit_fn)(void *user,
@@ -89,26 +96,27 @@ typedef int (*yue_phys_emit_fn)(void *user,
 
 - PHYS-AUDIO 在离线渲染时调用 `emit`，`yue` 的适配层把事件转成内部 `Impulse`。
 - 返回值：`0` 成功；负数为错误码（`-1` 版本不支持、`-2` 字段非法、`-3` 缓冲区满）。
-- 不要求实时；C1 是离线桥。
+- 不要求实时；C1 是离线桥。当前 `yue` 侧只实现字节切片解码 `decode_abi_impulse_v1`，不链接 C ABI。
 
 ## Golden impulse 测试向量
 
-双方用同一组事件渲染 48 kHz、单声道、1 秒 WAV，逐样本对拍：
+双方用同一组事件渲染 48 kHz、单声道、1 秒 WAV，逐样本对拍。`yue` 侧 golden 位于 `crates/yue-conformance/tests/golden/phys/<用例>/{manifest.json,events.jsonl}`，`yue-conformance/tests/phys_c1.rs` 已与独立参考实现（`round(energy * 0.25 * 32768)`）逐样本对拍；以下“期望”是 `yue` 侧参考桥的值，尚待 PHYS-AUDIO 实际仓库联合确认：
 
 | 用例 | 事件 | 期望 |
 | --- | --- | --- |
-| `unit_origin` | `frame=0, pos=(0,0,1), normal=(0,0,-1), energy=1, material="reference"` | 首样本非零；无预振铃（`frame<0` 全零） |
+| `unit_origin` | `frame=0, pos=(0,0,1), normal=(0,0,-1), energy=1, material="reference"` | 首样本 8192（非零）；无预振铃（`frame<0` 全零） |
 | `delayed` | `frame=480, 其余同上` | 前 480 样本全零；第 480 起与 `unit_origin` 平移一致 |
-| `double` | 同帧两条 `energy=1` | 幅值为单条的 2 倍（未饱和前） |
+| `double` | 同帧两条 `energy=1` | 该样本 16384，为单条的 2 倍（未饱和） |
 | `silent` | `energy=0` | 全零 |
-| `bad_normal` | `normal=(0,0,0)` | 拒绝，不渲染 |
+| `bad_normal` | `normal=(0,0,0)` | 拒绝（`NormalNotUnit`），不渲染 |
 
 对拍判据（C1）：
 
-- 逐样本相对误差 ≤ `1e-4`，或整段 SNR ≥ 80 dB；
-- 允许双方各自声明固定延迟 `D`，对拍前按 `D` 对齐；`D` 必须写进 manifest。
+- 逐样本相对误差（分母 `max(|参考样本|, 1.0)`）≤ `1e-4`，或整段 SNR ≥ 80 dB（任一满足即通过）；
+- 允许双方各自声明固定延迟 `D`，对拍前按 `D` 对齐；`D` 必须写进 manifest（`delay_samples`）或由调用方传给 `compare_wav`；
+- 对齐后只比较较短一方长度，尾部多出的样本记入报告但不判失败。
 
-C0 阶段不要求渲染一致，只要求**双方都能解析同一份 JSONL，并对字段做同样的拒绝**。渲染对拍是 C1 的门。
+C0 阶段不要求渲染一致，只要求**双方都能解析同一份 JSONL，并对字段做同样的拒绝**。渲染对拍是 C1 的门；当前门只在 `yue` 侧自测通过，联合对拍仍未完成。
 
 ## 与现有物理接口的映射
 
@@ -131,13 +139,15 @@ C0 阶段不要求渲染一致，只要求**双方都能解析同一份 JSONL，
    - `docs/interop/yue-c0.md`（本文的 C0 节，去掉 yue 内部细节）；
    - `tests/golden/impulse_unit.jsonl`、`impulse_delayed.jsonl`、`impulse_bad_normal.jsonl`；
    - 一个最小解析脚本（语言随对方仓库），只做"解析 + 校验 + 拒绝非法"，不渲染。
-3. PR 描述里写清：`yue` 是下游消费者；合并后 `yue` 再加 `yue-phys` 适配 crate。
-4. 对方合并后，`yue` 侧提第二个 PR：`crates/yue-phys`（消费 JSONL/ABI），并跑 golden 对拍。
+3. PR 描述里写清：`yue` 是下游消费者且仓库已有 `crates/yue-phys` 参考桥与 golden 向量；不要求对方引入 Rust 代码。
+4. 对方合并后，两方用同一组 golden 运行 `yue phys render` / `yue phys compare` 完成联合对拍并记录报告；联合对拍通过前不把 C1 标为“双方已对齐”。
 5. 若对方拒绝 C0 字段（例如坚持用焦耳而不是归一化能量），以对方为准改本文，版本升到 `v=2`，不复用 `v=1`。
 
 ## 不承诺的事
 
 - 不承诺实时（C2 不做）。
-- 不承诺"物理正确"：`yue` 只保证事件到样本的路径可复现、可诊断。
+- 不承诺“物理正确”：`yue` 只保证事件到样本的路径可复现、可诊断。
+- 不承诺 `yue` 侧参考脉冲渲染等同于 PHYS-AUDIO 的物理模型输出；参考桥只是双方对拍的确定性基线。
+- 不承诺支持多声道：当前 C0/C1 参考桥只支持单声道、采样率 ≤ 192 kHz、帧数 ≤ 10,000,000。
 - 不承诺吸收对方的房间声学：房间/麦克风仍在 PHYS-AUDIO 侧。
 - 不承诺跨版本二进制兼容：C1 结构体只保证同 `abi_version` 内布局不变。
