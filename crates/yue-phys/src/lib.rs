@@ -28,6 +28,26 @@ pub const PHYS_CONTRACT_VERSION: u32 = 1;
 pub const PHYS_ABI_VERSION: u32 = 1;
 /// C1 草案中 `yue_phys_impulse_v1` 的固定字节数。
 pub const PHYS_ABI_BYTES: usize = 64;
+/// C1 字段字节偏移：`abi_version`（4 字节）。
+pub const ABI_OFFSET_VERSION: usize = 0;
+/// C1 字段字节偏移：`flags`（4 字节）。
+pub const ABI_OFFSET_FLAGS: usize = 4;
+/// C1 字段字节偏移：`frame`（8 字节）。
+pub const ABI_OFFSET_FRAME: usize = 8;
+/// C1 字段字节偏移：`position[3]`（12 字节）。
+pub const ABI_OFFSET_POSITION: usize = 16;
+/// C1 字段字节偏移：`normal[3]`（12 字节）。
+pub const ABI_OFFSET_NORMAL: usize = 28;
+/// C1 字段字节偏移：`energy`（4 字节）。
+pub const ABI_OFFSET_ENERGY: usize = 40;
+/// C1 字段字节偏移：`material_id`（4 字节）。
+pub const ABI_OFFSET_MATERIAL_ID: usize = 44;
+/// C1 字段字节偏移：`reserved0`（4 字节）。
+pub const ABI_OFFSET_RESERVED0: usize = 48;
+/// C1 字段字节偏移：`reserved1[12]`（12 字节）。
+pub const ABI_OFFSET_RESERVED1: usize = 52;
+/// C1 字段宽度表（按布局顺序；与 Lean `Yue.Wire.abiV1Widths` 一致）。
+pub const ABI_FIELD_WIDTHS: [usize; 9] = [4, 4, 8, 12, 12, 4, 4, 4, 12];
 /// 法线长度与 1.0 的最大允许偏差。
 pub const NORMAL_UNIT_TOLERANCE: f64 = 1e-6;
 /// 参考脉冲的峰值（Q31 幅度因子）；双事件叠加后为 0.5，不触发削波。
@@ -469,32 +489,36 @@ pub fn decode_abi_impulse_v1(bytes: &[u8], frame_count: u64) -> Result<AbiImpuls
             got: bytes.len(),
         });
     }
-    let abi_version = read_u32_le(bytes, 0);
+    let abi_version = read_u32_le(bytes, ABI_OFFSET_VERSION);
     if abi_version != PHYS_ABI_VERSION {
         return Err(PhysError::UnsupportedVersion(abi_version));
     }
-    let flags = read_u32_le(bytes, 4);
+    let flags = read_u32_le(bytes, ABI_OFFSET_FLAGS);
     if flags & !1 != 0 {
         return Err(PhysError::AbiBadFlags(flags));
     }
-    let frame = read_u64_le(bytes, 8);
+    let frame = read_u64_le(bytes, ABI_OFFSET_FRAME);
     if frame >= frame_count {
         return Err(PhysError::FrameOutOfRange { frame, frame_count });
     }
     let position = [
-        read_f32_le(bytes, 16),
-        read_f32_le(bytes, 20),
-        read_f32_le(bytes, 24),
+        read_f32_le(bytes, ABI_OFFSET_POSITION),
+        read_f32_le(bytes, ABI_OFFSET_POSITION + 4),
+        read_f32_le(bytes, ABI_OFFSET_POSITION + 8),
     ];
     let normal = [
-        read_f32_le(bytes, 28),
-        read_f32_le(bytes, 32),
-        read_f32_le(bytes, 36),
+        read_f32_le(bytes, ABI_OFFSET_NORMAL),
+        read_f32_le(bytes, ABI_OFFSET_NORMAL + 4),
+        read_f32_le(bytes, ABI_OFFSET_NORMAL + 8),
     ];
-    let energy = read_f32_le(bytes, 40);
-    let material_id = read_u32_le(bytes, 44);
-    let reserved0 = read_u32_le(bytes, 48);
-    if reserved0 != 0 || bytes[52..64].iter().any(|&b| b != 0) {
+    let energy = read_f32_le(bytes, ABI_OFFSET_ENERGY);
+    let material_id = read_u32_le(bytes, ABI_OFFSET_MATERIAL_ID);
+    let reserved0 = read_u32_le(bytes, ABI_OFFSET_RESERVED0);
+    if reserved0 != 0
+        || bytes[ABI_OFFSET_RESERVED1..PHYS_ABI_BYTES]
+            .iter()
+            .any(|&b| b != 0)
+    {
         return Err(PhysError::AbiBadReserved);
     }
     if position.iter().any(|x| !x.is_finite()) {
