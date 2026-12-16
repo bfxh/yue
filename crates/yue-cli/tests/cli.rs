@@ -250,3 +250,255 @@ fn verify_signature_rejects_tampered_manifest_and_bad_key() {
     let _ = fs::remove_file(key);
     let _ = fs::remove_file(sig);
 }
+
+#[test]
+fn remote_push_pull_and_check_roundtrip() {
+    let root_a = tmp("remote-root-a");
+    let root_b = tmp("remote-root-b");
+    let manifest = tmp("remote-manifest.txt");
+    let click = tmp("remote-click.bin");
+    let hover = tmp("remote-hover.bin");
+    let _ = fs::remove_dir_all(&root_a);
+    let _ = fs::remove_dir_all(&root_b);
+    fs::write(&click, b"click").unwrap();
+    fs::write(&hover, b"hover").unwrap();
+
+    let mut hashes = Vec::new();
+    for input in [&click, &hover] {
+        let out = run(&[
+            "store",
+            "put",
+            root_a.to_str().unwrap(),
+            input.to_str().unwrap(),
+        ]);
+        assert!(out.status.success(), "{:?}", out);
+        hashes.push(String::from_utf8(out.stdout).unwrap().trim().to_string());
+    }
+    fs::write(
+        &manifest,
+        format!(
+            "cue ui/click {} 5\ncue ui/hover {} 5\n",
+            hashes[0], hashes[1]
+        ),
+    )
+    .unwrap();
+
+    let server = StubServer::start();
+    let url = format!("http://{}/bucket", server.addr);
+
+    let out = run(&[
+        "remote",
+        "push",
+        root_a.to_str().unwrap(),
+        &url,
+        manifest.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{:?}", out);
+    let printed = String::from_utf8(out.stdout).unwrap();
+    assert!(printed.contains("transferred=2"), "{printed}");
+    assert_eq!(server.objects.lock().unwrap().len(), 2);
+
+    let out = run(&["remote", "check", &url, manifest.to_str().unwrap()]);
+    assert!(out.status.success(), "{:?}", out);
+    let printed = String::from_utf8(out.stdout).unwrap();
+    assert!(printed.contains("cues=2"), "{printed}");
+    assert!(printed.contains("bytes=10"), "{printed}");
+
+    let out = run(&[
+        "remote",
+        "pull",
+        root_b.to_str().unwrap(),
+        &url,
+        manifest.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{:?}", out);
+    assert!(String::from_utf8(out.stdout)
+        .unwrap()
+        .contains("transferred=2"));
+    let out = run(&[
+        "store",
+        "verify",
+        root_b.to_str().unwrap(),
+        manifest.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{:?}", out);
+
+    let out = run(&[
+        "remote",
+        "pull",
+        root_b.to_str().unwrap(),
+        &url,
+        manifest.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{:?}", out);
+    assert!(String::from_utf8(out.stdout).unwrap().contains("skipped=2"));
+
+    server
+        .objects
+        .lock()
+        .unwrap()
+        .insert(hashes[0].clone(), b"evil!".to_vec());
+    let out = run(&["remote", "check", &url, manifest.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+
+    drop(server);
+    let _ = fs::remove_dir_all(&root_a);
+    let _ = fs::remove_dir_all(&root_b);
+    let _ = fs::remove_file(&manifest);
+    let _ = fs::remove_file(&click);
+    let _ = fs::remove_file(&hover);
+}
+
+#[test]
+fn remote_rejects_non_http_url_and_missing_manifest() {
+    let manifest = tmp("remote-bad-manifest.txt");
+    let hash = yue_bank::hex(&yue_bank::sha256(b"click"));
+    fs::write(&manifest, format!("cue ui/click {hash} 5\n")).unwrap();
+    let out = run(&[
+        "remote",
+        "check",
+        "ftp://127.0.0.1:1/bucket",
+        manifest.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8(out.stderr).unwrap().contains("http://"));
+    let _ = fs::remove_file(&manifest);
+
+    let missing = tmp("remote-does-not-exist.txt");
+    let _ = fs::remove_file(&missing);
+    let out = run(&[
+        "remote",
+        "check",
+        "http://127.0.0.1:1",
+        missing.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+}
+
+struct StubServer {
+    addr: String,
+    objects: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StubServer {
+    fn start() -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let objects = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_objects = Arc::clone(&objects);
+        let server_stop = Arc::clone(&stop);
+        let join = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if server_stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut stream) = stream else { break };
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let _ = serve_stub(&mut stream, &server_objects);
+            }
+        });
+        Self {
+            addr,
+            objects,
+            stop,
+            join: Some(join),
+        }
+    }
+}
+
+impl Drop for StubServer {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering;
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect(&self.addr);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+fn serve_stub(
+    stream: &mut std::net::TcpStream,
+    objects: &std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+) -> std::io::Result<()> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        let n = stream.read(&mut byte)?;
+        if n == 0 {
+            return Ok(());
+        }
+        head.push(byte[0]);
+        if head.ends_with(b"\r\n\r\n") {
+            break;
+        }
+        if head.len() > 64 * 1024 {
+            return Ok(());
+        }
+    }
+    let text = String::from_utf8_lossy(&head).into_owned();
+    let mut lines = text.split("\r\n");
+    let mut parts = lines.next().unwrap_or("").split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let path = parts.next().unwrap_or("").to_string();
+    let mut content_length = 0usize;
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                content_length = value.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    let mut body = vec![0u8; content_length];
+    if content_length > 0 {
+        stream.read_exact(&mut body)?;
+    }
+    let key = path
+        .split_once("/objects/")
+        .map(|(_, rest)| rest.replace('/', ""));
+    let Some(key) = key else {
+        return stub_response(stream, 404, "Not Found", &[], true);
+    };
+    match method.as_str() {
+        "GET" | "HEAD" => {
+            let found = objects.lock().unwrap().get(&key).cloned();
+            match found {
+                Some(bytes) => stub_response(stream, 200, "OK", &bytes, method == "GET"),
+                None => stub_response(stream, 404, "Not Found", &[], method == "GET"),
+            }
+        }
+        "PUT" => {
+            objects.lock().unwrap().insert(key, body);
+            stub_response(stream, 201, "Created", &[], true)
+        }
+        _ => stub_response(stream, 405, "Method Not Allowed", &[], true),
+    }
+}
+
+fn stub_response(
+    stream: &mut std::net::TcpStream,
+    status: u16,
+    reason: &str,
+    body: &[u8],
+    include_body: bool,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes())?;
+    if include_body && !body.is_empty() {
+        stream.write_all(body)?;
+    }
+    stream.flush()
+}
