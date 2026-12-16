@@ -100,6 +100,7 @@ pub trait FrameDecoder {
 - `TrailingBytes { expected, got }` — 载荷后有多余字节。
 - `BadCrc { expected, got }` — CRC32 不匹配。
 - `OutOfOrder { expected, got }` — 序号不连续（未按丢失帧数调用 `conceal_into`）。
+- `Backend { stage, code }` — 有损后端适配层报告失败（`stage` 为 `Encode`/`Decode`/`Conceal`，`code` 由后端定义）；详见 `docs/specs/ADAPTER.md`。
 
 ## 6. 形式化关系
 
