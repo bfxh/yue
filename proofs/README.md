@@ -7,7 +7,7 @@ cd proofs
 lake build          # 首次会下载 Lean 4.36.0
 ```
 
-当前 15 个模块、89 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
+当前 15 个模块、102 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
 
 ## 目录
 
@@ -29,7 +29,7 @@ proofs/
     ├── Remote.lean     # 远端拉取键值模型（不覆盖、清单命中后本地存在）
     ├── Frame.lean      # 固定帧长分包往返与 32 位序号回绕
     ├── Adpcm.lean      # nibble 打包往返与 IMA 步长索引上下界
-    ├── Wire.lean       # YLA1 头部小端字节表往返与 22/26 字段宽度
+    ├── Wire.lean       # 小端/大端字节表往返、字段串串联编解码精化、22/26 字段宽度
     ├── Graph.lean      # PDC 补齐与多速率 ceil 分块恒等式
     └── Resample.lean   # 多相重采样相位/中心调度、总输出数与 ceil 延迟取整代数
 ```
@@ -67,6 +67,8 @@ proofs/
 16. **双元素递归要用函数的 `.induct` 原则**：`packNibbles` 一次剥两个元素，普通 `induction xs` 的归纳假设只针对单个尾部（奇偶性刚好相反）用不上；改用 `induction xs using packNibbles.induct` 的 `case1 / case2 / case3` 三分支。`(a * 16 + b) / 16 = a` 与 `% 16 = b` 在 `b < 16` 下交给 `omega` 即可，不要硬找 `Nat.div` 引理。
 
 17. **`Nat.div_lt_of_lt_mul` 期望 `m < n * k` 且除数是第一个因子**：证 `fromLE_leBytesAux_lt` 时 `Nat.pow_succ` 给出 `256 ^ n * 256`，直接传给 `Nat.div_lt_of_lt_mul` 会因参数顺序报类型不匹配；先用 `Nat.mul_comm` 改成 `256 * 256 ^ n` 再应用。末尾用 `Nat.div_add_mod x 256` 与 `omega` 收尾，避免手推乘除交换。
+
+18. **多参数递归函数把结构递归放在第一个列表参数上**：`decodeFieldsLE` 若同时对两个列表参数做模式匹配，Lean 会为第二个参数生成带 `x = [] → False` 证明参数的 `brecOn` 等式，`simp [decodeFieldsLE]` 无法化简目标；改成只匹配第一个参数（`[]` / `w :: ws`），把空字节判断写成 `if bytes.isEmpty then some [] else none`，等式就干净了。另外 `simp only` 不会自动补 `List.length_nil`，`fromBE [b]` 这类式子直接 `simp [fromBE, fromLE, Nat.mul_comm, Nat.add_comm]` 更稳。
 
 ## 加新定理的流程
 

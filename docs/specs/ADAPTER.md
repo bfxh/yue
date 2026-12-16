@@ -114,19 +114,24 @@ Lean 模块 `proofs/Yue/Adpcm.lean`（5 条定理）：
 - `nextStepIndex_le_max`：当前步长索引 `≤ 88` 时，下一索引仍 `≤ 88`（下界由 `Nat` 保证）。
 - `nextStepIndex_zero_low` / `nextStepIndex_max_high`：索引 0 遇负增量钳在 0、索引 88 遇正增量钳在 88。
 
-Lean 模块 `proofs/Yue/Wire.lean`（5 条定理）：
+Lean 模块 `proofs/Yue/Wire.lean`（18 条定理）：
 
-- `fromLE_leBytesAux_lt`：任意 `x < 256^n`，取 `n` 个小端字节（低位在前）再还原等于 `x`。
-- `fromLE_leBytesAux_two` / `fromLE_leBytesAux_four`：16 位（`< 2^16`）与 32 位（`< 2^32`）小端 2/4 字节往返的特例。
-- `yla1_prefix_bytes_eq` / `yla1_header_bytes_eq`：按字段宽度求和的 `YLA1` 前缀为 22、固定头部总长为 26。
+- `fromLE_leBytesAux_lt`、`fromLE_leBytesAux_two` / `fromLE_leBytesAux_four`：任意 `x < 256^n` 的 `n` 字节小端往返，以及 16/32 位特例。
+- `leBytesAux_length` / `beBytesAux_length`：小端与大端字节表长度恰为 `n`。
+- `fromLE_append` / `fromBE_append` / `fromBE_reverse` / `fromBE_beBytesAux_lt`：小端/大端拼接权重与高低位反转恒等式，以及大端往返。
+- `takeN_append_length` / `dropN_append_length` / `takeFieldLE_leBytes_concat` / `takeFieldBE_beBytes_concat`：切下字段后剩余字节还原，切回小端/大端字段值。
+- `decodeFieldsLE_encode` / `decodeFieldsBE_encode`：所有值小于 `256^宽度` 时字段串编解码逐字段还原。
+- `yla1_prefix_widths_sum` / `yla1_prefix_bytes_eq` / `yla1_header_bytes_eq`：字段宽度和 22、前缀 22、固定头部总长 26。
 
-**没有证明**：完整 `u8` 数组布局与 Rust `Vec`/切片实现精化、CRC32 多项式与检错性质、错误预检无副作用与错误优先级、外部工厂实现、IMA 预测器/步长表的数值误差界、音频失真或 SNR、`i16` 饱和路径，以及任何 Opus 位流性质。
+**没有证明**：完整 `u8` 数组布局与 Rust `Vec`/切片实现精化、`to_le_bytes`/`from_le_bytes` 逐位精化、CRC32 多项式与检错性质、错误预检无副作用与错误优先级、外部工厂实现、IMA 预测器/步长表的数值误差界、音频失真或 SNR、`i16` 饱和路径，以及任何 Opus 位流性质。
 
 ## 7. 测试覆盖
 
 - `crates/yue-codec/src/adapter_tests.rs` 单测（11 个）：载荷长度公式、静音精确往返、奇数样本补零、独立参考 nibble 对拍、适配器逐帧往返与序号、编码失败无副作用、解码错误映射与隔离、丢包补偿、`reset` 归位、构造配置校验、截断/尾随字节拒绝。
 - `crates/yue-codec/src/lossy_wire.rs` 单测（4 个）：固定偏移逐字节布局、编码/解析字段往返、各字段校验错误变体、长度边界与 `payload_len = u32::MAX` 溢出。
-- `crates/yue-codec/src/external.rs` 单测（5 个，仅 `--all-features`）：外部格式区间边界、工厂打开编解码端并用格式号 200 往返、工厂不支持/非法配置预检、返回实例格式不符拒绝、`Box` 后端逐方法委托。
-- `crates/yue-codec/src/{adapter_tests.rs,lossy_wire.rs,external.rs}` 合计 20 个单测。
+- `crates/yue-codec/src/external.rs` 单测（5 个，仅 `--all-features`）：外部格式区间边界、工厂打开编解码端并用格式号 200 往返、工厂不支持/非法配置预检、返回实例格式不符拒绝、`Box` 后端逐方法委托；另有一个 `# Example` doctest（最小 `ByteBackend` + 工厂，验证输出包头的格式号）。
+- `crates/yue-codec/src/{adapter_tests.rs,lossy_wire.rs,external.rs}` 合计 20 个单测 + 1 个 doctest。
 - `crates/yue-conformance/tests/frame_adapter.rs`（5 个）：4 组独立 Python 参考实现生成的 golden 码流与解码 PCM 逐字节对拍；全部 60 组 Opus 类配置三帧正弦往返（含压缩比与 SNR 下限）；跨帧状态连续性；丢包+字节篡改隔离；后端错误码/输出长度/`UnsupportedConfig` 映射与无副作用。
 - `crates/yue-conformance/tests/frame_adapter_wire.rs`（6 个）：硬编码 26 字节头布局对拍、边界字段组合往返、头部每个字节 × 3 种掩码篡改全部拒绝且不改输出、所有截断长度与尾随字节精确错误、校验顺序优先级与 `u32::MAX` 载荷长度拒绝、`check_packet_len` 纯函数边界表。
+- `crates/yue-conformance/tests/wire_fields.rs`（3 个）：1..=4 字节宽度大端/小端与反转往返；200 组随机字段串 LE/BE 编解码往返及截断/尾随拒绝；`encode_header` 26 字节与手写 `YLA1` 字段 LE 拼接逐字节一致并解析复核。
+- `crates/yue-conformance/tests/external_backend.rs`（2 个，仅测试用 `Raw16LeBackend` 示例，不引第三方）：格式号 200 多帧往返与 `YLA1` 字段/序号/载荷检查；不支持配置拒绝与工厂返回不匹配 format/config 时 `ConfigMismatch`。
