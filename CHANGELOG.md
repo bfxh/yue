@@ -6,6 +6,18 @@
 
 ### 新增
 
+- `yue-graph`：新增多速率 + PDC 图执行器（`crates/yue-graph/src/exec.rs`）：
+  `Rate`、`Op`（`Source`/`Gain`/`Mix`）、`ExecNode`、`compile_exec`、`ExecCompiled`、
+  `ExecError`、`Executor`。节点延迟按自身采样率计并由延迟线真实执行；跨速率到达时刻向上取整，
+  PDC 补齐到目的节点最大值；边重采样为确定性零阶保持（明确非高质量抗混叠）；块按
+  `ceil(t*n/d)` 切分并跨块保持状态；`Executor::prepare` 一次分配，`process_block` 热路径
+  无堆分配并直接调用 `yue_mix::mix_into`；输入预检失败不推进 `base_pos`。
+- `yue-graph`：`compile` 与 `compile_exec` 均在编译期拒绝超过 `MAX_VOICES`（64）的总线扇入，
+  新增 `GraphError::TooManyInputs` / `ExecError::TooManyInputs`。
+- 规范：新增 `docs/specs/GRAPH.md`（多速率块划分、延迟/PDC、零阶保持、零分配执行与证明边界）。
+- Lean：`Yue.Graph`（10 条定理）——PDC 补齐列表对齐（`padList_aligns`）、最大界、
+  `ceil` 样本计数零值/单调/块长为零/相邻块长度可加（望远镜恒等式）。
+- `yue-graph` 新增 13 个执行器/扇入单元测试，`yue-conformance` 新增 2 个随机化图执行器分块一致性测试（全仓共 141 个 `#[test]`）。
 - `yue-bank`：新增本地内容寻址存储 `LocalStore`（`crates/yue-bank/src/store.rs`）：
   `objects/<前2位>/<其余62位>` 布局、`put` 暂存后原子改名且已存在时校验不覆盖、
   `get`/`verify_object` 读回重新计算 SHA-256、`verify_manifest` 核对清单字节数、
@@ -24,9 +36,10 @@
 
 ### 变更
 
-- 同步 `docs/specs/MIXING.md`、`docs/specs/TIME.md`、`docs/specs/PACKING.md`、`docs/specs/STORE.md`、`docs/proofs/THEOREMS.md`、`proofs/README.md`、`README.md`：新接口、45 条定理与未建模边界。
+- 同步 `docs/specs/MIXING.md`、`docs/specs/GRAPH.md`、`docs/specs/TIME.md`、`docs/specs/PACKING.md`、`docs/specs/STORE.md`、`docs/proofs/THEOREMS.md`、`proofs/README.md`、`README.md`：新接口、55 条定理与未建模边界。
 - 参数帧字段名统一为设计稿的「音级 12 × 八度 8 × 力度 32 × 奏法 5」。
-- `mix`/`mix_slice` 仍为离线分配接口；零分配入口已可用，M2 图执行器接线仍在路线图中。
+- `mix`/`mix_slice` 仍为离线分配接口；零分配入口已可用，M2 图执行器已通过 `mix_into` 接线。
+- M2 当前只提供 `Source`/`Gain`/`Mix` 与零阶保持重采样；高质量抗混叠重采样、更多算子/调度与真实回调基准仍在路线图中。
 
 ## [0.1.0] - 2026-12-09
 
