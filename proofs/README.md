@@ -7,7 +7,7 @@ cd proofs
 lake build          # 首次会下载 Lean 4.36.0
 ```
 
-当前 9 个模块、55 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
+当前 10 个模块、65 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
 
 ## 目录
 
@@ -25,7 +25,8 @@ proofs/
     ├── Time.lean       # 小节边界样本号模型
     ├── Rle.lean        # 列表级游程编码往返
     ├── Bank.lean       # 本地 CAS 键值模型（不覆盖、幂等、无重复键）
-    └── Graph.lean      # PDC 补齐与多速率 ceil 分块恒等式
+    ├── Graph.lean      # PDC 补齐与多速率 ceil 分块恒等式
+    └── Resample.lean   # 多相重采样相位/中心调度与总输出数
 ```
 
 ## 约定
@@ -47,6 +48,8 @@ proofs/
 8. **`unfold` 会展开所有同名调用**：证 `casPut_idempotent` 时，目标里嵌套了两次 `casPut`；`unfold casPut` 会把内层也展开，导致 `rw [hsome]` 找不到 `casLookup h (casPut h b s)`。用 `change (match casLookup h (casPut h b s) with ...) = ...` 只把最外层按定义展开，再 `rw` 即可。
 9. **`simp` 报告未使用的参数**：`casLookup_put_ne` 的 `none` 分支里，`hc` 在 `cases` 后已不需要；`simp [casLookup, Ne.symm hne]` 即可（`if` 条件是 `h' = h`，需要 `Ne.symm` 把 `h' ≠ h` 转成 `¬ h' = h` 的匹配形式）。
 10. **`maxList [x]` 需要 `change` 暴露空表**：`maxList` 的递归在 `[x]` 上仍留一层 `maxList []`，`unfold maxList maxAB` 后 `omega` 不一定看到 `maxList [] = 0`；先 `change maxAB x 0 = x` 再展开 `maxAB`。`blockLen_add` 里 `t + a + b` 与 `t + (a + b)` 也要先 `rw [h3] at h2 ⊢` 统一后再 `omega`。
+
+11. **`Nat.div_add_mod` 的乘法顺序**：它给出 `up * (n*down/up) + (n*down)%up = n*down`，而 `center * up + phase` 需要先用 `rw [Nat.mul_comm up ((n * down) / up)] at h` 调整；`Nat.add_mul_mod_self_left` 直接匹配 `(x + up*down) % up = x % up`，`Nat.add_mul_div_left` 的除数是隐式参数，从 `n*down + up*down` 可直接推出 `/ up = ... + down`；`outCount_down_one` 里 `n + 1 - 1` 用 `omega` 改写后再 `Nat.div_one`。
 
 ## 加新定理的流程
 

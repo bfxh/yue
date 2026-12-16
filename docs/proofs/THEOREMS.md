@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **9 个模块、55 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **10 个模块、65 个定理**。
 
 ## 逐条清单
 
@@ -101,6 +101,24 @@ x >  ONE → ONE
 | `blockLen_zero` | `blockLen n d t 0 = 0` |
 | `blockLen_add` | `0 < d → blockLen n d t a + blockLen n d (t+a) b = blockLen n d t (a+b)`（分块望远镜恒等式） |
 
+### `Yue/Resample.lean`（10 条）
+
+模型：`phaseAt up down n = (n * down) % up`，`centerAt up down n = (n * down) / up`，
+`outCount up down len = ceilDivR (len * up) down`（`ceilDivR n d = (n + d - 1) / d`）。
+
+| 定理 | 内容 |
+| --- | --- |
+| `phaseAt_lt` | `0 < up → phaseAt up down n < up` |
+| `phaseAt_zero` | `phaseAt up down 0 = 0` |
+| `centerAt_zero` | `centerAt up down 0 = 0` |
+| `center_phase_decompose` | `centerAt up down n * up + phaseAt up down n = n * down` |
+| `centerAt_mono` | `n1 ≤ n2 → centerAt up down n1 ≤ centerAt up down n2` |
+| `phaseAt_period` | `phaseAt up down (n + up) = phaseAt up down n`（相位周期为 `up`） |
+| `centerAt_period` | `0 < up → centerAt up down (n + up) = centerAt up down n + down`（每 `up` 个输出中心前进 `down`） |
+| `outCount_zero` | `0 < down → outCount up down 0 = 0` |
+| `outCount_mono` | `0 < down → len1 ≤ len2 → outCount up down len1 ≤ outCount up down len2` |
+| `outCount_down_one` | `outCount up 1 len = len * up` |
+
 ### `Yue/Time.lean`（5 条）
 
 模型：`sampleAtBar N B P b = (b * (B * P) + N - 1) / N`，`barOfSample N B P s = (s * N) / (B * P)`；其中 `N = bpm.num`、`B = beats_per_bar`、`P = 60 * bpm.den * sample_rate`，只覆盖小节边界（`beat = tick = 0`，`ticks_per_beat` 约掉）。
@@ -140,8 +158,9 @@ x >  ONE → ONE
 | `Rle.runs` / `expand`（`List α`） | `yue_codec::encode_rle` / `decode_rle`（`YRL1` 字节格式） | 不含魔数、长度头、字节序、`u16` 游程上限 65535 的拆分；只证值序列层面的往返 | **无** |
 | `Bank.casLookup` / `casPut`（`Nat` 做哈希、`List Nat` 做字节） | `yue_bank::LocalStore`（`objects/xx/...` 文件） | 只建模键值语义（不覆盖、幂等、无重复键、条目数上界）；未建模 SHA-256 碰撞、目录布局、`tmp` 暂存、原子改名、`fsync`、并发与 IO 错误 | **无** |
 | `Graph.padList_aligns` / `blockLen_add`（`Nat`） | `yue_graph::{compile_exec, Executor}`（`u64`/`u128`、`i32` 缓冲、延迟线、零阶保持重采样） | 只建模 PDC 补齐与 `ceil` 分块长度代数；未建模拓扑排序存在性、延迟传播、跨速率到达换算的逐样本精化、延迟线/环形缓冲、跨块 `last` 采样、预分配边界、`u64`/`u128` 溢出；零阶保持的频响/失真也没有模型 | **无** |
+| `Resample.phaseAt` / `centerAt` / `outCount`（`Nat`） | `yue_resample::Resampler`（`u32`/`u64`、Q31 `i32`、`i128` 累加、固定环形历史、Blackman-windowed sinc 系数） | 只建模有理位置调度（相位/整数中心/周期/单调）与总输出数代数；未建模系数生成与 `sin_pi` 浮点逼近、Q31 量化、`i128` 累加/舍入/饱和、环形缓冲索引、`process_into`/`flush_into` 状态机、错误预检与 `u64`/`u128` 溢出；频响/混叠/群延迟/量化误差没有解析界 | **无** |
 
-因此，README 里只说"55 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"65 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。
@@ -160,7 +179,7 @@ x >  ONE → ONE
 - RLE 的字节容器、长度头与 65535 游程上限（Lean 只证列表级 `expand (runs xs) = xs`；字节层由 500 组随机往返测试覆盖）。
 - `Tempo::sample_at` 的完整 `beat`/`tick` 路径与 `i128` 缩放（Lean 只证 bar 边界模型）。
 - 图拓扑排序存在性、延迟传播、跨速率到达换算与执行器实现的精化（Rust 侧有随机 DAG 对拍与分块一致性测试；Lean 只证了 PDC 补齐与 `ceil` 分块望远镜恒等式，不含延迟线、重采样与缓冲区实现）。
-- 零阶保持重采样的频响、混叠与失真界。
+- 零阶保持重采样的频响、混叠与失真界；`yue-resample` 多相 FIR 的频响/阻带衰减/混叠/群延迟/量化误差界、跨平台系数确定性与流式实现精化（Lean 只证了相位/中心调度与总输出数代数）。
 - 语音池抢占不变量（Rust 侧有 100 组 × 500 次随机操作）。
 - SHA-256 的正确性（只有 NIST 三组向量，不是证明）。
 - 本地 CAS 的文件系统布局、原子改名、`fsync` 与并发行为（只有单进程测试，没有形式模型）。
@@ -170,7 +189,7 @@ x >  ONE → ONE
 已完成（原清单 1、2 的抽象模型）：bar 边界时间互逆见 `Yue.Time`，列表级 RLE 往返见 `Yue.Rle`；与 Rust 的差异见上表。剩余：
 
 1. `mix` 输出有界（需要 `i64` 不溢出前提：路数 × `ONE^2 < 2^63`），以及 `mix_into` 的校验/写入细化。
-2. 图拓扑序存在性与延迟传播（DAG 上的归纳）；执行器精化与零阶保持重采样的误差模型（PDC 补齐与分块恒等式已由 `Yue.Graph` 覆盖）。
+2. 图拓扑序存在性与延迟传播（DAG 上的归纳）；执行器精化与零阶保持重采样的误差模型（PDC 补齐与分块恒等式已由 `Yue.Graph` 覆盖）；多相 FIR 重采样的卷积/累加/环形缓冲精化与频响误差模型（位置调度与输出数已由 `Yue.Resample` 覆盖）。
 3. 语音池：活动数 ≤ 上限、只抢严格更低优先级（状态机 + 偏序）。
 4. 时间任意 `beat`/`tick` 与 `i128` 路径；RLE 字节层与 65535 拆分。
 5. 本地 CAS 的字节层布局与文件系统操作细化（当前只有键值抽象模型）。
