@@ -24,13 +24,13 @@ SKIP_DIRS = {"target", ".lake", ".git", "node_modules", ".github"}
 
 HOT_CRATES = {
     "yue-core", "yue-mix", "yue-graph", "yue-voice",
-    "yue-event", "yue-filt", "yue-fft",
+    "yue-event", "yue-filt", "yue-fft", "yue-resample",
 }
 
 EXPECTED_CRATES = {
     "yue-core", "yue-pcm", "yue-time", "yue-filt", "yue-fft", "yue-codec",
     "yue-graph", "yue-mix", "yue-voice", "yue-event", "yue-bank", "yue-doctor",
-    "yue-cli", "yue-conformance",
+    "yue-cli", "yue-conformance", "yue-resample",
 }
 
 errors: list[str] = []

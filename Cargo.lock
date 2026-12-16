@@ -31,6 +31,7 @@ dependencies = [
  "yue-fft",
  "yue-graph",
  "yue-mix",
+ "yue-resample",
  "yue-time",
  "yue-voice",
 ]
@@ -75,6 +76,13 @@ dependencies = [
 
 [[package]]
 name = "yue-pcm"
+version = "0.1.0"
+dependencies = [
+ "yue-core",
+]
+
+[[package]]
+name = "yue-resample"
 version = "0.1.0"
 dependencies = [
  "yue-core",

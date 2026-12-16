@@ -15,7 +15,7 @@
 1. **不加素材**：任何 `.wav/.flac/.mp3/.ogg/.opus/.aiff/.mid/.mp4/.png/.jpg` 都不进仓库，测试运行时生成。
 2. **不加运行时依赖**：`[dependencies]` 保持空；dev-dependency 需要 ADR。
 3. **不加 `unsafe`**：所有 crate `#![forbid(unsafe_code)]`。
-4. **热路径不加 `dyn`/锁/隐式分配**：`yue-core`/`yue-mix`/`yue-graph`/`yue-voice`/`yue-event`/`yue-filt`/`yue-fft` 的 `src/` 不出现 `dyn`。
+4. **热路径不加 `dyn`/锁/隐式分配**：`yue-core`/`yue-mix`/`yue-graph`/`yue-voice`/`yue-event`/`yue-filt`/`yue-fft`/`yue-resample` 的 `src/` 不出现 `dyn`。
 5. **不把计划写成已完成**：README/CHANGELOG 里 "M2 将…" 不能写成 "已实现"。
 6. **不用 `sorry`/`axiom`**：证明必须 `lake build` 通过。
 7. **不把测试通过说成证明**：模型 ≠ 实现，见 `THEOREMS.md`。
