@@ -4,6 +4,96 @@
 //! 不链接、不捆绑、不实现任何第三方编解码器。外部 crate 实现
 //! [`ExternalBackendFactory`] 后，通过 [`open_encoder`] / [`open_decoder`] 接入既有
 //! `YLA1` 容器、CRC32、序号与错误映射。规范见 `docs/specs/ADAPTER.md`。
+//!
+//! # Example
+//!
+//! 下面是一个只用于说明接口的最小“低 8 位直通”后端；真实外部后端应保持
+//! 载荷长度与 `decode_payload` 输出样本数满足 [`LossyBackend`] 约定。
+//!
+//! ```
+//! use yue_codec::external::{open_encoder, ExternalBackendFactory, ExternalFormat};
+//! use yue_codec::{BackendError, FrameConfig, FrameEncoder, LossyBackend};
+//!
+//! struct ByteBackend {
+//!     config: FrameConfig,
+//! }
+//!
+//! impl LossyBackend for ByteBackend {
+//!     fn config(&self) -> FrameConfig {
+//!         self.config
+//!     }
+//!
+//!     fn format(&self) -> u8 {
+//!         200
+//!     }
+//!
+//!     fn encode_payload(
+//!         &mut self,
+//!         pcm: &[i16],
+//!         payload: &mut Vec<u8>,
+//!     ) -> Result<(), BackendError> {
+//!         for &sample in pcm {
+//!             payload.push(sample as i8 as u8);
+//!         }
+//!         Ok(())
+//!     }
+//!
+//!     fn decode_payload(
+//!         &mut self,
+//!         payload: &[u8],
+//!         out: &mut Vec<i16>,
+//!     ) -> Result<(), BackendError> {
+//!         for &byte in payload {
+//!             out.push(i16::from(byte as i8));
+//!         }
+//!         Ok(())
+//!     }
+//!
+//!     fn conceal_payload(&mut self, out: &mut Vec<i16>) -> Result<(), BackendError> {
+//!         out.extend(std::iter::repeat_n(0i16, self.config.sample_count()));
+//!         Ok(())
+//!     }
+//!
+//!     fn reset_state(&mut self) {}
+//! }
+//!
+//! struct Factory {
+//!     format: ExternalFormat,
+//! }
+//!
+//! impl ExternalBackendFactory for Factory {
+//!     fn format(&self) -> ExternalFormat {
+//!         self.format
+//!     }
+//!
+//!     fn supports(&self, config: FrameConfig) -> bool {
+//!         config.sample_rate == 8_000 && config.channels == 1
+//!     }
+//!
+//!     fn create_encoder(
+//!         &self,
+//!         config: FrameConfig,
+//!     ) -> Result<Box<dyn LossyBackend>, yue_codec::FrameError> {
+//!         Ok(Box::new(ByteBackend { config }))
+//!     }
+//!
+//!     fn create_decoder(
+//!         &self,
+//!         config: FrameConfig,
+//!     ) -> Result<Box<dyn LossyBackend>, yue_codec::FrameError> {
+//!         Ok(Box::new(ByteBackend { config }))
+//!     }
+//! }
+//!
+//! let config = FrameConfig::new(8_000, 1, 4).unwrap();
+//! let factory = Factory {
+//!     format: ExternalFormat::new(200).unwrap(),
+//! };
+//! let mut encoder = open_encoder(&factory, config).unwrap();
+//! let mut packet = Vec::new();
+//! encoder.encode_into(&[1, -2, 3, -4], &mut packet).unwrap();
+//! assert_eq!(packet[5], 200);
+//! ```
 
 #![forbid(unsafe_code)]
 
