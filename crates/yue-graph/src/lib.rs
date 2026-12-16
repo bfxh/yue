@@ -10,7 +10,10 @@
 
 pub mod exec;
 
-pub use exec::{compile_exec, ExecCompiled, ExecError, ExecNode, Executor, Op, Rate};
+pub use exec::{
+    compile_exec, compile_exec_with_resampling, ExecCompiled, ExecError, ExecNode, Executor, Op,
+    Rate, ResampleMode,
+};
 
 use std::collections::VecDeque;
 

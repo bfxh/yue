@@ -9,7 +9,8 @@
 //! - 每个输出使用 `2*half_len+1` 个输入抽头，范围 `q-half_len ..= q+half_len`；
 //!   因此因果前瞻为 `half_len` 个输入样本（见 [`Resampler::latency_input_samples`]）。
 //! - 流式：构造后 `process_into`/`flush_into` 不分配；状态只有一个固定环形输入历史。
-//! - 重采样器当前是独立 crate，尚未接入 `yue-graph::Executor` 的边重采样/PDC。
+//! - 已通过 `yue-graph::ResampleMode::PolyphaseFir` 接入图执行器异速率边与 PDC；
+//!   独立使用时仍可直接流式调用。
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

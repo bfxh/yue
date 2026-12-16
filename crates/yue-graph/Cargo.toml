@@ -13,3 +13,4 @@ workspace = true
 [dependencies]
 yue-core = { path = "../yue-core" }
 yue-mix = { path = "../yue-mix" }
+yue-resample = { path = "../yue-resample" }

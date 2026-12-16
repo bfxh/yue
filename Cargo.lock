@@ -65,6 +65,7 @@ version = "0.1.0"
 dependencies = [
  "yue-core",
  "yue-mix",
+ "yue-resample",
 ]
 
 [[package]]
