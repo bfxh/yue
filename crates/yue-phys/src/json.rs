@@ -1,5 +1,7 @@
 //! 最小 JSON 解析器（对象/数组/字符串转义与代理对/数字语法/重复字段拒绝）。
 
+#![forbid(unsafe_code)]
+
 use super::PhysError;
 
 #[derive(Clone, Debug, PartialEq)]
