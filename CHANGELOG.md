@@ -9,11 +9,14 @@
 - `yue-mix`：`mix_into` / `mix_slice_into`（零堆分配，写入调用方缓冲区）、`MixError`、`MAX_VOICES = 64`。写入前校验严格递增 `id`、路数上限与 Q31 范围，失败时不改动 `out`；固定种子 200 组与 `mix`/`mix_slice` 逐样本对拍。
 - Lean：`Yue.Time`（5 条定理）——小节边界样本号模型 `sampleAtBar` 的单调性、严格递增、`barOfSample (sampleAtBar b) = b` 等。
 - Lean：`Yue.Rle`（4 条定理）——`spanEq` 剩余不增长与还原性质，列表级 `expand (runs xs) = xs` 往返。
-- `yue-mix` 新增 7 个测试（全仓共 108 个 `#[test]`）。
+- `yue-core::pack`：`pack_trits` / `unpack_trits`（5 trit/byte，拒绝 `>= 243` 与 trit `>= 3`），`ParamFrame`（12×8×32×5 混合进制参数帧，`encode` / `decode` 拒绝 `>= 15360` 的保留码位），`PackError`。
+- Lean：`Yue.Pack` 新增 4 条定理（参数帧 14 bit 容量界、编码值域、四字段往返、任意合法码位解出的字段界）。
+- `yue-mix` 新增 7 个测试、`yue-core::pack` 新增 6 个测试（全仓共 114 个 `#[test]`）。
 
 ### 变更
 
-- 同步 `docs/specs/MIXING.md`、`docs/specs/TIME.md`、`docs/proofs/THEOREMS.md`、`proofs/README.md`、`README.md`：新接口、35 条定理与未建模边界。
+- 同步 `docs/specs/MIXING.md`、`docs/specs/TIME.md`、`docs/specs/PACKING.md`、`docs/proofs/THEOREMS.md`、`proofs/README.md`、`README.md`：新接口、39 条定理与未建模边界。
+- 参数帧字段名统一为设计稿的「音级 12 × 八度 8 × 力度 32 × 奏法 5」。
 - `mix`/`mix_slice` 仍为离线分配接口；零分配入口已可用，M2 图执行器接线仍在路线图中。
 
 ## [0.1.0] - 2026-12-09

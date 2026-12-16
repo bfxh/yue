@@ -47,9 +47,9 @@ value = Σ digit_i * radix_1 * radix_2 * … * radix_{i-1}
 | 字段 | 基数 | 单独 bit-pack | 混合进制 |
 | --- | --- | --- | --- |
 | 音级 | 12 | 4 bit | — |
-| 力度 | 8 | 3 bit | — |
-| 声部 | 32 | 5 bit | — |
-| 三值标志 | 5 | 3 bit | — |
+| 八度 | 8 | 3 bit | — |
+| 力度 | 32 | 5 bit | — |
+| 奏法 | 5 | 3 bit | — |
 | 合计 | — | **15 bit** | **14 bit** |
 
 ```
@@ -75,6 +75,9 @@ value = Σ digit_i * radix_1 * radix_2 * … * radix_{i-1}
 
 ## 实现状态
 
-- Lean：`proofs/Yue/Pack.lean`，3 个定理，已编译通过。
-- Rust：`yue-core` 的 `TriState` 是三值类型；`yue-bank` 的清单是文本格式；**混合进制参数帧的 Rust 编解码尚未实现**（M3 计划）。
-- 本文的 14 bit 计算是设计规格，不是已落地代码。README 与 CHANGELOG 不应把它写成"已实现"。
+- **Rust（已实现，位于 `yue-core::pack`）**：
+  - `pack_trits([u8; 5]) -> Result<u8, PackError>` / `unpack_trits(u8) -> Result<[u8; 5], PackError>`；`byte >= 243` 与 trit `>= 3` 返回错误，不静默截断。
+  - `ParamFrame { pitch_class, octave, velocity, articulation }` 对应 12×8×32×5；`encode() -> Result<u16, PackError>` 产出 `0..15360` 的 14 bit 码位，`decode(u16)` 拒绝 `>= 15360` 的 1024 个保留码位。
+  - 测试穷举全部 243 个 trit 字节、全部 15360 个参数码位与 15360 个字段组合，并覆盖边界/保留码位拒绝路径。
+- **Lean（`proofs/Yue/Pack.lean`，7 个定理）**：在原 5-trit 定理之外，新增 14 bit 容量界、`packParam` 值域、`unpack (pack f) = f` 四字段往返、任意合法码位解出字段的值域界。
+- **边界**：Lean 证的是 `Nat` 上的算术模型，Rust 实现之间的精化关系仍靠穷举测试对拍（见 `docs/proofs/THEOREMS.md`）。

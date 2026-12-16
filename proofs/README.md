@@ -7,7 +7,7 @@ cd proofs
 lake build          # 首次会下载 Lean 4.36.0
 ```
 
-当前 7 个模块、35 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
+当前 7 个模块、39 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
 
 ## 目录
 
@@ -21,7 +21,7 @@ proofs/
     ├── Mix.lean        # satAdd、busSum
     ├── State.lean      # 4 状态 × 3 命令
     ├── Doctor.lean     # 诊断扫描
-    ├── Pack.lean       # 5 trits / byte
+    ├── Pack.lean       # 5 trits / byte、12×8×32×5 参数帧
     ├── Time.lean       # 小节边界样本号模型
     └── Rle.lean        # 列表级游程编码往返
 ```
