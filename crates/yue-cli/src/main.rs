@@ -29,7 +29,9 @@ fn usage() -> ExitCode {
          yue verify-signature <manifest> <sig-file> <key-file>\n  \
          yue remote push <root> <url> <manifest>\n  \
          yue remote pull <root> <url> <manifest>\n  \
-         yue remote check <url> <manifest>\n"
+         yue remote check <url> <manifest>\n  \
+         yue phys render <manifest.json> <events.jsonl> <out.wav>\n  \
+         yue phys compare <ref.wav> <cand.wav> [--delay-ref N] [--delay-cand N]\n"
     );
     ExitCode::from(2)
 }
@@ -419,6 +421,159 @@ fn cmd_remote(args: &[String]) -> ExitCode {
     }
 }
 
+fn parse_optional_u64(args: &[String], name: &str) -> Result<u64, String> {
+    match flag(args, name) {
+        Some(text) => text
+            .parse::<u64>()
+            .map_err(|_| format!("invalid value for {name}: {text}")),
+        None => Ok(0),
+    }
+}
+
+fn cmd_phys(args: &[String]) -> ExitCode {
+    match args.first().map(String::as_str) {
+        Some("render") => match (args.get(1), args.get(2), args.get(3)) {
+            (Some(manifest), Some(events), Some(out)) => {
+                let manifest_text = match fs::read_to_string(manifest) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let events_text = match fs::read_to_string(events) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let (parsed, impulses) = match yue_phys::parse_bundle(&manifest_text, &events_text)
+                {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let wav = match yue_phys::render_impulses(&parsed, &impulses) {
+                    Ok(w) => w,
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                match write_wav(out, &wav) {
+                    Ok(()) => {
+                        println!(
+                            "wrote {out} frames={} sample_rate={}",
+                            wav.frames(),
+                            wav.sample_rate
+                        );
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+            _ => usage(),
+        },
+        Some("compare") => match (args.get(1), args.get(2)) {
+            (Some(reference), Some(candidate)) => {
+                let reference_wav = match read_wav(reference) {
+                    Ok(w) => w,
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let candidate_wav = match read_wav(candidate) {
+                    Ok(w) => w,
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let delay_ref = match parse_optional_u64(args, "--delay-ref") {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let delay_cand = match parse_optional_u64(args, "--delay-cand") {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let tolerance = match flag(args, "--snr-db") {
+                    Some(text) => match text.parse::<f64>() {
+                        Ok(v) => yue_phys::CompareTolerance {
+                            min_snr_db: v,
+                            ..yue_phys::CompareTolerance::default()
+                        },
+                        Err(_) => {
+                            eprintln!("yue: invalid value for --snr-db: {text}");
+                            return ExitCode::FAILURE;
+                        }
+                    },
+                    None => yue_phys::CompareTolerance::default(),
+                };
+                let tolerance = match flag(args, "--rel") {
+                    Some(text) => match text.parse::<f64>() {
+                        Ok(v) => yue_phys::CompareTolerance {
+                            max_relative_error: v,
+                            ..tolerance
+                        },
+                        Err(_) => {
+                            eprintln!("yue: invalid value for --rel: {text}");
+                            return ExitCode::FAILURE;
+                        }
+                    },
+                    None => tolerance,
+                };
+                match yue_phys::compare_wav(
+                    &reference_wav,
+                    &candidate_wav,
+                    delay_ref,
+                    delay_cand,
+                    tolerance,
+                ) {
+                    Ok(report) => {
+                        let snr = match report.snr_db {
+                            None => "inf".to_string(),
+                            Some(v) => format!("{v:.2}"),
+                        };
+                        println!(
+                            "{} frames={} max_abs={:.1} max_rel={:.6} snr_db={}",
+                            if report.passed { "ok" } else { "fail" },
+                            report.compared_frames,
+                            report.max_abs_diff,
+                            report.max_relative_error,
+                            snr
+                        );
+                        if report.passed {
+                            ExitCode::SUCCESS
+                        } else {
+                            ExitCode::FAILURE
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+            _ => usage(),
+        },
+        _ => usage(),
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -434,6 +589,7 @@ fn main() -> ExitCode {
         Some("doctor") => cmd_doctor(),
         Some("store") => cmd_store(&args[1..]),
         Some("remote") => cmd_remote(&args[1..]),
+        Some("phys") => cmd_phys(&args[1..]),
         Some("sign") => match (args.get(1), args.get(2), args.get(3), args.get(4)) {
             (Some(m), Some(id), Some(k), Some(o)) => cmd_sign(m, id, k, o),
             _ => usage(),
