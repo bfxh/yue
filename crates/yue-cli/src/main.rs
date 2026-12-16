@@ -6,7 +6,9 @@ use std::env;
 use std::fs;
 use std::process::ExitCode;
 
-use yue_bank::{hex, parse_hex, sha256, LocalStore, Manifest, ManifestSignature};
+use yue_bank::{
+    hex, parse_hex, sha256, HttpRemote, LocalStore, Manifest, ManifestSignature, RemoteStore,
+};
 use yue_codec::{read_wav, write_wav, Wav};
 use yue_core::UnknownReason;
 use yue_doctor::{diagnose, explain, Hop};
@@ -24,7 +26,10 @@ fn usage() -> ExitCode {
          yue store check <root>\n  \
          yue store verify <root> <manifest>\n  \
          yue sign <manifest> <key-id> <key-file> <sig-out>\n  \
-         yue verify-signature <manifest> <sig-file> <key-file>\n"
+         yue verify-signature <manifest> <sig-file> <key-file>\n  \
+         yue remote push <root> <url> <manifest>\n  \
+         yue remote pull <root> <url> <manifest>\n  \
+         yue remote check <url> <manifest>\n"
     );
     ExitCode::from(2)
 }
@@ -284,14 +289,17 @@ fn cmd_verify_signature(manifest: &str, sig_file: &str, key_file: &str) -> ExitC
             return ExitCode::FAILURE;
         }
     };
-    let sig_text = match fs::read_to_string(sig_file) {
+    match fs::read_to_string(sig_file) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("yue: {e}");
             return ExitCode::FAILURE;
         }
     };
-    let sig = match ManifestSignature::parse(&sig_text) {
+    let sig = match fs::read_to_string(sig_file)
+        .map_err(|e| e.to_string())
+        .and_then(|t| ManifestSignature::parse(&t).map_err(|e| e.to_string()))
+    {
         Ok(s) => s,
         Err(e) => {
             eprintln!("yue: {e}");
@@ -314,6 +322,106 @@ fn cmd_verify_signature(manifest: &str, sig_file: &str, key_file: &str) -> ExitC
     }
 }
 
+fn open_remote(url: &str) -> Result<HttpRemote, String> {
+    let rest = url.strip_prefix("http://").ok_or_else(|| {
+        "only http:// object store URLs are supported (TLS is not implemented)".to_string()
+    })?;
+    let (address, prefix) = match rest.split_once('/') {
+        Some((host, path)) => (host, format!("/{path}")),
+        None => (rest, String::new()),
+    };
+    if address.is_empty() {
+        return Err("missing host in remote URL".into());
+    }
+    let mut remote = HttpRemote::new(address, prefix).map_err(|e| e.to_string())?;
+    if let Ok(token) = env::var("YUE_REMOTE_TOKEN") {
+        if !token.is_empty() {
+            remote = remote.with_token(token).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(remote)
+}
+
+fn cmd_remote(args: &[String]) -> ExitCode {
+    match args.first().map(String::as_str) {
+        Some(action @ ("push" | "pull")) => match (args.get(1), args.get(2), args.get(3)) {
+            (Some(root), Some(url), Some(manifest)) => {
+                let parsed = match read_manifest(manifest) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let local = match LocalStore::open(root) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let http = match open_remote(url) {
+                    Ok(h) => h,
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let remote = RemoteStore::new(http);
+                let result = if action == "push" {
+                    remote.push_manifest(&local, &parsed)
+                } else {
+                    remote.pull_manifest(&local, &parsed)
+                };
+                match result {
+                    Ok(r) => {
+                        println!(
+                            "ok objects={} transferred={} skipped={} bytes={}",
+                            r.objects, r.transferred, r.skipped, r.bytes
+                        );
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+            _ => usage(),
+        },
+        Some("check") => match (args.get(1), args.get(2)) {
+            (Some(url), Some(manifest)) => {
+                let parsed = match read_manifest(manifest) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let http = match open_remote(url) {
+                    Ok(h) => h,
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                match RemoteStore::new(http).verify_remote_manifest(&parsed) {
+                    Ok(bytes) => {
+                        println!("ok cues={} bytes={bytes}", parsed.cues.len());
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+            _ => usage(),
+        },
+        _ => usage(),
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -328,6 +436,7 @@ fn main() -> ExitCode {
         }
         Some("doctor") => cmd_doctor(),
         Some("store") => cmd_store(&args[1..]),
+        Some("remote") => cmd_remote(&args[1..]),
         Some("sign") => match (args.get(1), args.get(2), args.get(3), args.get(4)) {
             (Some(m), Some(id), Some(k), Some(o)) => cmd_sign(m, id, k, o),
             _ => usage(),
