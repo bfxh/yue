@@ -14,7 +14,7 @@
 | `clip_neg_one` | `clip (-ONE) = -ONE` |
 | `clip_one` | `clip ONE = ONE` |
 | `clip_bounds` | 对任意 `x`，`absLe (clip x) ONE` |
-| `clip_idempotent` | `clip (clip x) = clip x` |
+| `clip_idem` | `clip (clip x) = clip x` |
 
 `absLe x b` 定义为 `-b ≤ x ∧ x ≤ b`。`clip` 是整数硬削波：
 
