@@ -22,3 +22,4 @@ yue-graph = { path = "../yue-graph" }
 yue-mix = { path = "../yue-mix" }
 yue-time = { path = "../yue-time" }
 yue-voice = { path = "../yue-voice" }
+yue-resample = { path = "../yue-resample" }
