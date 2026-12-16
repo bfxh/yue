@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **15 个模块、102 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **15 个模块、112 个定理**。
 
 ## 逐条清单
 
@@ -201,9 +201,9 @@ x >  ONE →  ONE
 
 该模块只覆盖 nibble 打包往返与步长索引上下界；不建模预测器累加、`i16` 饱和、步长表数值、误差/信噪比、`YLA1` 容器、CRC32 或 trait 适配器。
 
-### `Yue/Wire.lean`（18 条）
+### `Yue/Wire.lean`（28 条）
 
-模型：`leBytesAux n x` 每次取 `x % 256` 并从 `x / 256` 继续，产出最多 `n` 个小端字节（低位在前）；`fromLE` 以 `b % 256 + 256 * fromLE rest` 还原为 `Nat`。`beBytesAux n x = (leBytesAux n x).reverse`，`fromBE` 以 `(b % 256) * 256 ^ rest.length + fromBE rest` 还原。字段串模型用 `takeN`/`dropN` 切字节表：`takeFieldLE`/`takeFieldBE` 切一个 `w` 字节字段，`encodeFieldsLE`/`encodeFieldsBE` 按 `(宽度, 值)` 串接，`decodeFieldsLE`/`decodeFieldsBE` 按宽度列表依次切回字段值。另定义 `yla1PrefixWidths = [4,1,1,1,1,4,2,4,4]`、`yla1PrefixBytes` 与 `yla1HeaderBytes`。
+模型：`leBytesAux n x` 每次取 `x % 256` 并从 `x / 256` 继续，产出最多 `n` 个小端字节（低位在前）；`fromLE` 以 `b % 256 + 256 * fromLE rest` 还原为 `Nat`。`beBytesAux n x = (leBytesAux n x).reverse`，`fromBE` 以 `(b % 256) * 256 ^ rest.length + fromBE rest` 还原。字段串模型用 `takeN`/`dropN` 切字节表：`takeFieldLE`/`takeFieldBE` 切一个 `w` 字节字段，`encodeFieldsLE`/`encodeFieldsBE` 按 `(宽度, 值)` 串接，`decodeFieldsLE`/`decodeFieldsBE` 按宽度列表依次切回字段值。另定义 `yla1PrefixWidths = [4,1,1,1,1,4,2,4,4]`、`yla1PrefixBytes` 与 `yla1HeaderBytes`。C1 结构体模型：`abiV1Widths = [4,4,8,12,12,4,4,4,12]`、`abiV1Bytes`、`fieldOffsets`（累计偏移，末项为总字节数）。
 
 | 定理 | 内容 |
 | --- | --- |
@@ -225,8 +225,18 @@ x >  ONE →  ONE
 | `yla1_prefix_widths_sum` | `yla1PrefixWidths.sum = 22` |
 | `yla1_prefix_bytes_eq` | `YLA1` 前缀字段宽度之和为 22 |
 | `yla1_header_bytes_eq` | `YLA1` 固定头部总长度（前缀 + CRC32）为 26 |
+| `encodeFieldsLE_length` | `(encodeFieldsLE fs).length = (fs.map Prod.fst).sum`（编码长度等于宽度和） |
+| `abiV1_widths_sum` | `abiV1Widths.sum = 64` |
+| `abiV1_bytes_eq` | `abiV1Bytes = 64` |
+| `abiV1_offsets_eq` | `fieldOffsets abiV1Widths = [0, 4, 8, 16, 28, 40, 44, 48, 52, 64]` |
+| `abiV1_decode_encode` | 9 个字段宽度为 `abiV1Widths` 且各值 `< 256^宽度` 时，小端串接后逐字段还原 |
+| `abiV1_encode_length` | 宽度序列为 `abiV1Widths` 的字段串小端编码长度恰为 64 |
+| `leBytesAux_zero` | `leBytesAux n 0 = List.replicate n 0` |
+| `fromLE_replicate_zero` | `fromLE (List.replicate n 0) = 0` |
+| `fromLE_eq_zero_iff` | 每字节 `< 256` 时，`fromLE xs = 0 ↔ ∀ b ∈ xs, b = 0` |
+| `leBytesAux_eq_zero_iff` | `v < 256^w` 时，`leBytesAux w v = replicate w 0 ↔ v = 0`（模型 `reserved0`/`reserved1` 全零校验） |
 
-该模块只覆盖整数层面的小端/大端字节表往返、字段串串联编解码与字段宽度算术；不建模 `u8` 字节数组、切片越界检查、CRC32 多项式与检错性质、`Vec` 实现、错误优先级、无副作用语义或外部后端工厂。
+该模块只覆盖整数层面的小端/大端字节表往返、字段串串联编解码、`YLA1` 字段宽度算术与 C1 64 字节结构体的字段宽度/累计偏移/保留零判定；不建模 `u8` 字节数组、切片越界检查、CRC32 多项式与检错性质、`Vec` 实现、浮点 `f32` 位模式与有限性、错误优先级、无副作用语义、`yue-phys` 解码器实现或外部后端工厂。
 
 ## 模型与实现的差异（必须读）
 
@@ -249,9 +259,9 @@ x >  ONE →  ONE
 | `Resample.phaseAt` / `centerAt` / `outCount` / `latencyOut`（`Nat`） | `yue_resample::Resampler` 与 `yue_graph` 的 FIR 边（`u32`/`u64`、Q31 `i32`、`i128` 累加、固定环形历史、Blackman-windowed sinc 系数、`pending` 输出队列） | 只建模有理位置调度（相位/整数中心/周期/单调）、总输出数代数与 `ceil` 延迟取整的次可加性；未建模系数生成与 `sin_pi` 浮点逼近、Q31 量化、`i128` 累加/舍入/饱和、环形缓冲/`pending` 索引、`process_into`/`flush_into` 状态机、跨块消费与 PDC 的逐样本精化、错误预检与 `u64`/`u128` 溢出；频响/混叠/群延迟/量化误差没有解析界 | **无** |
 | `Frame.splitFuel` / `splitFrames` / `nextIndex`（`List α`、`Nat`） | `yue_codec::frame::{PcmFrameEncoder, PcmFrameDecoder}`（`Vec<u8>`、小端 `u8`/`u16`/`u32`、CRC32、`samples_per_channel` 上限） | 只建模固定容量分块拼接与 32 位序号回绕；未建模 `YFR1` 字节头与字段偏移、长度/配置/保留字节校验、CRC32 多项式与检错性质、`Vec` 追加与截断、错误时不改输出缓冲/不推进序号、trait 对象或后端编码器 | **无** |
 | `Adpcm.packNibbles` / `unpackNibbles` / `nextStepIndex`（`List Nat`、`Nat`） | `yue_codec::adapter::{ImaAdpcmBackend, LossyEncoder, LossyDecoder}`（`Vec<u8>`、`i32` 预测器、`i16` 饱和、`YLA1` 头与 CRC32、错误阶段映射） | 只建模 nibble 打包往返与步长索引上下界；未建模预测器/步长表数值、饱和、`Vec` 实现与模型精化、`YLA1` 字节头、CRC32、错误预检无副作用、trait 适配器或 Opus 位流 | **无** |
-| `Wire.leBytesAux` / `beBytesAux` / `fromLE` / `fromBE` / `takeN` / `dropN` / `decodeFieldsLE` / `decodeFieldsBE`（`Nat`、`List Nat`、`List (Nat × Nat)`） | `yue_codec::lossy_wire::{encode_prefix, encode_header, read_header, check_packet_len, ...}`；`yue_conformance/tests/wire_fields.rs` 的独立字节模型 | 只建模小端/大端数值往返、字符串接编解码与字段宽度 22/26；未建模 Rust `to_le_bytes` / `from_le_bytes` 逐位精化、切片边界与错误返回、CRC32 多项式、校验顺序、`FrameError` 变体、外部后端工厂或 `yue-phys` 解析器/比较器 | **无** |
+| `Wire.leBytesAux` / `beBytesAux` / `fromLE` / `fromBE` / `takeN` / `dropN` / `decodeFieldsLE` / `decodeFieldsBE` / `abiV1Widths` / `fieldOffsets`（`Nat`、`List Nat`、`List (Nat × Nat)`） | `yue_codec::lossy_wire::{encode_prefix, encode_header, read_header, check_packet_len, ...}`；`yue_conformance/tests/wire_fields.rs` 与 `phys_abi.rs` 的独立字节模型；`yue_phys::{ABI_OFFSET_*, ABI_FIELD_WIDTHS, decode_abi_impulse_v1}` | 只建模小端/大端数值往返、字符串接编解码、`YLA1` 字段宽度 22/26 与 C1 64 字节布局的宽度/累计偏移/保留零判定；未建模 Rust `to_le_bytes` / `from_le_bytes` 逐位精化、切片边界与错误返回、`f32` 位模式与有限性、CRC32 多项式、校验顺序、`FrameError`/`PhysError` 变体、外部后端工厂或 `yue-phys` JSON 解析器/比较器 | **无** |
 
-因此，README 里只说"102 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"112 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。
@@ -270,7 +280,7 @@ x >  ONE →  ONE
 - RLE 的字节容器、长度头与 65535 游程上限（Lean 只证列表级 `expand (runs xs) = xs`；字节层由 500 组随机往返测试覆盖）。
 - 帧容器的 `YFR1` 字节头、小端字段、CRC32 检错与 `samples_per_channel` 上限（Lean 只证列表级固定帧长分块往返与 32 位序号回绕）；CRC32 不是密码学完整性，也没有 Opus 位流、有损压缩或丢包补偿音质模型。
 - 有损适配容器 `YLA1` 的完整字节数组布局、字段/长度校验顺序、CRC32 检错与错误预检无副作用（Lean 只证小端/大端字节表往返、字段串编解码与 22/26 字段宽度算术，无 Rust 字节数组精化）；IMA ADPCM 的预测器/步长表数值精度、量化失真/SNR、`i16` 饱和路径与跨平台位流精化（Lean 只证 nibble 打包往返与步长索引上下界）；外部后端工厂实现；不实现也不证明任何 Opus 位流兼容性。
-- PHYS-AUDIO C1 离线桥的 JSON 解析器、SHA-256 校验、浮点能量/法线合法性（含 `1e-6` 单位长度容差）、参考脉冲渲染与 WAV 相对误差/SNR 判据：只有 Rust 单元/一致性测试，没有 Lean 模型或精化证明；`Yue.Wire` 只覆盖相邻的整数字节层。
+- PHYS-AUDIO C1 离线桥的 JSON 解析器、SHA-256 校验、浮点能量/法线合法性（含 `1e-6` 单位长度容差）、参考脉冲渲染与 WAV 相对误差/SNR 判据：只有 Rust 单元/一致性测试，没有 Lean 模型或精化证明；C1 64 字节结构体只有整数布局模型（`Yue.Wire` 的 `abiV1Widths`/`fieldOffsets`/`abiV1_decode_encode`/`abiV1_encode_length`/`leBytesAux_eq_zero_iff`）与 Rust 偏移/拒绝分支性质测试（`phys_abi.rs`），不建模 Rust `f32` 解码、错误优先级或 `Vec` 实现。
 - `Tempo::sample_at` 的完整 `beat`/`tick` 路径与 `i128` 缩放（Lean 只证 bar 边界模型）。
 - 图拓扑排序存在性、延迟传播、跨速率到达换算与执行器实现的精化（Rust 侧有随机 DAG 对拍与分块一致性测试；Lean 只证了 PDC 补齐与 `ceil` 分块望远镜恒等式，不含延迟线、重采样与缓冲区实现）。
 - 零阶保持重采样的频响、混叠与失真界；`yue-resample` 多相 FIR 的频响/阻带衰减/混叠/群延迟/量化误差界、跨平台系数确定性与流式实现精化（Lean 只证了相位/中心调度、总输出数代数与 `ceil` 延迟取整充足性，不证图执行器 `pending` 队列与 PDC 精化）。
@@ -289,7 +299,7 @@ x >  ONE →  ONE
 4. 时间任意 `beat`/`tick` 与 `i128` 路径；RLE 字节层与 65535 拆分。
 5. 本地 CAS 的字节层布局与文件系统操作细化；远端对象存储的 HTTP 传输与校验实现细化（键值层已由 `Yue.Remote` 覆盖）。
 6. 帧容器字节层与 CRC32 性质；`FrameEncoder`/`FrameDecoder` 的预检无副作用与参考实现的精化。
-7. 有损适配容器 `YLA1` 的完整字节数组精化、CRC32 与校验顺序；IMA ADPCM 预测器/步长表数值误差界与 `i16` 饱和精化（nibble 打包与索引上下界已由 `Yue.Adpcm` 覆盖；小端数值往返与 22/26 宽度算术已由 `Yue.Wire` 覆盖）。
+7. 有损适配容器 `YLA1` 的完整字节数组精化、CRC32 与校验顺序；IMA ADPCM 预测器/步长表数值误差界与 `i16` 饱和精化（nibble 打包与索引上下界已由 `Yue.Adpcm` 覆盖；小端数值往返与 22/26 宽度算术已由 `Yue.Wire` 覆盖）；C1 64 字节 ABI 的字段宽度/累计偏移/字段级编解码/保留零已由 `Yue.Wire` 覆盖，剩余的是 Rust `f32` 解码与错误优先级精化。
 
 ## 为什么不用 Mathlib
 
