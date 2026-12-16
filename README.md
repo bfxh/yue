@@ -52,7 +52,7 @@
 | `yue-mix` | 总线求和、饱和、分段一致 | 结果与输入顺序无关；分段拼接与整段一致 |
 | `yue-voice` | 语音池、虚拟化、抢占 | 只抢严格更低优先级；活动数不超过上限 |
 | `yue-event` | 四状态三命令状态机 | 只有 `Start` 能进入 `Playing`；`Stop` 永不起播 |
-| `yue-bank` | SHA-256、清单、内容身份、去重率 | 相同内容只有一个身份；清单可往返 |
+| `yue-bank` | SHA-256、清单、本地 CAS、内容身份、去重率 | 相同内容只有一个身份；对象读回必校验哈希，损坏不覆盖；清单可往返 |
 | `yue-doctor` | 链路诊断与解释 | 返回第一处非 `Active` 跳，不吞原因 |
 | `yue-cli` | `hash` / `info` / `render` / `doctor` | 真实进程端到端测试 |
 | `yue-conformance` | 随机化一致性测试（只承载 `tests/`） | 固定种子、可复现 |
@@ -73,6 +73,12 @@ cargo run -p yue-cli -- info /tmp/tone.wav
 cargo run -p yue-cli -- hash /tmp/tone.wav
 cargo run -p yue-cli -- doctor
 
+# 本地 CAS（运行时数据，不在仓库里）
+cargo run -p yue-cli -- store put /tmp/yue-cas sample.bin
+cargo run -p yue-cli -- store get /tmp/yue-cas <64位哈希> /tmp/restored.bin
+cargo run -p yue-cli -- store check /tmp/yue-cas
+cargo run -p yue-cli -- store verify /tmp/yue-cas bank.manifest
+
 # 形式化证明（需要 elan）
 cd proofs && lake build
 ```
@@ -86,7 +92,7 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 
 ## 形式化证明
 
-`proofs/` 当前 7 个模块、39 个定理，全部 `lake build` 通过，无 `sorry`、无自定义 `axiom`：
+`proofs/` 当前 8 个模块、45 个定理，全部 `lake build` 通过，无 `sorry`、无自定义 `axiom`：
 
 - `Yue.Basic`：`absLe` 抽象、两路/三路求和的界、削波边界与幂等。
 - `Yue.Mix`：饱和加法交换律、任意长度总线累加器的输出恒在 `[-ONE, ONE]`。
@@ -95,11 +101,12 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 - `Yue.Pack`：`3^5 = 243 ≤ 256`，5-trit 字节无损展开；参数帧 `12×8×32×5 = 15360 ≤ 2^14`，合法字段编码可逆且码位解出的字段有界。
 - `Yue.Time`：小节边界样本号模型的单调与严格递增，`barOfSample (sampleAtBar b) = b`（假设一小节至少一个样本）。
 - `Yue.Rle`：`spanEq` 的剩余不增长与还原恒等式，列表级 `expand (runs xs) = xs` 往返（不含 `YRL1` 字节容器与 65535 游程上限）。
+- `Yue.Bank`：本地 CAS 键值模型——缺失键写入后可查回、已存在键不被覆盖、其他键不受影响、写入幂等、单次写入最多增加一个条目、无重复键不变量保持。
 
 证明覆盖的是**整数抽象模型**，不是浮点实现本身。哪些证了、哪些没证、假设是什么，逐条写在 [`docs/proofs/THEOREMS.md`](docs/proofs/THEOREMS.md)。简版边界：
 
-- 证了：定点范围、削波、求和界、状态机不变量、诊断首故障、三进制打包可逆、参数帧组合可逆、小节边界时间互逆、列表级 RLE 往返。
-- 没证：f32 与 Q31 的逐位精化、完整 beat/tick 时间路径与 `i128` 缩放、RLE 字节层与游程上限、连续声波/房间声学、感知音质、真实硬件时序、FFT 浮点误差界。
+- 证了：定点范围、削波、求和界、状态机不变量、诊断首故障、三进制打包可逆、参数帧组合可逆、小节边界时间互逆、列表级 RLE 往返、本地 CAS 的键值语义（不覆盖、幂等、无重复键）。
+- 没证：f32 与 Q31 的逐位精化、完整 beat/tick 时间路径与 `i128` 缩放、RLE 字节层与游程上限、本地 CAS 的文件系统原子性/并发与 SHA-256、连续声波/房间声学、感知音质、真实硬件时序、FFT 浮点误差界。
 
 ## 与"物理音频"项目的兼容
 
@@ -109,13 +116,14 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 
 ## 状态与路线
 
-当前是 **M0：可验证的底座**。
+当前是 **M0：可验证的底座**，并已开始 M1 的本地 CAS 部分。
 
-- [x] 14 个 crate，114 个测试（含 7 个随机化一致性套件 + 6 个 CLI 端到端用例）
+- [x] 14 个 crate，126 个测试（含 7 个随机化一致性套件 + 8 个 CLI 端到端用例）
 - [x] `forbid(unsafe_code)`、`missing_docs`、workspace 统一 lint
-- [x] Lean 4 证明工程可编译，39 个定理
+- [x] Lean 4 证明工程可编译，45 个定理
+- [x] `yue-bank` 本地 CAS：内容寻址对象布局、原子写入、读回校验、清单核对、`yue store` 命令
 - [x] CI：格式、clippy、测试、文档、证明、仓库治理
-- [ ] M1：`yue-bank` 接入真实内容寻址存储（对象存储/本地 CAS），清单签名
+- [ ] M1 剩余：`yue-bank` 远端对象存储后端、清单签名（本地 CAS 已完成，规范见 `docs/specs/STORE.md`）
 - [ ] M2：`yue-graph` 支持多速率与 PDC 的完整图执行器
 - [ ] M3：`yue-codec` 增加 Opus 级帧编码的**接口**（不引入第三方实现）
 - [ ] M4：物理音频 C1 离线桥 + 双方的 golden 向量对拍
