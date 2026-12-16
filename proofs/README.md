@@ -7,7 +7,7 @@ cd proofs
 lake build          # 首次会下载 Lean 4.36.0
 ```
 
-当前 13 个模块、79 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
+当前 14 个模块、84 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
 
 ## 目录
 
@@ -28,6 +28,7 @@ proofs/
     ├── Auth.lean       # 常数时间标签比较的整数模型（相等当且仅当序列相等）
     ├── Remote.lean     # 远端拉取键值模型（不覆盖、清单命中后本地存在）
     ├── Frame.lean      # 固定帧长分包往返与 32 位序号回绕
+    ├── Adpcm.lean      # nibble 打包往返与 IMA 步长索引上下界
     ├── Graph.lean      # PDC 补齐与多速率 ceil 分块恒等式
     └── Resample.lean   # 多相重采样相位/中心调度、总输出数与 ceil 延迟取整代数
 ```
@@ -61,6 +62,8 @@ proofs/
 14. **`local` 是关键字，且 `List.Mem` 用构造子消去更稳**：变量名不能叫 `local`（`local notation` 等命令的起始关键字），证明里统一改叫 `loc`。对 `h ∈ x :: xs` 做分支时，直接 `cases hmem with | head => ... | tail _ h => ...` 比 `rcases hmem with hhead | htail` 更稳，避免分支假设名在后续 tactic 中不可见。
 
 15. **归纳分支里的 `List.length_cons` 要同时改写假设和目标**：`splitFuel_flatten` 在 `cons x xs` 分支里，`hfuel` 化简后已把 `(x :: xs).length` 换成 `xs.length + 1`，但目标里的 `(x :: xs).length` 若不同时 `simp only [List.length_cons] at hfuel ⊢`，`omega` 会把它当成与 `xs.length` 无关的自由变量而失败。另外 `splitFuel` 的空表分支写成 `| _, [] => []`，可避免 `fuel + 1` 在未使用时报 linter 警告。
+
+16. **双元素递归要用函数的 `.induct` 原则**：`packNibbles` 一次剥两个元素，普通 `induction xs` 的归纳假设只针对单个尾部（奇偶性刚好相反）用不上；改用 `induction xs using packNibbles.induct` 的 `case1 / case2 / case3` 三分支。`(a * 16 + b) / 16 = a` 与 `% 16 = b` 在 `b < 16` 下交给 `omega` 即可，不要硬找 `Nat.div` 引理。
 
 ## 加新定理的流程
 
