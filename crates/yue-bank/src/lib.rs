@@ -147,25 +147,92 @@ fn compress(state: &mut [u32; 8], block: &[u8]) {
     state[7] = state[7].wrapping_add(h);
 }
 
-/// SHA-256。
+/// 流式 SHA-256 状态：不分配内部缓冲，可对任意分块顺序调用 [`Sha256::update`]。
+#[derive(Clone, Debug)]
+pub struct Sha256 {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+impl Sha256 {
+    /// 初始状态。
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            state: H0,
+            buf: [0u8; 64],
+            buf_len: 0,
+            total_len: 0,
+        }
+    }
+
+    /// 追加一段输入字节。分块方式不影响最终摘要。
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                compress(&mut self.state, &block);
+                self.buf_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let (block, rest) = data.split_at(64);
+            compress(&mut self.state, block);
+            data = rest;
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+
+    /// 完成填充并输出摘要；消耗状态，不能继续追加。
+    #[must_use]
+    pub fn finalize(mut self) -> [u8; 32] {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.buf[self.buf_len] = 0x80;
+        self.buf_len += 1;
+        if self.buf_len > 56 {
+            for b in &mut self.buf[self.buf_len..64] {
+                *b = 0;
+            }
+            let block = self.buf;
+            compress(&mut self.state, &block);
+            self.buf_len = 0;
+        }
+        for b in &mut self.buf[self.buf_len..56] {
+            *b = 0;
+        }
+        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        let block = self.buf;
+        compress(&mut self.state, &block);
+        let mut out = [0u8; 32];
+        for (i, v) in self.state.iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&v.to_be_bytes());
+        }
+        out
+    }
+}
+
+impl Default for Sha256 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// SHA-256（一次性接口）。
 #[must_use]
 pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut state = H0;
-    let mut msg = data.to_vec();
-    let bit_len = (data.len() as u64) * 8;
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
-    }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
-        compress(&mut state, chunk);
-    }
-    let mut out = [0u8; 32];
-    for (i, v) in state.iter().enumerate() {
-        out[i * 4..i * 4 + 4].copy_from_slice(&v.to_be_bytes());
-    }
-    out
+    let mut h = Sha256::new();
+    h.update(data);
+    h.finalize()
 }
 
 /// 十六进制表示。
@@ -190,6 +257,196 @@ pub fn parse_hex(s: &str) -> Option<[u8; 32]> {
         out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
     }
     Some(out)
+}
+
+/// SHA-256 分块宽度（HMAC 的块大小）。
+pub const SHA256_BLOCK_SIZE: usize = 64;
+/// HMAC-SHA256 标签字节数。
+pub const HMAC_TAG_LEN: usize = 32;
+
+/// HMAC-SHA256（RFC 2104）。密钥超过 64 字节时先哈希；计算过程零堆分配。
+#[must_use]
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; HMAC_TAG_LEN] {
+    let mut block = [0u8; SHA256_BLOCK_SIZE];
+    if key.len() > SHA256_BLOCK_SIZE {
+        block[..32].copy_from_slice(&sha256(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0u8; SHA256_BLOCK_SIZE];
+    let mut opad = [0u8; SHA256_BLOCK_SIZE];
+    for i in 0..SHA256_BLOCK_SIZE {
+        ipad[i] = block[i] ^ 0x36;
+        opad[i] = block[i] ^ 0x5c;
+    }
+    let mut inner = Sha256::new();
+    inner.update(&ipad);
+    inner.update(message);
+    let inner_hash = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(&opad);
+    outer.update(&inner_hash);
+    outer.finalize()
+}
+
+/// 校验 HMAC-SHA256 标签：按固定 32 字节做常数时间比较（不因首个不同字节提前返回）。
+#[must_use]
+pub fn verify_hmac_sha256(key: &[u8], message: &[u8], tag: &[u8; HMAC_TAG_LEN]) -> bool {
+    let expected = hmac_sha256(key, message);
+    let mut diff = 0u8;
+    for i in 0..HMAC_TAG_LEN {
+        diff |= expected[i] ^ tag[i];
+    }
+    diff == 0
+}
+
+/// 清单签名的域分隔前缀（避免与其他使用同一密钥的 HMAC 协议混用）。
+pub const MANIFEST_SIG_DOMAIN: &[u8] = b"yue.manifest.v1\n";
+
+/// 清单签名的文本格式头。
+pub const MANIFEST_SIG_HEADER: &str = "yue-manifest-signature-v1";
+
+/// 清单签名错误。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignatureError {
+    /// 空密钥（拒绝，避免把无密钥当成有效认证）。
+    EmptyKey,
+    /// key id 为空、超过 64 字节或含非可见 ASCII 字符。
+    BadKeyId,
+    /// 首行不是 [`MANIFEST_SIG_HEADER`]。
+    BadHeader,
+    /// 缺少 `key-id ` 行或 key id 非法。
+    BadKeyIdLine,
+    /// 缺少 `tag ` 行或标签不是 64 位十六进制。
+    BadTag,
+    /// 缺少必需行。
+    MissingLine,
+    /// 末行之后还有多余内容。
+    ExtraLine,
+}
+
+impl fmt::Display for SignatureError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyKey => f.write_str("manifest signature key is empty"),
+            Self::BadKeyId => f.write_str("manifest signature key id is invalid"),
+            Self::BadHeader => f.write_str("bad manifest signature header"),
+            Self::BadKeyIdLine => f.write_str("bad manifest signature key-id line"),
+            Self::BadTag => f.write_str("bad manifest signature tag"),
+            Self::MissingLine => f.write_str("manifest signature is truncated"),
+            Self::ExtraLine => f.write_str("manifest signature has trailing content"),
+        }
+    }
+}
+
+impl std::error::Error for SignatureError {}
+
+fn valid_key_id(key_id: &str) -> bool {
+    !key_id.is_empty()
+        && key_id.len() <= 64
+        && key_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'/'))
+}
+
+fn signature_message(key_id: &str, manifest: &Manifest) -> Vec<u8> {
+    let canonical = manifest.to_text();
+    let mut message =
+        Vec::with_capacity(MANIFEST_SIG_DOMAIN.len() + key_id.len() + 1 + canonical.len());
+    message.extend_from_slice(MANIFEST_SIG_DOMAIN);
+    message.extend_from_slice(key_id.as_bytes());
+    message.push(b'\n');
+    message.extend_from_slice(canonical.as_bytes());
+    message
+}
+
+/// 清单的分离式 HMAC-SHA256 签名（对称密钥）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManifestSignature {
+    /// 密钥标识（非秘密，用于选择验证密钥）。
+    pub key_id: String,
+    /// HMAC-SHA256 标签。
+    pub tag: [u8; HMAC_TAG_LEN],
+}
+
+impl ManifestSignature {
+    /// 对清单的规范文本 [`Manifest::to_text`] 签名（前加域分隔前缀）。
+    ///
+    /// 空密钥返回 [`SignatureError::EmptyKey`]；`key_id` 为空、超长或含空白/控制字符
+    /// 返回 [`SignatureError::BadKeyId`]。
+    ///
+    /// # Errors
+    ///
+    /// 密钥或 key id 非法。
+    pub fn sign(
+        key_id: impl Into<String>,
+        key: &[u8],
+        manifest: &Manifest,
+    ) -> Result<Self, SignatureError> {
+        if key.is_empty() {
+            return Err(SignatureError::EmptyKey);
+        }
+        let key_id = key_id.into();
+        if !valid_key_id(&key_id) {
+            return Err(SignatureError::BadKeyId);
+        }
+        let message = signature_message(&key_id, manifest);
+        Ok(Self {
+            key_id,
+            tag: hmac_sha256(key, &message),
+        })
+    }
+
+    /// 验证签名是否匹配该清单与密钥；空密钥、非法 key id 一律返回 `false`。
+    #[must_use]
+    pub fn verify(&self, key: &[u8], manifest: &Manifest) -> bool {
+        if key.is_empty() || !valid_key_id(&self.key_id) {
+            return false;
+        }
+        let message = signature_message(&self.key_id, manifest);
+        verify_hmac_sha256(key, &message, &self.tag)
+    }
+
+    /// 序列化为三行文本（末尾带换行）。
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        format!(
+            "{MANIFEST_SIG_HEADER}\nkey-id {}\ntag {}\n",
+            self.key_id,
+            hex(&self.tag)
+        )
+    }
+
+    /// 解析三行签名文本；未知版本、非法字段与多余内容都拒绝。
+    ///
+    /// # Errors
+    ///
+    /// 文本不符合签名格式。
+    pub fn parse(text: &str) -> Result<Self, SignatureError> {
+        let mut lines = text.lines();
+        if lines.next() != Some(MANIFEST_SIG_HEADER) {
+            return Err(SignatureError::BadHeader);
+        }
+        let key_line = lines.next().ok_or(SignatureError::MissingLine)?;
+        let key_id = key_line
+            .strip_prefix("key-id ")
+            .ok_or(SignatureError::BadKeyIdLine)?;
+        if !valid_key_id(key_id) {
+            return Err(SignatureError::BadKeyId);
+        }
+        let tag_line = lines.next().ok_or(SignatureError::MissingLine)?;
+        let tag_hex = tag_line
+            .strip_prefix("tag ")
+            .ok_or(SignatureError::BadTag)?;
+        let tag = parse_hex(tag_hex).ok_or(SignatureError::BadTag)?;
+        if lines.next().is_some() {
+            return Err(SignatureError::ExtraLine);
+        }
+        Ok(Self {
+            key_id: key_id.to_string(),
+            tag,
+        })
+    }
 }
 
 /// manifest 里的一条 Cue。
@@ -391,5 +648,165 @@ mod tests {
         };
         assert_eq!(m.unique_hashes(), 2);
         assert!((m.dedup_ratio() - 1.0 / 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn sha256_streaming_matches_one_shot_for_arbitrary_chunks() {
+        for len in 0..=200usize {
+            let data: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
+            let want = sha256(&data);
+            for chunk in [1usize, 7, 55, 63, 64, 65, 130] {
+                let mut h = Sha256::new();
+                for part in data.chunks(chunk) {
+                    h.update(part);
+                }
+                assert_eq!(h.finalize(), want, "len {len} chunk {chunk}");
+            }
+        }
+        let mut h = Sha256::default();
+        h.update(b"");
+        assert_eq!(h.finalize(), sha256(b""));
+    }
+
+    #[test]
+    fn hmac_sha256_rfc4231_vectors() {
+        let cases: [(&[u8], &[u8], &str); 6] = [
+            (
+                &[0x0b; 20],
+                b"Hi There",
+                "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7",
+            ),
+            (
+                b"Jefe",
+                b"what do ya want for nothing?",
+                "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+            ),
+            (
+                &[0xaa; 20],
+                &[0xdd; 50],
+                "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe",
+            ),
+            (
+                &[
+                    0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+                    0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19,
+                ],
+                &[0xcd; 50],
+                "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b",
+            ),
+            (
+                &[0xaa; 131],
+                b"Test Using Larger Than Block-Size Key - Hash Key First",
+                "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
+            ),
+            (
+                &[0xaa; 131],
+                b"This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.",
+                "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2",
+            ),
+        ];
+        for (i, (key, msg, want)) in cases.iter().enumerate() {
+            assert_eq!(hex(&hmac_sha256(key, msg)), *want, "case {i}");
+        }
+    }
+
+    #[test]
+    fn hmac_verify_rejects_tampered_tag_and_message() {
+        let key = b"yue-secret";
+        let msg = b"manifest bytes";
+        let tag = hmac_sha256(key, msg);
+        assert!(verify_hmac_sha256(key, msg, &tag));
+        let mut bad_tag = tag;
+        bad_tag[31] ^= 1;
+        assert!(!verify_hmac_sha256(key, msg, &bad_tag));
+        let mut bad_head = tag;
+        bad_head[0] ^= 0x80;
+        assert!(!verify_hmac_sha256(key, msg, &bad_head));
+        assert!(!verify_hmac_sha256(key, b"manifest bytez", &tag));
+        assert!(!verify_hmac_sha256(b"other-key", msg, &tag));
+    }
+
+    #[test]
+    fn manifest_signature_roundtrip_and_tamper_detection() {
+        let manifest = Manifest {
+            cues: vec![
+                Cue {
+                    name: "ui/click".into(),
+                    hash: sha256(b"click"),
+                    bytes: 12,
+                },
+                Cue {
+                    name: "ui/hover".into(),
+                    hash: sha256(b"hover"),
+                    bytes: 34,
+                },
+            ],
+        };
+        let key = b"0123456789abcdef";
+        let sig = ManifestSignature::sign("release-2026", key, &manifest).unwrap();
+        assert!(sig.verify(key, &manifest));
+        let text = sig.to_text();
+        assert!(text.starts_with("yue-manifest-signature-v1\n"));
+        let parsed = ManifestSignature::parse(&text).unwrap();
+        assert_eq!(parsed, sig);
+        assert!(parsed.verify(key, &manifest));
+
+        let mut changed = manifest.clone();
+        changed.cues[0].bytes += 1;
+        assert!(!sig.verify(key, &changed));
+        let mut renamed = manifest.clone();
+        renamed.cues[1].name = "ui/other".into();
+        assert!(!sig.verify(key, &renamed));
+        assert!(!sig.verify(b"wrong-key", &manifest));
+        let mut swapped = sig.clone();
+        swapped.key_id = "other-key-id".into();
+        assert!(!swapped.verify(key, &manifest));
+        let mut bad_tag = sig.clone();
+        bad_tag.tag[0] ^= 1;
+        assert!(!bad_tag.verify(key, &manifest));
+
+        // 重新解析规范文本得到相同清单，仍可通过验证。
+        let reparsed = Manifest::parse(&manifest.to_text()).unwrap();
+        assert!(sig.verify(key, &reparsed));
+    }
+
+    #[test]
+    fn manifest_signature_validation_errors() {
+        let manifest = Manifest::default();
+        assert_eq!(
+            ManifestSignature::sign("id", b"", &manifest).unwrap_err(),
+            SignatureError::EmptyKey
+        );
+        for bad in ["", "has space", "bad\nline"] {
+            assert_eq!(
+                ManifestSignature::sign(bad, b"k", &manifest).unwrap_err(),
+                SignatureError::BadKeyId
+            );
+        }
+        let sig = ManifestSignature::sign("ok_1", b"k", &manifest).unwrap();
+        let text = sig.to_text();
+        assert_eq!(
+            ManifestSignature::parse("nope\n").unwrap_err(),
+            SignatureError::BadHeader
+        );
+        assert_eq!(
+            ManifestSignature::parse("yue-manifest-signature-v1\n").unwrap_err(),
+            SignatureError::MissingLine
+        );
+        assert_eq!(
+            ManifestSignature::parse("yue-manifest-signature-v1\nkey-id \ntag 00\n").unwrap_err(),
+            SignatureError::BadKeyId
+        );
+        assert_eq!(
+            ManifestSignature::parse("yue-manifest-signature-v1\nkey-id ok\ntag ff\n").unwrap_err(),
+            SignatureError::BadTag
+        );
+        let mut extra = text.clone();
+        extra.push_str("extra\n");
+        assert_eq!(
+            ManifestSignature::parse(&extra).unwrap_err(),
+            SignatureError::ExtraLine
+        );
+        assert!(!sig.verify(b"", &manifest));
     }
 }
