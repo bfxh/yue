@@ -15,6 +15,7 @@ yue-bank = { path = "../yue-bank" }
 yue-codec = { path = "../yue-codec" }
 yue-doctor = { path = "../yue-doctor" }
 yue-core = { path = "../yue-core" }
+yue-phys = { path = "../yue-phys" }
 
 [[bin]]
 name = "yue"

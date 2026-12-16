@@ -1,0 +1,16 @@
+[package]
+name = "yue-phys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "乐（yue）物理音频离线桥：C0 impulse JSONL 解析、参考渲染、C1 字节解码与 WAV 对拍"
+
+[lints]
+workspace = true
+
+[dependencies]
+yue-bank = { path = "../yue-bank" }
+yue-codec = { path = "../yue-codec" }
+yue-core = { path = "../yue-core" }
