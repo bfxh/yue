@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use super::*;
+use crate::lossy_wire::{LOSSY_OFFSET_CRC, LOSSY_OFFSET_FORMAT, LOSSY_OFFSET_PAYLOAD_LEN};
 
 fn config_48k_stereo() -> FrameConfig {
     FrameConfig::new(48_000, 2, 8).unwrap()
@@ -204,7 +205,7 @@ fn decoder_error_mapping_and_side_effect_isolation() {
     assert_eq!(decoder.expected_index(), 0);
 
     let mut wrong_format = packet.clone();
-    wrong_format[OFFSET_FORMAT] = 7;
+    wrong_format[LOSSY_OFFSET_FORMAT] = 7;
     assert_eq!(
         decoder.decode_into(&wrong_format, &mut out).unwrap_err(),
         FrameError::BadFormat(7)
@@ -213,13 +214,14 @@ fn decoder_error_mapping_and_side_effect_isolation() {
     // 篡改 payload_len 并重算 CRC 后，载荷变短应由后端拒绝（错误码 0x0101），
     // 且不写输出、不推进序号。
     let mut short_payload = packet.clone();
-    short_payload[OFFSET_PAYLOAD_LEN..OFFSET_PAYLOAD_LEN + 4].copy_from_slice(&1u32.to_le_bytes());
+    short_payload[LOSSY_OFFSET_PAYLOAD_LEN..LOSSY_OFFSET_PAYLOAD_LEN + 4]
+        .copy_from_slice(&1u32.to_le_bytes());
     short_payload.truncate(LOSSY_HEADER_BYTES + 1);
     let crc = crc32_parts(
-        &short_payload[..OFFSET_CRC],
+        &short_payload[..LOSSY_OFFSET_CRC],
         &short_payload[LOSSY_HEADER_BYTES..],
     );
-    short_payload[OFFSET_CRC..OFFSET_CRC + 4].copy_from_slice(&crc.to_le_bytes());
+    short_payload[LOSSY_OFFSET_CRC..LOSSY_OFFSET_CRC + 4].copy_from_slice(&crc.to_le_bytes());
     let err = decoder.decode_into(&short_payload, &mut out).unwrap_err();
     assert_eq!(
         err,

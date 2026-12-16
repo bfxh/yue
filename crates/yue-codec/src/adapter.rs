@@ -13,15 +13,14 @@
 
 use crate::frame::{
     crc32_parts, BackendStage, FrameConfig, FrameDecoder, FrameEncoder, FrameError, FrameInfo,
-    FRAME_HEADER_BYTES,
+};
+use crate::lossy_wire::{
+    check_packet_len, encode_prefix, read_header, validate_config, validate_format, validate_magic,
+    validate_reserved, validate_version, verify_crc, LOSSY_PREFIX_BYTES,
 };
 
-/// 适配容器魔数。
-pub const LOSSY_MAGIC: [u8; 4] = *b"YLA1";
-/// 适配容器版本。
-pub const LOSSY_VERSION: u8 = 1;
-/// 适配容器固定头部字节数（偏移布局与 `YFR1` 相同）。
-pub const LOSSY_HEADER_BYTES: usize = FRAME_HEADER_BYTES;
+pub use crate::lossy_wire::{LOSSY_HEADER_BYTES, LOSSY_MAGIC, LOSSY_VERSION};
+
 /// IMA ADPCM 4-bit 载荷格式号。
 pub const LOSSY_FORMAT_IMA_ADPCM: u8 = 1;
 
@@ -31,16 +30,6 @@ pub const ADAPTER_ERR_TOO_LARGE: u16 = 0xFFFE;
 pub const ADAPTER_ERR_OUTPUT_SIZE: u16 = 0xFFFD;
 /// IMA ADPCM 后端错误码：载荷长度与配置不符。
 pub const IMA_ERR_PAYLOAD_SIZE: u16 = 0x0101;
-
-const OFFSET_VERSION: usize = 4;
-const OFFSET_FORMAT: usize = 5;
-const OFFSET_CHANNELS: usize = 6;
-const OFFSET_RESERVED: usize = 7;
-const OFFSET_SAMPLE_RATE: usize = 8;
-const OFFSET_SAMPLES: usize = 12;
-const OFFSET_INDEX: usize = 14;
-const OFFSET_PAYLOAD_LEN: usize = 18;
-const OFFSET_CRC: usize = 22;
 
 /// 有损编码后端返回的错误。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +79,32 @@ pub trait LossyBackend {
 
     /// 复位后端帧间状态（不改变配置）。
     fn reset_state(&mut self);
+}
+
+impl<B: LossyBackend + ?Sized> LossyBackend for Box<B> {
+    fn config(&self) -> FrameConfig {
+        (**self).config()
+    }
+
+    fn format(&self) -> u8 {
+        (**self).format()
+    }
+
+    fn encode_payload(&mut self, pcm: &[i16], payload: &mut Vec<u8>) -> Result<(), BackendError> {
+        (**self).encode_payload(pcm, payload)
+    }
+
+    fn decode_payload(&mut self, payload: &[u8], out: &mut Vec<i16>) -> Result<(), BackendError> {
+        (**self).decode_payload(payload, out)
+    }
+
+    fn conceal_payload(&mut self, out: &mut Vec<i16>) -> Result<(), BackendError> {
+        (**self).conceal_payload(out)
+    }
+
+    fn reset_state(&mut self) {
+        (**self).reset_state();
+    }
 }
 
 fn map_backend_error(stage: BackendStage, error: BackendError) -> FrameError {
@@ -187,8 +202,8 @@ impl<B: LossyBackend> FrameEncoder for LossyEncoder<B> {
             stage: BackendStage::Encode,
             code: ADAPTER_ERR_TOO_LARGE,
         })?;
-        let header = build_header(
-            &self.config,
+        let header = encode_prefix(
+            self.config,
             self.backend.format(),
             self.next_index,
             payload_len,
@@ -344,112 +359,26 @@ struct ParsedLossy<'a> {
     payload: &'a [u8],
 }
 
-fn build_header(
-    config: &FrameConfig,
-    format: u8,
-    frame_index: u32,
-    payload_len: u32,
-) -> [u8; LOSSY_HEADER_BYTES - 4] {
-    let mut header = [0u8; LOSSY_HEADER_BYTES - 4];
-    header[0..4].copy_from_slice(&LOSSY_MAGIC);
-    header[OFFSET_VERSION] = LOSSY_VERSION;
-    header[OFFSET_FORMAT] = format;
-    header[OFFSET_CHANNELS] = config.channels;
-    header[OFFSET_RESERVED] = 0;
-    header[OFFSET_SAMPLE_RATE..OFFSET_SAMPLE_RATE + 4]
-        .copy_from_slice(&config.sample_rate.to_le_bytes());
-    header[OFFSET_SAMPLES..OFFSET_SAMPLES + 2]
-        .copy_from_slice(&config.samples_per_channel.to_le_bytes());
-    header[OFFSET_INDEX..OFFSET_INDEX + 4].copy_from_slice(&frame_index.to_le_bytes());
-    header[OFFSET_PAYLOAD_LEN..OFFSET_PAYLOAD_LEN + 4].copy_from_slice(&payload_len.to_le_bytes());
-    header
-}
-
 fn parse_packet<'a>(
     packet: &'a [u8],
     config: &FrameConfig,
     expected_format: u8,
 ) -> Result<ParsedLossy<'a>, FrameError> {
-    if packet.len() < LOSSY_HEADER_BYTES {
-        return Err(FrameError::Truncated {
-            expected: LOSSY_HEADER_BYTES,
-            got: packet.len(),
-        });
-    }
-    if packet[..4] != LOSSY_MAGIC {
-        return Err(FrameError::BadMagic);
-    }
-    if packet[OFFSET_VERSION] != LOSSY_VERSION {
-        return Err(FrameError::BadVersion(packet[OFFSET_VERSION]));
-    }
-    if packet[OFFSET_FORMAT] != expected_format {
-        return Err(FrameError::BadFormat(packet[OFFSET_FORMAT]));
-    }
-    if packet[OFFSET_RESERVED] != 0 {
-        return Err(FrameError::BadReserved(packet[OFFSET_RESERVED]));
-    }
-    let channels = packet[OFFSET_CHANNELS];
-    let sample_rate = u32::from_le_bytes([
-        packet[OFFSET_SAMPLE_RATE],
-        packet[OFFSET_SAMPLE_RATE + 1],
-        packet[OFFSET_SAMPLE_RATE + 2],
-        packet[OFFSET_SAMPLE_RATE + 3],
-    ]);
-    let samples_per_channel =
-        u16::from_le_bytes([packet[OFFSET_SAMPLES], packet[OFFSET_SAMPLES + 1]]);
-    if channels != config.channels
-        || sample_rate != config.sample_rate
-        || samples_per_channel != config.samples_per_channel
-    {
-        return Err(FrameError::ConfigMismatch);
-    }
-    let frame_index = u32::from_le_bytes([
-        packet[OFFSET_INDEX],
-        packet[OFFSET_INDEX + 1],
-        packet[OFFSET_INDEX + 2],
-        packet[OFFSET_INDEX + 3],
-    ]);
-    let payload_len = u32::from_le_bytes([
-        packet[OFFSET_PAYLOAD_LEN],
-        packet[OFFSET_PAYLOAD_LEN + 1],
-        packet[OFFSET_PAYLOAD_LEN + 2],
-        packet[OFFSET_PAYLOAD_LEN + 3],
-    ]) as usize;
-    let expected_total =
-        LOSSY_HEADER_BYTES
-            .checked_add(payload_len)
-            .ok_or(FrameError::Truncated {
-                expected: usize::MAX,
-                got: packet.len(),
-            })?;
-    if packet.len() < expected_total {
-        return Err(FrameError::Truncated {
-            expected: expected_total,
-            got: packet.len(),
-        });
-    }
-    if packet.len() > expected_total {
-        return Err(FrameError::TrailingBytes {
-            expected: expected_total,
-            got: packet.len(),
-        });
-    }
-    let expected_crc = u32::from_le_bytes([
-        packet[OFFSET_CRC],
-        packet[OFFSET_CRC + 1],
-        packet[OFFSET_CRC + 2],
-        packet[OFFSET_CRC + 3],
-    ]);
-    let actual_crc = crc32_parts(&packet[..OFFSET_CRC], &packet[LOSSY_HEADER_BYTES..]);
-    if actual_crc != expected_crc {
-        return Err(FrameError::BadCrc {
-            expected: expected_crc,
-            got: actual_crc,
-        });
-    }
+    let header = read_header(packet)?;
+    validate_magic(&header)?;
+    validate_version(&header)?;
+    validate_format(&header, expected_format)?;
+    validate_reserved(&header)?;
+    validate_config(&header, config)?;
+    check_packet_len(packet.len(), header.payload_len)?;
+    verify_crc(
+        &packet[..LOSSY_PREFIX_BYTES],
+        &packet[LOSSY_HEADER_BYTES..],
+        header.crc32,
+    )?;
     Ok(ParsedLossy {
-        frame_index,
-        payload_bytes: payload_len as u32,
+        frame_index: header.frame_index,
+        payload_bytes: header.payload_len,
         payload: &packet[LOSSY_HEADER_BYTES..],
     })
 }
