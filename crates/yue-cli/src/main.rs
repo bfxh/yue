@@ -1,4 +1,4 @@
-//! `yue` 命令行（M0）：内容哈希、WAV 信息、正弦渲染、链路诊断演示。
+//! `yue` 命令行：内容哈希、WAV 信息、正弦渲染、链路诊断演示、本地 CAS。
 
 #![forbid(unsafe_code)]
 
@@ -6,7 +6,7 @@ use std::env;
 use std::fs;
 use std::process::ExitCode;
 
-use yue_bank::{hex, sha256};
+use yue_bank::{hex, parse_hex, sha256, LocalStore, Manifest};
 use yue_codec::{read_wav, write_wav, Wav};
 use yue_core::UnknownReason;
 use yue_doctor::{diagnose, explain, Hop};
@@ -18,7 +18,11 @@ fn usage() -> ExitCode {
          yue hash <file>\n  \
          yue info <file.wav>\n  \
          yue render <out.wav> [--rate N] [--freq HZ] [--secs S] [--amp A]\n  \
-         yue doctor\n"
+         yue doctor\n  \
+         yue store put <root> <file>\n  \
+         yue store get <root> <hash> <out>\n  \
+         yue store check <root>\n  \
+         yue store verify <root> <manifest>\n"
     );
     ExitCode::from(2)
 }
@@ -119,6 +123,122 @@ fn cmd_doctor() -> ExitCode {
     }
 }
 
+fn cmd_store(args: &[String]) -> ExitCode {
+    match args.first().map(String::as_str) {
+        Some("put") => match (args.get(1), args.get(2)) {
+            (Some(root), Some(file)) => {
+                let store = match LocalStore::open(root) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                match fs::read(file)
+                    .map_err(|e| e.to_string())
+                    .and_then(|b| store.put(&b).map_err(|e| e.to_string()))
+                {
+                    Ok(hash) => {
+                        println!("{}", hex(&hash));
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+            _ => usage(),
+        },
+        Some("get") => match (args.get(1), args.get(2), args.get(3)) {
+            (Some(root), Some(hash), Some(out)) => {
+                let some_hash = match parse_hex(hash) {
+                    Some(h) => h,
+                    None => {
+                        eprintln!("yue: bad hash");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let store = match LocalStore::open(root) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                match store
+                    .get(&some_hash)
+                    .map_err(|e| e.to_string())
+                    .and_then(|b| {
+                        fs::write(out, &b)
+                            .map(|()| b.len())
+                            .map_err(|e| e.to_string())
+                    }) {
+                    Ok(len) => {
+                        println!("wrote {len} bytes");
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+            _ => usage(),
+        },
+        Some("check") => match args.get(1) {
+            Some(root) => match LocalStore::open(root)
+                .map_err(|e| e.to_string())
+                .and_then(|s| s.verify_all().map_err(|e| e.to_string()))
+            {
+                Ok(objects) => {
+                    let bytes: u64 = objects.iter().map(|o| o.bytes).sum();
+                    println!("objects={} bytes={bytes}", objects.len());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("yue: {e}");
+                    ExitCode::FAILURE
+                }
+            },
+            None => usage(),
+        },
+        Some("verify") => match (args.get(1), args.get(2)) {
+            (Some(root), Some(manifest)) => {
+                let text = match fs::read_to_string(manifest) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let parsed = match Manifest::parse(&text) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let result = LocalStore::open(root)
+                    .map_err(|e| e.to_string())
+                    .and_then(|s| s.verify_manifest(&parsed).map_err(|e| e.to_string()));
+                match result {
+                    Ok(()) => {
+                        println!("ok cues={}", parsed.cues.len());
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("yue: {e}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+            _ => usage(),
+        },
+        _ => usage(),
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -132,6 +252,7 @@ fn main() -> ExitCode {
             }
         }
         Some("doctor") => cmd_doctor(),
+        Some("store") => cmd_store(&args[1..]),
         Some("help" | "--help" | "-h") => usage(),
         _ => usage(),
     }

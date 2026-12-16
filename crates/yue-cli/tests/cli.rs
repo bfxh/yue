@@ -89,3 +89,80 @@ fn bad_wav_fails() {
     assert_eq!(out.status.code(), Some(1));
     let _ = fs::remove_file(path);
 }
+
+#[test]
+fn store_put_get_check_roundtrip() {
+    let root = tmp("store-root");
+    let input = tmp("store-input.bin");
+    let output = tmp("store-output.bin");
+    let _ = fs::remove_dir_all(&root);
+    fs::write(&input, b"pcm payload without extension").unwrap();
+
+    let out = run(&[
+        "store",
+        "put",
+        root.to_str().unwrap(),
+        input.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{:?}", out);
+    let hash = String::from_utf8(out.stdout).unwrap().trim().to_string();
+    assert_eq!(hash.len(), 64);
+
+    let out = run(&[
+        "store",
+        "get",
+        root.to_str().unwrap(),
+        &hash,
+        output.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{:?}", out);
+    assert_eq!(fs::read(&output).unwrap(), b"pcm payload without extension");
+
+    let out = run(&["store", "check", root.to_str().unwrap()]);
+    assert!(out.status.success(), "{:?}", out);
+    let printed = String::from_utf8(out.stdout).unwrap();
+    assert!(printed.contains("objects=1"), "{printed}");
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_file(input);
+    let _ = fs::remove_file(output);
+}
+
+#[test]
+fn store_verify_manifest_rejects_wrong_size() {
+    let root = tmp("store-manifest-root");
+    let input = tmp("store-manifest.bin");
+    let manifest = tmp("store-manifest.txt");
+    let _ = fs::remove_dir_all(&root);
+    fs::write(&input, b"click").unwrap();
+    let out = run(&[
+        "store",
+        "put",
+        root.to_str().unwrap(),
+        input.to_str().unwrap(),
+    ]);
+    assert!(out.status.success());
+    let hash = String::from_utf8(out.stdout).unwrap().trim().to_string();
+    fs::write(&manifest, format!("cue ui/click {hash} 5\n")).unwrap();
+    let out = run(&[
+        "store",
+        "verify",
+        root.to_str().unwrap(),
+        manifest.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{:?}", out);
+    assert!(String::from_utf8(out.stdout).unwrap().contains("cues=1"));
+
+    fs::write(&manifest, format!("cue ui/click {hash} 6\n")).unwrap();
+    let out = run(&[
+        "store",
+        "verify",
+        root.to_str().unwrap(),
+        manifest.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_file(input);
+    let _ = fs::remove_file(manifest);
+}
