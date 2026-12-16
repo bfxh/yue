@@ -6,6 +6,9 @@
 
 ### 新增
 
+- `yue-codec`：新增 `frame` 模块（M3 接口层）：`FrameConfig`（采样率/声道数/每声道帧长，`opus_class` 支持 8/12/16/24/48 kHz 与 2.5/5/10/20/40/60 ms 预设）、`FrameEncoder`/`FrameDecoder` trait、`FrameInfo`、`FrameError`，以及纯 std 未压缩 PCM16 参考实现 `PcmFrameEncoder`/`PcmFrameDecoder`。`YFR1` 帧格式固定 26 字节头（魔数/版本/格式/配置/32 位序号/载荷长度/CRC32），载荷为小端交错 `i16`；序号 `u32::MAX` 后回绕，严格校验连续性；编码/解码/静音补偿失败时不修改输出缓冲、不推进序号；`conceal_into` 为丢失帧追加静音并推进期待序号。本实现不实现 Opus 位流或有损压缩，规范见 `docs/specs/FRAME.md`。
+- 测试：`yue-codec::frame` 新增 8 个单元测试（CRC32 已知向量、配置校验与 `opus_class` 预设、逐帧往返、编码错尺寸/坏 CRC/乱序无副作用、畸形头部、静音补偿、`reset`/起始序号/`u32::MAX` 回绕）；`yue-conformance` 新增 `tests/frame_codec.rs`（2 个用例：60 组 Opus 类配置随机往返、随机丢包补偿与逐包篡改拒绝）；全仓共 188 个 `#[test]`。
+- Lean：新增 `Yue/Frame.lean`（4 条定理）——`splitFuel_flatten`、`splitFrames_flatten`（固定帧长分块拼接往返）、`nextIndex_step`、`nextIndex_wraps`（32 位帧序号不提前回绕、最大后归零）；全工程 13 个模块、79 条定理。
 - `yue-bank`：新增远端对象存储模块 `remote`：`ObjectBackend` 传输抽象（`get` / `contains` /
   `put`）、`RemoteStore<B>`（`push_object` / `pull_object` / `push_manifest` / `pull_manifest` /
   `verify_remote_manifest`，拉取重算 SHA-256 后才写入本地、推送前本地校验、按哈希去重统计
