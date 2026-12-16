@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "乐（yue）命令行：hash / info / render / doctor"
+description = "乐（yue）命令行：hash / info / render / doctor / store"
 
 [lints]
 workspace = true

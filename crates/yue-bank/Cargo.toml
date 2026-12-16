@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "乐（yue）资产库：SHA-256 内容寻址与文本 manifest"
+description = "乐（yue）资产库：SHA-256 内容寻址、文本 manifest 与本地 CAS"
 
 [lints]
 workspace = true
