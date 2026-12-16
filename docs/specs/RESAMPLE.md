@@ -1,6 +1,6 @@
 # `yue-resample` 规范（多相 FIR 有理速率重采样）
 
-状态：独立 crate 已实现；**尚未接入** `yue-graph::Executor` 的边重采样与 PDC。图执行器目前仍使用确定性零阶保持。
+状态：独立 crate 已实现，并已通过 `ResampleMode::PolyphaseFir` 接入 `yue-graph::Executor` 的异速率边重采样与 PDC（默认 `ZeroOrderHold` 保留向后兼容）。图侧语义见 `docs/specs/GRAPH.md`。
 
 ## 1. 比例与时间轴
 
@@ -82,24 +82,34 @@
 
 ## 6. Lean 证明与边界
 
-`proofs/Yue/Resample.lean` 10 条定理（`phaseAt` / `centerAt` / `outCount` 的自然数模型）：
+`proofs/Yue/Resample.lean` 12 条定理（`phaseAt` / `centerAt` / `outCount` 的自然数模型）：
 
 - 相位 `< up`、相位零点、中心零点、`center*up + phase = n*down` 分解；
 - 中心随输出序号单调；
 - 相位以 `up` 为周期、中心每 `up` 个输出前进 `down`；
-- 总输出数 `outCount` 的零点、单调性、`down=1` 时等于 `len*up`。
+- 总输出数 `outCount` 的零点、单调性、`down=1` 时等于 `len*up`；
+- `ceilDivR_add_ge`：`ceil((a+b)/d) ≤ ceil(a/d) + ceil(b/d)`；
+- `outCount_latency_gap`：`outCount len ≤ outCount (len-half) + latencyOut half`（其中
+  `latencyOut half = ceil(half*up/down)`，是图侧 FIR 边延迟取整时“已产出输出足够消费”的整数依据）。
 
 **未证明**：Blackman 窗 sinc 系数的频响/阻带衰减/通带纹波界、混叠抑制界、群延迟与相位线性度、
 量化误差界、`i128` 累加无溢出、环形缓冲索引与逐样本精化、`process_into`/`flush_into` 的状态机精化、
 跨平台浮点系数位级一致性、实时回调耗时/分配。连续声学与感知音质不在证明范围。
 
-## 7. 与图执行器的关系（下一步）
+## 7. 与图执行器的关系
 
-当前 `yue-graph::Executor` 的边重采样仍是零阶保持（见 `docs/specs/GRAPH.md`）。
-接入 `yue-resample` 需要额外解决两件事，尚未完成：
+`yue-graph::Executor` 通过 `compile_exec_with_resampling` / `Executor::prepare_with_resampling`
+的 `ResampleMode::PolyphaseFir` 使用本 crate：
 
-1. 因果前瞻 `half_len` 个源样本要计入节点/边的 PDC 延迟；
-2. 块执行器要按源节点块增量驱动流式重采样器，并预分配每条边的输出/历史缓冲，
-   保持 `process_block` 热路径零分配与既有数值对拍测试。
+1. 每条异速率边独立构造 `Resampler`，比例 `up/down = dst_rate/src_rate`（约分），
+   同速率边不插重采样器；比例/系数表超限返回 `ExecError::Resample`。
+2. 因果前瞻 `half` 个源样本换算到目的域为 `delayDst = ceil(half * dst_rate/src_rate)`
+   个目的样本，计入该边到达时刻与 PDC 补齐；执行时目的全局样本 `k` 取流输出
+   `y[k - delayDst]`（`k < delayDst` 为 0），再过 PDC 延迟线。
+3. 源节点每块输出按顺序送入边的 `Resampler::process_into`；新产出先进入预分配的
+   `pending` 环形队列，再按目的块消费。`fresh` 与 `pending` 容量在 `prepare_with_resampling`
+   一次分配，`process_block` 不堆分配。
+4. 预检错误仍不推进执行器状态；FIR 配置错误在 `compile_exec_with_resampling` /
+   `prepare_with_resampling` 阶段返回。
 
-在接入完成前，`yue-resample` 是可独立使用的离线/流式重采样 crate，不改变图执行器的现有输出。
+未改变默认 `compile_exec` / `Executor::prepare` 的零阶保持输出。

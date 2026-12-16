@@ -1,4 +1,4 @@
-# 多速率图执行器规范（M2 基础版）
+# 多速率图执行器规范（M2）
 
 本文规定 `yue-graph` 的 `Executor`（`crates/yue-graph/src/exec.rs`）的离散语义与边界。单速率图编译 `compile`/`Node` 保持原 API，不在此重复。
 
@@ -9,7 +9,10 @@
   - `Source`：外部输入源，`inputs` 必须为空；对应 `process_block` 的 `sources[slot]`，顺序等于 `compiled().source_nodes`（按节点下标升序）。
   - `Gain(i32)`：单输入，Q31 增益，必须在 `[-ONE, ONE]`。
   - `Mix`：多输入求和，输入数 1..=`MAX_VOICES`（64）。
-- 图必须是有向无环图；`compile_exec(nodes, master)` 做校验、拓扑排序、延迟传播和 PDC 补齐。
+- 图必须是有向无环图；`compile_exec(nodes, master)` / `compile_exec_with_resampling(nodes, master, mode)` 做校验、拓扑排序、延迟传播和 PDC 补齐。
+- **边重采样模式** `ResampleMode`：
+  - `ZeroOrderHold`（默认，`compile_exec` / `Executor::prepare`）：确定性零阶保持，保持早期 M2 行为；
+  - `PolyphaseFir`：每条异速率边使用 `yue-resample` 的流式多相 FIR，同速率边不插入重采样器。
 
 ## 2. 块划分（离散时间对齐）
 
@@ -35,14 +38,31 @@ count = end - start
 - 输入到达目的节点 `i` 的换算（从源节点 `j`）：
 
 ```
-conv = ceil(arrival[j] * dst.den * src.num / (src.den * dst.num))
+base_conv = ceil(arrival[j] * dst.den * src.num / (src.den * dst.num))
 ```
 
-  其中 `dst = rate[i]`、`src = rate[j]`。目的节点先取所有输入 `conv` 的最大值 `M`，第 `k` 条输入的补齐量为 `pad[i][k] = M - conv_k`（单位为目的节点样本数）；节点自身 `arrival[i] = M + latency[i]`。
-- `pad` 由边上的整数延迟线实现（初值为 0），因此补齐后每条输入在目的节点采样域恰好到达 `M`。`Yue.Graph` 的 `padList_aligns` 证明：对任意到达时刻列表，`x + (maxList xs - x) = maxList xs`。
-- `ExecCompiled::total_latency_base` 是主节点输出相对图起点的延迟，换算到基准采样率并向上取整。
+  其中 `dst = rate[i]`、`src = rate[j]`。在 `PolyphaseFir` 模式下，若该边异速率，还要加上
+  FIR 重采样器的因果前瞻延迟（换算到目的节点采样域并向上取整）：
 
-## 4. 边重采样（当前为确定性零阶保持）
+```
+half    = 该边 Resampler 的 latency_input_samples()   （源样本数）
+delayDst = ceil(half * dst.num * src.den / (dst.den * src.num))
+conv    = base_conv + delayDst
+```
+
+  也就是先对源节点到达时刻向上取整，再加上整数化的边延迟 `delayDst`。同速率边、以及
+  `ZeroOrderHold` 模式的边 `delayDst = 0`。
+- 目的节点先取所有输入 `conv` 的最大值 `M`，第 `k` 条输入的补齐量为 `pad[i][k] = M - conv_k`
+  （单位为目的节点样本数）；节点自身 `arrival[i] = M + latency[i]`。
+- `pad` 由边上的整数延迟线实现（初值为 0），因此补齐后每条输入在目的节点采样域到达 `M`。
+  `Yue.Graph` 的 `padList_aligns` 证明：对任意到达时刻列表，`x + (maxList xs - x) = maxList xs`。
+- `ExecCompiled::total_latency_base` 是主节点输出相对图起点的延迟，换算到基准采样率并向上取整。
+- **边界**：PDC 的到达时刻是整数域近似（`ceil` 换算）；跨速率路径若存在非整数样本相位差，
+  整数延迟线只能对齐到向上取整后的离散索引，不等于对任意输入都逐样本相位精确对齐。
+
+## 4. 边重采样
+
+### 4.1 `ZeroOrderHold`（默认）
 
 从源速率 `src` 到目的速率 `dst`，目的全局样本 `k` 取源样本下标：
 
@@ -54,27 +74,58 @@ pos = floor(k * dst.den * src.num / (dst.num * src.den))
 - 若 `pos = src_start - 1`，取源节点上一块最后输出样本（跨块保持）；
 - 源节点本块没有新样本时沿用上一块状态；块起点前不存在更早的越界访问。
 
-这是**零阶保持**：无额外群延迟、实现简单、跨块可复现；但它没有抗混叠滤波，**不是高质量重采样器**，也不提供失真/频响误差界。质量重采样留待后续独立实现（多相 FIR 等）。
+这是**零阶保持**：无额外群延迟、实现简单、跨块可复现；但它没有抗混叠滤波，
+**不是高质量重采样器**，也不提供失真/频响误差界。保留它用于向后兼容和低延迟草图。
+
+### 4.2 `PolyphaseFir`
+
+- 以 `compile_exec_with_resampling` / `Executor::prepare_with_resampling` 显式启用；
+  `Executor::resample_mode()` 返回当前模式。
+- 对每条异速率边 `src -> dst`，按
+  `up / down = (dst.num * src.den) / (dst.den * src.num)` 用 `gcd` 约分，构造独立的流式
+  `Resampler`。约分后 `up > 2048`、系数表超限等错误在编译/配置阶段返回
+  `ExecError::Resample { node, input, error }`；同速率边（约分后 `up = down`）不插重采样器。
+- 每条边在目的节点求值前，把源节点**当前块**的 `src_len` 个输出样本顺序送入该边的
+  `Resampler::process_into`（预分配 `fresh` 缓冲）。源节点块按拓扑序已经算完，因此输入流
+  依次拼接就是完整源样本流，分块方式不改变结果。
+- 因果前瞻 `half` 个源样本换算为目的域延迟 `delayDst = ceil(half * up / down)`。
+  目的全局样本 `k` 的 FIR 结果取流输出的 `y[k - delayDst]`；`k < delayDst` 补 0。
+  然后该结果再进入本边的 PDC `pad` 延迟线。
+- 已产出但尚未被目的块消费的输出保存在每条边预分配的固定环形队列 `pending` 中；
+  消费严格按 `y[0], y[1], ...` 顺序进行。每块调用只做预分配缓冲读写，不做堆分配。
+- 因果性：若到基准时刻 `t` 源节点已有 `C = ceil(t * src_rate)` 个输入，重采样器已产出
+  `outCount(C) = ceil(max(0, C - half) * up / down)` 个输出；对目的块结束时刻
+  `dst_end = ceil(t * dst_rate)`，`outCount` 足以覆盖 `max(0, dst_end - delayDst)` 个需求
+  （`Yue.Resample.outCount_latency_gap` 与 `ceilDivR_add_ge` 给出整数依据）。
+- 运行期 `Resampler` 错误映射为 `ExecError::Resample`；若因果/队列不变量失效则返回
+  `ExecError::ResampleUnderrun`（正常路径不应出现）。
 
 ## 5. 预分配与执行
 
-- `Executor::prepare(nodes, master, max_base_block)` 完成编译并一次性分配：
+- `Executor::prepare(nodes, master, max_base_block)` 等价于
+  `prepare_with_resampling(..., ZeroOrderHold)`；`prepare_with_resampling` 完成编译并一次性分配：
   - 每节点工作缓冲区（上界 `ceil(max_base_block * num / den) + 1`）；
   - 每节点延迟线（`latency` 个样本）；
-  - 每条边的重采样暂存区与 PDC 延迟线（`pad` 个样本）。
+  - 每条边的重采样暂存区与 PDC 延迟线（`pad` 个样本）；
+  - `PolyphaseFir` 的每条异速率边：`Resampler`（系数表与输入历史）、`fresh` 输出暂存
+    （上界 `ceil(src_max_block * up / down) + 2`）、`pending` 环形队列
+    （容量 `fresh_cap + up + 16`）。容量推导依据：块结束时未消费输出 `< up/down + 2`
+    （由 `outCount` 与其 `ceil` 上界得到），因此每块新产出叠加后不超过该容量。
 - `Executor::process_block(base_len, sources, out) -> Result<usize, ExecError>`：
   - `base_len <= max_base_block`；`sources.len()` 等于 Source 节点数；`out.len()` 至少为本次主节点输出样本数；源样本必须在 `[-ONE, ONE]`（只校验切片内存在的部分）。
   - 超出源切片长度按静音处理。
   - **先校验后写入**：上述错误在修改任何执行器状态之前返回；成功后 `base_pos += base_len`，并返回写入 `out` 的样本数。
-  - 热路径不做堆分配：输入暂存与混音贡献数组都使用预分配缓冲区或栈上固定数组；`Gain`/`Mix` 直接调用 `yue_mix::mix_into`（`id` 为输入槽位 `0,1,...`，严格递增）。
+  - 热路径不做堆分配：输入暂存、重采样 `fresh`、`pending` 环形队列、混音贡献数组都使用预分配缓冲区或栈上固定数组；`Gain`/`Mix` 直接调用 `yue_mix::mix_into`（`id` 为输入槽位 `0,1,...`，严格递增）。
   - 主节点输出样本数随块变化（例如主节点速率为 `1/2` 时某些块可能是 0 个样本）；输出缓冲上界由 `Executor::max_output_block()` 给出。
+  - FIR 模式没有额外的图结束 `flush` 接口；输出是在因果延迟线中延迟后的流，末尾不会补出依赖图时间范围之外未来输入的样本。
 
 ## 6. 错误
 
-`ExecError` 覆盖：`Empty`、`Cycle`、`BadInput`、`BadOutput`、`BadArity`、`GainOutOfRange`、`TooManyInputs`、`BadRate`、`LatencyOverflow`、`InvalidBlockSize`、`BlockTooLarge`、`SourceCount`、`OutputTooSmall`、`BufferOverflow`、`PositionOverflow`、`SourceOutOfRange`、`Mix`。`compile`/`compile_exec` 都拒绝超过 64 路扇入。
+`ExecError` 覆盖：`Empty`、`Cycle`、`BadInput`、`BadOutput`、`BadArity`、`GainOutOfRange`、`TooManyInputs`、`BadRate`、`LatencyOverflow`、`InvalidBlockSize`、`BlockTooLarge`、`SourceCount`、`OutputTooSmall`、`BufferOverflow`、`PositionOverflow`、`SourceOutOfRange`、`Mix`、`Resample { node, input, error }`、`ResampleUnderrun { node }`。`compile`/`compile_exec` 都拒绝超过 64 路扇入。
 
 ## 7. 测试与证明边界
 
-- Rust：`crates/yue-graph/src/exec.rs` 单测覆盖 PDC 补齐、跨速率延迟取整、跨块重采样、分块一致性、增益/混音数值对拍、错误预检不推进状态、短源静音补齐；`crates/yue-conformance/tests/graph_executor.rs` 用固定种子随机 DAG（单速率与多速率）验证不同分块方式输出逐样本一致。
-- Lean：`proofs/Yue/Graph.lean` 证明 PDC 补齐与块划分望远镜恒等式（整数抽象）。
-- **未证明**：拓扑排序存在性、延迟传播的 DAG 归纳；执行器实现的精化（延迟线、环形缓冲、跨块 `last` 采样、预分配边界、`u64`/`u128` 溢出）；零阶保持重采样的频响/失真界；真实实时回调时序与性能。
+- Rust：`crates/yue-graph/src/exec.rs` 单测覆盖 PDC 补齐、跨速率延迟取整、跨块重采样、分块一致性、增益/混音数值对拍、错误预检不推进状态、短源静音补齐；FIR 模式另覆盖延迟/PDC 补齐、单边结果与独立 `Resampler + delayDst` 逐样本对拍、整块与逐块执行一致、同速率边直通、比例超限拒绝、FIR 并行路径 PDC 对齐、最大 2048 相位上采样。
+  `crates/yue-conformance/tests/graph_executor.rs` 用固定种子随机 DAG（单速率、多速率 ZOH、多速率 FIR 各 40 组）验证不同分块方式输出逐样本一致。
+- Lean：`proofs/Yue/Graph.lean` 证明 PDC 补齐与块划分望远镜恒等式（整数抽象）；`proofs/Yue/Resample.lean` 的 `ceilDivR_add_ge` 与 `outCount_latency_gap` 覆盖 FIR 边延迟取整的输出充足性代数。
+- **未证明**：拓扑排序存在性、延迟传播的 DAG 归纳；执行器实现的精化（延迟线、`pending` 环形缓冲容量界、跨块 `last` 采样、预分配边界、`u64`/`u128` 溢出、FIR 流式状态机）；零阶保持与多相 FIR 的频响/失真/混叠/群延迟/量化误差界；真实实时回调时序与性能。

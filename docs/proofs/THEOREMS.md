@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **10 个模块、65 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **10 个模块、67 个定理**。
 
 ## 逐条清单
 
@@ -101,13 +101,15 @@ x >  ONE → ONE
 | `blockLen_zero` | `blockLen n d t 0 = 0` |
 | `blockLen_add` | `0 < d → blockLen n d t a + blockLen n d (t+a) b = blockLen n d t (a+b)`（分块望远镜恒等式） |
 
-### `Yue/Resample.lean`（10 条）
+### `Yue/Resample.lean`（12 条）
 
 模型：`phaseAt up down n = (n * down) % up`，`centerAt up down n = (n * down) / up`，
-`outCount up down len = ceilDivR (len * up) down`（`ceilDivR n d = (n + d - 1) / d`）。
+`outCount up down len = ceilDivR (len * up) down`（`ceilDivR n d = (n + d - 1) / d`），
+`latencyOut up down half = ceilDivR (half * up) down`。
 
 | 定理 | 内容 |
 | --- | --- |
+| `ceilDivR_add_ge` | `0 < d → ceilDivR (a+b) d ≤ ceilDivR a d + ceilDivR b d`（向上取整除法的次可加性） |
 | `phaseAt_lt` | `0 < up → phaseAt up down n < up` |
 | `phaseAt_zero` | `phaseAt up down 0 = 0` |
 | `centerAt_zero` | `centerAt up down 0 = 0` |
@@ -118,6 +120,7 @@ x >  ONE → ONE
 | `outCount_zero` | `0 < down → outCount up down 0 = 0` |
 | `outCount_mono` | `0 < down → len1 ≤ len2 → outCount up down len1 ≤ outCount up down len2` |
 | `outCount_down_one` | `outCount up 1 len = len * up` |
+| `outCount_latency_gap` | `0 < down → half ≤ len → outCount up down len ≤ outCount up down (len - half) + latencyOut up down half`（图侧 FIR 边延迟取整的输出充足性代数） |
 
 ### `Yue/Time.lean`（5 条）
 
@@ -157,10 +160,10 @@ x >  ONE → ONE
 | `Time.sampleAtBar` / `barOfSample`（`Nat`） | `yue_time::Tempo::sample_at` / `bar_of_sample`（`i128`、`u64`） | 只覆盖 bar 边界（`beat = tick = 0`），`ticks_per_beat` 约掉；假设一小节至少一个样本；未建模 `i128` 溢出、负数截断与任意 `beat`/`tick` | **无** |
 | `Rle.runs` / `expand`（`List α`） | `yue_codec::encode_rle` / `decode_rle`（`YRL1` 字节格式） | 不含魔数、长度头、字节序、`u16` 游程上限 65535 的拆分；只证值序列层面的往返 | **无** |
 | `Bank.casLookup` / `casPut`（`Nat` 做哈希、`List Nat` 做字节） | `yue_bank::LocalStore`（`objects/xx/...` 文件） | 只建模键值语义（不覆盖、幂等、无重复键、条目数上界）；未建模 SHA-256 碰撞、目录布局、`tmp` 暂存、原子改名、`fsync`、并发与 IO 错误 | **无** |
-| `Graph.padList_aligns` / `blockLen_add`（`Nat`） | `yue_graph::{compile_exec, Executor}`（`u64`/`u128`、`i32` 缓冲、延迟线、零阶保持重采样） | 只建模 PDC 补齐与 `ceil` 分块长度代数；未建模拓扑排序存在性、延迟传播、跨速率到达换算的逐样本精化、延迟线/环形缓冲、跨块 `last` 采样、预分配边界、`u64`/`u128` 溢出；零阶保持的频响/失真也没有模型 | **无** |
-| `Resample.phaseAt` / `centerAt` / `outCount`（`Nat`） | `yue_resample::Resampler`（`u32`/`u64`、Q31 `i32`、`i128` 累加、固定环形历史、Blackman-windowed sinc 系数） | 只建模有理位置调度（相位/整数中心/周期/单调）与总输出数代数；未建模系数生成与 `sin_pi` 浮点逼近、Q31 量化、`i128` 累加/舍入/饱和、环形缓冲索引、`process_into`/`flush_into` 状态机、错误预检与 `u64`/`u128` 溢出；频响/混叠/群延迟/量化误差没有解析界 | **无** |
+| `Graph.padList_aligns` / `blockLen_add`（`Nat`） | `yue_graph::{compile_exec_with_resampling, Executor}`（`u64`/`u128`、`i32` 缓冲、延迟线、零阶保持/多相 FIR 边重采样） | 只建模 PDC 补齐与 `ceil` 分块长度代数；未建模拓扑排序存在性、延迟传播、跨速率到达换算的逐样本精化、延迟线/`pending` 环形缓冲、跨块 `last` 采样、预分配边界、`u64`/`u128` 溢出；两种边重采样的频响/失真也没有模型 | **无** |
+| `Resample.phaseAt` / `centerAt` / `outCount` / `latencyOut`（`Nat`） | `yue_resample::Resampler` 与 `yue_graph` 的 FIR 边（`u32`/`u64`、Q31 `i32`、`i128` 累加、固定环形历史、Blackman-windowed sinc 系数、`pending` 输出队列） | 只建模有理位置调度（相位/整数中心/周期/单调）、总输出数代数与 `ceil` 延迟取整的次可加性；未建模系数生成与 `sin_pi` 浮点逼近、Q31 量化、`i128` 累加/舍入/饱和、环形缓冲/`pending` 索引、`process_into`/`flush_into` 状态机、跨块消费与 PDC 的逐样本精化、错误预检与 `u64`/`u128` 溢出；频响/混叠/群延迟/量化误差没有解析界 | **无** |
 
-因此，README 里只说"65 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"67 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。
@@ -179,7 +182,7 @@ x >  ONE → ONE
 - RLE 的字节容器、长度头与 65535 游程上限（Lean 只证列表级 `expand (runs xs) = xs`；字节层由 500 组随机往返测试覆盖）。
 - `Tempo::sample_at` 的完整 `beat`/`tick` 路径与 `i128` 缩放（Lean 只证 bar 边界模型）。
 - 图拓扑排序存在性、延迟传播、跨速率到达换算与执行器实现的精化（Rust 侧有随机 DAG 对拍与分块一致性测试；Lean 只证了 PDC 补齐与 `ceil` 分块望远镜恒等式，不含延迟线、重采样与缓冲区实现）。
-- 零阶保持重采样的频响、混叠与失真界；`yue-resample` 多相 FIR 的频响/阻带衰减/混叠/群延迟/量化误差界、跨平台系数确定性与流式实现精化（Lean 只证了相位/中心调度与总输出数代数）。
+- 零阶保持重采样的频响、混叠与失真界；`yue-resample` 多相 FIR 的频响/阻带衰减/混叠/群延迟/量化误差界、跨平台系数确定性与流式实现精化（Lean 只证了相位/中心调度、总输出数代数与 `ceil` 延迟取整充足性，不证图执行器 `pending` 队列与 PDC 精化）。
 - 语音池抢占不变量（Rust 侧有 100 组 × 500 次随机操作）。
 - SHA-256 的正确性（只有 NIST 三组向量，不是证明）。
 - 本地 CAS 的文件系统布局、原子改名、`fsync` 与并发行为（只有单进程测试，没有形式模型）。
