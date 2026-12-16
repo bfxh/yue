@@ -8,13 +8,15 @@
 
 - `LossyBackend` trait：后端只负责“一帧 PCM ↔ 一段不透明载荷 + 帧间状态复位”，不接触容器头、序号或 CRC。
 - `LossyEncoder<B>` / `LossyDecoder<B>`：实现 `FrameEncoder` / `FrameDecoder`，负责 `YLA1` 容器头、32 位序号回绕、CRC32、错误阶段映射与“失败不污染调用方缓冲/不推进序号”。
+- `lossy_wire`：`YLA1` 固定头部的纯函数字节层——公开偏移常量、`encode_prefix` / `encode_header` / `read_header`、逐字段校验、长度与 CRC 校验；不持有状态、不做 IO，便于逐函数测试与后续精化。
 - `ImaAdpcmBackend`：内置 IMA ADPCM 4-bit 有损后端，每声道独立预测器与步长索引、跨帧保持、纯整数运算、确定性输出。
 - 独立参考实现生成的 golden 码流向量，用于逐字节对拍。
+- `external-backend` feature 下的 `external` 模块：外部后端格式号保留区间（`64..=255`）、`ExternalBackendFactory` 与 `open_encoder` / `open_decoder` 骨架，仅定义接口，不链接任何第三方编解码器。
 
 **不做：**
 
-- 不实现 Opus 位流，也不声称与 Opus/Ogg Opus 互通；外部 Opus 后端需自行实现 `LossyBackend` 并单独验证码流。
-- 不引入第三方运行时或 FFI（全仓 `forbid(unsafe_code)`）。
+- 不实现 Opus 位流，也不声称与 Opus/Ogg Opus 互通；外部 Opus 后端需自行实现 `LossyBackend` 或 `ExternalBackendFactory` 并单独验证码流。`external` 只是接入骨架，不包含 Opus 实现。
+- 不引入第三方运行时或 FFI（全仓 `forbid(unsafe_code)`）；`external-backend` 是空依赖 feature，不改变 `Cargo.lock` 依赖集合。
 - 不提供心理声学模型、VBR、DTX、丢包隐藏（PLC）或音质评测。
 - IMA ADPCM 是固定 4:1 压缩（相对 PCM16 的 4 bit/样本），只保证码流可复现与确定性往返，不宣称高保真。
 
@@ -37,6 +39,17 @@
 | 26 | `payload_len` | payload | 不透明后端载荷 |
 
 数据包总长必须恰好为 `26 + payload_len`。容器头校验在调用后端之前完成；CRC 校验失败不会把字节交给后端。
+
+### 2.1 字节层纯函数（`yue-codec::lossy_wire`）
+
+- 公开常量：`LOSSY_MAGIC`、`LOSSY_VERSION`、`LOSSY_PREFIX_BYTES = 22`、`LOSSY_HEADER_BYTES = 26`，以及每个字段的偏移常量 `LOSSY_OFFSET_*`（`MAGIC`/`VERSION`/`FORMAT`/`CHANNELS`/`RESERVED`/`SAMPLE_RATE`/`SAMPLES`/`FRAME_INDEX`/`PAYLOAD_LEN`/`CRC`）。
+- `LossyHeader`：解析后的固定头部字段结构（含 `crc32`）。
+- `encode_prefix(config, format, frame_index, payload_len) -> [u8; 22]` 与 `encode_header(..., crc32) -> [u8; 26]`：纯函数写小端字段。
+- `read_header(bytes) -> Result<LossyHeader, FrameError>`：只检查长度（短于 26 返回 `Truncated { expected: 26, got }`），再逐字段解码，不校验取值。
+- 逐字段校验：`validate_magic`、`validate_version`、`validate_format`、`validate_reserved`、`validate_config`，各自只返回对应错误变体。
+- `check_packet_len(packet_len, payload_len)`：用 `checked_add` 计算 `26 + payload_len`，分别返回 `Truncated`（加法溢出或偏短）或 `TrailingBytes`（偏长），成功返回总长。
+- `verify_crc(prefix, payload, expected_crc)`：对 22 字节前缀与载荷拼接重算 CRC32，失配返回 `BadCrc { expected, got }`。
+- `LossyDecoder` 的解析顺序固定为：`read_header → validate_magic → validate_version → validate_format → validate_reserved → validate_config → check_packet_len → verify_crc`；因此多种同时损坏时报告最先命中的错误。
 
 ## 3. 后端 trait 与适配语义
 
@@ -64,6 +77,16 @@ pub trait LossyBackend {
 - `LossyEncoder::new` / `LossyDecoder::new` 校验配置本身合法且与 `backend.config()` 一致，否则返回 `UnsupportedConfig` / `ConfigMismatch`。
 - 错误映射：`BackendError::UnsupportedConfig → FrameError::UnsupportedConfig`；`BackendError::Failed(code) → FrameError::Backend { stage, code }`，阶段为调用点（`Encode` / `Decode` / `Conceal`）。
 - `reset()` 同时把序号归零并调用 `backend.reset_state()`。
+- `impl<B: LossyBackend + ?Sized> LossyBackend for Box<B>` 提供装箱后端的透明委托，便于外部工厂返回 `Box<dyn LossyBackend>` 并直接放进 `LossyEncoder` / `LossyDecoder`。
+
+### 3.1 外部后端接入骨架（feature `external-backend`）
+
+开启方式：`cargo test --workspace --all-features`（Makefile 与 CI 均加 `--all-features`；默认构建不编译该模块）。
+
+- `EXTERNAL_FORMAT_MIN = 64`、`EXTERNAL_FORMAT_MAX = 255`；`is_external_format(u8)` 判断保留区间；`ExternalFormat::new(u8)` 只接受 `64..=255`，否则 `FrameError::UnsupportedConfig`。
+- `ExternalBackendFactory`：`format() -> ExternalFormat`、`supports(config) -> bool`、`create_encoder(config)`、`create_decoder(config)`；后两者返回 `Result<Box<dyn LossyBackend>, FrameError>`，编码端与解码端实例必须相互独立。
+- `open_encoder(factory, config)` / `open_decoder(factory, config)`：先校验配置合法，再检查 `supports`，创建实例并核对 `backend.config() == config` 且 `backend.format() == factory.format().get()`；不符返回 `ConfigMismatch`，工厂自身错误原样上抛。返回类型是 `LossyEncoder<Box<dyn LossyBackend>>` / `LossyDecoder<Box<dyn LossyBackend>>`，容器头、CRC32、序号与错误映射沿用适配层。
+- `external` 不实现任何具体外部格式；`64..=255` 的载荷语义、码流校验、专利/许可证与质量指标由接入方负责。
 
 ## 4. IMA ADPCM 后端
 
@@ -91,9 +114,19 @@ Lean 模块 `proofs/Yue/Adpcm.lean`（5 条定理）：
 - `nextStepIndex_le_max`：当前步长索引 `≤ 88` 时，下一索引仍 `≤ 88`（下界由 `Nat` 保证）。
 - `nextStepIndex_zero_low` / `nextStepIndex_max_high`：索引 0 遇负增量钳在 0、索引 88 遇正增量钳在 88。
 
-**没有证明**：IMA 预测器/步长表的数值误差界、音频失真或 SNR、`i16` 饱和路径、`Vec` 实现与模型精化、`YLA1` 字节头与 CRC32、trait 适配器实现，以及任何 Opus 位流性质。
+Lean 模块 `proofs/Yue/Wire.lean`（5 条定理）：
+
+- `fromLE_leBytesAux_lt`：任意 `x < 256^n`，取 `n` 个小端字节（低位在前）再还原等于 `x`。
+- `fromLE_leBytesAux_two` / `fromLE_leBytesAux_four`：16 位（`< 2^16`）与 32 位（`< 2^32`）小端 2/4 字节往返的特例。
+- `yla1_prefix_bytes_eq` / `yla1_header_bytes_eq`：按字段宽度求和的 `YLA1` 前缀为 22、固定头部总长为 26。
+
+**没有证明**：完整 `u8` 数组布局与 Rust `Vec`/切片实现精化、CRC32 多项式与检错性质、错误预检无副作用与错误优先级、外部工厂实现、IMA 预测器/步长表的数值误差界、音频失真或 SNR、`i16` 饱和路径，以及任何 Opus 位流性质。
 
 ## 7. 测试覆盖
 
 - `crates/yue-codec/src/adapter_tests.rs` 单测（11 个）：载荷长度公式、静音精确往返、奇数样本补零、独立参考 nibble 对拍、适配器逐帧往返与序号、编码失败无副作用、解码错误映射与隔离、丢包补偿、`reset` 归位、构造配置校验、截断/尾随字节拒绝。
+- `crates/yue-codec/src/lossy_wire.rs` 单测（4 个）：固定偏移逐字节布局、编码/解析字段往返、各字段校验错误变体、长度边界与 `payload_len = u32::MAX` 溢出。
+- `crates/yue-codec/src/external.rs` 单测（5 个，仅 `--all-features`）：外部格式区间边界、工厂打开编解码端并用格式号 200 往返、工厂不支持/非法配置预检、返回实例格式不符拒绝、`Box` 后端逐方法委托。
+- `crates/yue-codec/src/{adapter_tests.rs,lossy_wire.rs,external.rs}` 合计 20 个单测。
 - `crates/yue-conformance/tests/frame_adapter.rs`（5 个）：4 组独立 Python 参考实现生成的 golden 码流与解码 PCM 逐字节对拍；全部 60 组 Opus 类配置三帧正弦往返（含压缩比与 SNR 下限）；跨帧状态连续性；丢包+字节篡改隔离；后端错误码/输出长度/`UnsupportedConfig` 映射与无副作用。
+- `crates/yue-conformance/tests/frame_adapter_wire.rs`（6 个）：硬编码 26 字节头布局对拍、边界字段组合往返、头部每个字节 × 3 种掩码篡改全部拒绝且不改输出、所有截断长度与尾随字节精确错误、校验顺序优先级与 `u32::MAX` 载荷长度拒绝、`check_packet_len` 纯函数边界表。

@@ -14,7 +14,7 @@
 - DFT/FFT/卷积的离散算法与对拍。
 - PCM/WAV/μ-law/RLE 等**容器与无损编码**。
 - 固定帧长帧编码**接口**（`FrameEncoder` / `FrameDecoder`）、Opus 类采样率/帧时长配置与未压缩 PCM16 参考帧容器（不实现 Opus 位流或有损压缩）。
-- 有损编码后端**适配层**（`LossyBackend`、`YLA1` 容器）与内置 IMA ADPCM 4-bit 整数后端；外部 Opus 适配器可接入接口，但本仓库不包含 Opus 位流实现。
+- 有损编码后端**适配层**（`LossyBackend`、`YLA1` 容器、`lossy_wire` 字节层纯函数校验）与内置 IMA ADPCM 4-bit 整数后端；`external-backend` feature 只提供外部工厂接入骨架，外部 Opus 适配器可接入接口，但本仓库不包含 Opus 位流实现。
 - 混音图编译、拓扑序、延迟传播、PDC。
 - 多速率采样域与零分配块执行器；`yue-resample` 多相 FIR 有理速率重采样器，并已通过 `ResampleMode::PolyphaseFir` 接入图执行器异速率边与 PDC（默认 `ZeroOrderHold` 保留兼容）。
 - 总线求和、语音池、虚拟化、抢占。
