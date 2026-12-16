@@ -49,7 +49,7 @@ impl fmt::Display for CodecError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotWav => write!(f, "not a RIFF/WAVE file"),
-            Self::Unsupported => write!(f, "unsupported wav format"),
+            Self::Unsupported => write!(f, "unsupported WAV format"),
             Self::RaggedData => write!(f, "ragged data chunk"),
             Self::BadMagic => write!(f, "bad RLE magic"),
             Self::BadLength => write!(f, "bad RLE length"),
