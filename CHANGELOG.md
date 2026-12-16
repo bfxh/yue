@@ -6,6 +6,25 @@
 
 ### 新增
 
+- `yue-bank`：新增远端对象存储模块 `remote`：`ObjectBackend` 传输抽象（`get` / `contains` /
+  `put`）、`RemoteStore<B>`（`push_object` / `pull_object` / `push_manifest` / `pull_manifest` /
+  `verify_remote_manifest`，拉取重算 SHA-256 后才写入本地、推送前本地校验、按哈希去重统计
+  `TransferReport`）、`RemoteError`、`PushOutcome`、`PullOutcome`，以及纯 std 的 HTTP/1.1 后端
+  `HttpRemote`（对象路径 `<prefix>/objects/<前2位>/<其余62位>`，GET/HEAD/PUT，Bearer 令牌，
+  默认 10 秒超时与 64 MiB 响应体上限，拒绝 chunked/重定向/非法头与超限响应）。HTTP 为明文，
+  安全边界见规范。
+- `yue-cli`：新增 `remote push <root> <url> <manifest>`、`remote pull <root> <url> <manifest>`、
+  `remote check <url> <manifest>` 子命令，仅接受 `http://host[:port][/prefix]`，可选环境变量
+  `YUE_REMOTE_TOKEN` 作为 Bearer 令牌。
+- 测试：`yue-bank::remote` 新增 7 个单元测试（回环 mock HTTP 服务器：带令牌的清单推拉往返与去重、
+  损坏/缺失远端对象拒绝落盘、远端清单哈希/字节数校验、本地损坏对象拒绝上传、HTTP 401/409/
+  超限/非法配置、本地或远端已存在时跳过网络、直接后端读写与冲突）；`yue-cli` 新增 2 个端到端测试；
+  全仓共 178 个 `#[test]`。
+- Lean：新增 `Yue/Remote.lean`（4 条定理）——`casLookup_put_preserve_some`、
+  `casLookup_pull_some`、`casLookup_pull_none_mem`、`casLookup_pull_present`：远端拉取不覆盖
+  本地已有键、远端有且清单包含时拉取后本地必存在该键；全工程 12 个模块、75 条定理。
+- 规范：新增 `docs/specs/REMOTE.md`（分层、对象布局与 HTTP 契约、推拉语义、错误模型、安全边界、
+  CLI、形式化模型关系与测试覆盖）。
 - `yue-bank`：新增流式 `Sha256`（`new` / `update` / `finalize`，内部固定缓冲不分配）；
   `sha256` 改为其一次性封装，任意分块与一次性结果一致。
 - `yue-bank`：新增 `hmac_sha256`（RFC 2104，零堆分配，超过 64 字节密钥先哈希）、
@@ -77,7 +96,7 @@
 
 ### 变更
 
-- 同步 `docs/specs/MIXING.md`、`docs/specs/GRAPH.md`、`docs/specs/RESAMPLE.md`、`docs/specs/AUTH.md`、`docs/specs/TIME.md`、`docs/specs/PACKING.md`、`docs/specs/STORE.md`、`docs/proofs/THEOREMS.md`、`proofs/README.md`、`README.md`：新接口、71 条定理与未建模边界。
+- 同步 `docs/specs/MIXING.md`、`docs/specs/GRAPH.md`、`docs/specs/RESAMPLE.md`、`docs/specs/AUTH.md`、`docs/specs/REMOTE.md`、`docs/specs/TIME.md`、`docs/specs/PACKING.md`、`docs/specs/STORE.md`、`docs/proofs/THEOREMS.md`、`proofs/README.md`、`README.md`：新接口、75 条定理与未建模边界。
 - 参数帧字段名统一为设计稿的「音级 12 × 八度 8 × 力度 32 × 奏法 5」。
 - `mix`/`mix_slice` 仍为离线分配接口；零分配入口已可用，M2 图执行器已通过 `mix_into` 接线。
 - `yue-bank` 清单真实性：`ManifestSignature` 使用对称密钥 HMAC-SHA256，仅覆盖清单规范文本与 key id；不提供公钥可验证性、不可否认性、防重放或密钥管理。

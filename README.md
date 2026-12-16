@@ -14,7 +14,7 @@
 
 `yue` 只做四件事：
 
-1. **内容面**：音频素材按内容哈希寻址，清单只记 `hash + 字节数 + 名字`，素材字节永远不进仓库。
+1. **内容面**：音频素材按内容哈希寻址，清单只记 `hash + 字节数 + 名字`；本地 CAS 与远端对象存储只搬校验过的字节，素材本体永远不进仓库。
 2. **执行面**：混音图编译成固定拓扑，节点按 id 升序累加，Q1.30 定点、`i64` 中间累加、出口饱和；热路径的设计约束是零分配、不用 `dyn`、不用 `unsafe`（`mix`/`mix_slice` 返回 `Vec`，属离线接口；`mix_into`/`mix_slice_into` 为零堆分配接口；`yue-graph` 的 M2 执行器已通过 `mix_into` 求和）。
 3. **数据面**：定点采样、PCM/μ-law、WAV 容器、RLE 编码、5 个三进制位塞进 1 字节与 12×8×32×5 参数帧（14 bit）的混合进制打包。
 4. **可诊断**：整条链（事件 → 动作 → 素材库 → 总线）每一跳都带三值状态；静音必须给出第一处非 `Active` 的跳和原因码，而不是"没声音，重启试试"。
@@ -53,9 +53,9 @@
 | `yue-mix` | 总线求和、饱和、分段一致 | 结果与输入顺序无关；分段拼接与整段一致 |
 | `yue-voice` | 语音池、虚拟化、抢占 | 只抢严格更低优先级；活动数不超过上限 |
 | `yue-event` | 四状态三命令状态机 | 只有 `Start` 能进入 `Playing`；`Stop` 永不起播 |
-| `yue-bank` | SHA-256（流式/一次性）、HMAC-SHA256、清单签名、清单、本地 CAS、内容身份、去重率 | 相同内容只有一个身份；对象读回必校验哈希，损坏不覆盖；清单可往返；签名绑定 key id 与规范清单文本 |
+| `yue-bank` | SHA-256（流式/一次性）、HMAC-SHA256、清单签名、清单、本地 CAS、远端对象存储（`ObjectBackend` 抽象 + 校验推拉 + 纯 HTTP/1.1 后端）、内容身份 | 相同内容只有一个身份；对象读回必校验哈希，损坏不覆盖；清单可往返；签名绑定 key id 与规范清单文本；远端损坏字节不写入本地 |
 | `yue-doctor` | 链路诊断与解释 | 返回第一处非 `Active` 跳，不吞原因 |
-| `yue-cli` | `hash` / `info` / `render` / `doctor` | 真实进程端到端测试 |
+| `yue-cli` | `hash` / `info` / `render` / `doctor` / `store` / `remote` / `sign` | 真实进程端到端测试 |
 | `yue-conformance` | 随机化一致性测试（只承载 `tests/`） | 固定种子、可复现 |
 
 `proofs/` 是独立的 Lean 4 工程（`lake build`），与 Rust 实现共享同一套语义定义，不共享代码。
@@ -84,6 +84,11 @@ cargo run -p yue-cli -- store verify /tmp/yue-cas bank.manifest
 cargo run -p yue-cli -- sign bank.manifest release-2026 key.bin bank.sig
 cargo run -p yue-cli -- verify-signature bank.manifest bank.sig key.bin
 
+# 远端对象存储（纯 HTTP/1.1；YUE_REMOTE_TOKEN 可选）
+cargo run -p yue-cli -- remote push /tmp/yue-cas http://127.0.0.1:8080/bucket bank.manifest
+cargo run -p yue-cli -- remote check http://127.0.0.1:8080/bucket bank.manifest
+cargo run -p yue-cli -- remote pull /tmp/yue-cas-b http://127.0.0.1:8080/bucket bank.manifest
+
 # 形式化证明（需要 elan）
 cd proofs && lake build
 ```
@@ -97,7 +102,7 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 
 ## 形式化证明
 
-`proofs/` 当前 11 个模块、71 个定理，全部 `lake build` 通过，无 `sorry`、无自定义 `axiom`：
+`proofs/` 当前 12 个模块、75 个定理，全部 `lake build` 通过，无 `sorry`、无自定义 `axiom`：
 
 - `Yue.Basic`：`absLe` 抽象、两路/三路求和的界、削波边界与幂等。
 - `Yue.Mix`：饱和加法交换律、任意长度总线累加器的输出恒在 `[-ONE, ONE]`。
@@ -107,14 +112,15 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 - `Yue.Time`：小节边界样本号模型的单调与严格递增，`barOfSample (sampleAtBar b) = b`（假设一小节至少一个样本）。
 - `Yue.Rle`：`spanEq` 的剩余不增长与还原恒等式，列表级 `expand (runs xs) = xs` 往返（不含 `YRL1` 字节容器与 65535 游程上限）。
 - `Yue.Bank`：本地 CAS 键值模型——缺失键写入后可查回、已存在键不被覆盖、其他键不受影响、写入幂等、单次写入最多增加一个条目、无重复键不变量保持。
+- `Yue.Remote`：远端拉取的键值模型——写入不破坏其它键的绑定、拉取不覆盖本地已有对象、远端有且清单包含时拉取后本地必存在该键（不覆盖则保留旧值，否则写入远端值）。
 - `Yue.Auth`：常数时间标签比较的整数模型——失配累加器为 0 当且仅当两个序列逐项相等；`verifyTag` 返回 `true` 当且仅当标签与期望相等（不覆盖 SHA-256/HMAC 安全性与执行时间）。
 - `Yue.Graph`：多速率块划分 `ceil` 望远镜恒等式与单调性；PDC 补齐——任意到达时刻列表补到最大值后恰好对齐。
 - `Yue.Resample`：多相重采样相位 `(n*down) mod up` 与整数中心 `(n*down)/up` 的分解、周期、单调性，总输出数 `ceil(len*up/down)` 的零值/单调/`down=1` 特例，以及 `ceil` 次可加性与 `outCount_latency_gap`（FIR 边延迟取整的输出充足性）。
 
 证明覆盖的是**整数抽象模型**，不是浮点实现本身。哪些证了、哪些没证、假设是什么，逐条写在 [`docs/proofs/THEOREMS.md`](docs/proofs/THEOREMS.md)。简版边界：
 
-- 证了：定点范围、削波、求和界、状态机不变量、诊断首故障、三进制打包可逆、参数帧组合可逆、小节边界时间互逆、列表级 RLE 往返、本地 CAS 的键值语义（不覆盖、幂等、无重复键）、标签比较返回值语义、PDC 补齐与多速率块划分望远镜恒等式、重采样相位/中心调度、总输出数代数与 `ceil` 延迟取整代数。
-- 没证：f32 与 Q31 的逐位精化、完整 beat/tick 时间路径与 `i128` 缩放、RLE 字节层与游程上限、本地 CAS 的文件系统原子性/并发、SHA-256/HMAC 的密码学安全性、清单签名的常数时间执行与密钥管理、图拓扑排序存在性/延迟传播与执行器精化、零阶保持重采样的频响/失真界、多相 FIR 重采样的频响/混叠/量化误差界与流式实现精化、连续声波/房间声学、感知音质、真实硬件时序、FFT 浮点误差界。
+- 证了：定点范围、削波、求和界、状态机不变量、诊断首故障、三进制打包可逆、参数帧组合可逆、小节边界时间互逆、列表级 RLE 往返、本地 CAS 的键值语义（不覆盖、幂等、无重复键）、远端拉取的键值存在性与不覆盖、标签比较返回值语义、PDC 补齐与多速率块划分望远镜恒等式、重采样相位/中心调度、总输出数代数与 `ceil` 延迟取整代数。
+- 没证：f32 与 Q31 的逐位精化、完整 beat/tick 时间路径与 `i128` 缩放、RLE 字节层与游程上限、本地 CAS 的文件系统原子性/并发、远端 HTTP 报文解析/超时/响应上限/令牌校验或服务端行为、SHA-256/HMAC 的密码学安全性、清单签名的常数时间执行与密钥管理、图拓扑排序存在性/延迟传播与执行器精化、零阶保持重采样的频响/失真界、多相 FIR 重采样的频响/混叠/量化误差界与流式实现精化、连续声波/房间声学、感知音质、真实硬件时序、FFT 浮点误差界。
 
 ## 与"物理音频"项目的兼容
 
@@ -124,18 +130,18 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 
 ## 状态与路线
 
-当前是 **M0 可验证底座 + M1 本地 CAS + M2 图执行器（含多相 FIR 边重采样接入）**。
+当前是 **M1 内容库（本地 CAS + 清单签名 + 远端对象存储）+ M2 图执行器（含多相 FIR 边重采样接入）**。
 
-- [x] 15 个 crate，169 个测试（含 9 个随机化一致性套件 + 10 个 CLI 端到端用例）
+- [x] 15 个 crate，178 个测试（含 9 个随机化一致性套件 + 12 个 CLI 端到端用例）
 - [x] `forbid(unsafe_code)`、`missing_docs`、workspace 统一 lint
-- [x] Lean 4 证明工程可编译，71 个定理
+- [x] Lean 4 证明工程可编译，75 个定理
 - [x] `yue-bank` 本地 CAS：内容寻址对象布局、原子写入、读回校验、清单核对、`yue store` 命令
 - [x] `yue-bank` 清单签名：流式 SHA-256、HMAC-SHA256（RFC 4231 向量）、分离式 `ManifestSignature` 与 `yue sign` / `verify-signature` 命令（规范见 `docs/specs/AUTH.md`）
+- [x] `yue-bank` 远端对象存储：`ObjectBackend` 传输抽象、`RemoteStore` 带 SHA-256 校验的推拉/清单同步、纯 std HTTP/1.1 `HttpRemote`（Bearer 令牌、超时与响应体上限、损坏字节拒绝落盘）与 `yue remote push|pull|check` 命令（规范见 `docs/specs/REMOTE.md`）
 - [x] M2 基础：`yue-graph` 多速率 + PDC 图执行器（`Source`/`Gain`/`Mix`，默认确定性零阶保持，`process_block` 零堆分配，扇入 ≤64 编译期校验；规范见 `docs/specs/GRAPH.md`）
 - [x] M2 重采样器：`yue-resample` 多相 FIR 有理速率重采样（Q31、每相位归一化、确定性窗函数 sinc、流式 `process_into`/`flush_into` 零堆分配、错误预检不改状态；规范见 `docs/specs/RESAMPLE.md`）
 - [x] M2 FIR 接入：`ResampleMode::PolyphaseFir` 经 `compile_exec_with_resampling` / `Executor::prepare_with_resampling` 接入异速率边，前瞻延迟计入 PDC，源块增量驱动流式重采样器，热路径零分配（默认 ZOH 兼容保留）
 - [x] CI：格式、clippy、测试、文档、证明、仓库治理
-- [ ] M1 剩余：`yue-bank` 远端对象存储后端（本地 CAS 与清单签名已完成，规范见 `docs/specs/STORE.md` 与 `docs/specs/AUTH.md`）
 - [ ] M2 后续：更多图算子/调度、真实回调基准，以及评估是否把 FIR 设为默认边模式
 - [ ] M3：`yue-codec` 增加 Opus 级帧编码的**接口**（不引入第三方实现）
 - [ ] M4：物理音频 C1 离线桥 + 双方的 golden 向量对拍
