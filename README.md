@@ -49,7 +49,7 @@
 | `yue-fft` | DFT、基 2 FFT、卷积 | `ifft(fft(x)) == x`（浮点容差内） |
 | `yue-resample` | 有理速率多相 FIR 重采样（Q31 定点、窗函数 sinc、流式零堆分配） | 每相位系数和恰为 `ONE`；分块与整块逐样本一致；相位/中心调度有 Lean 模型 |
 | `yue-codec` | 16-bit PCM WAV、RLE | `decode_rle(encode_rle(x)) == x` |
-| `yue-graph` | 图编译、拓扑序、延迟传播、PDC、多速率块执行器 | 无环；扇入 ≤64；PDC 补齐与分块望远镜有整数模型；执行器热路径零堆分配 |
+| `yue-graph` | 图编译、拓扑序、延迟传播、PDC、多速率块执行器（ZOH / 可选多相 FIR 边重采样） | 无环；扇入 ≤64；PDC 补齐与分块望远镜有整数模型；FIR 前瞻计入 PDC；执行器热路径零堆分配 |
 | `yue-mix` | 总线求和、饱和、分段一致 | 结果与输入顺序无关；分段拼接与整段一致 |
 | `yue-voice` | 语音池、虚拟化、抢占 | 只抢严格更低优先级；活动数不超过上限 |
 | `yue-event` | 四状态三命令状态机 | 只有 `Start` 能进入 `Playing`；`Stop` 永不起播 |
@@ -93,7 +93,7 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 
 ## 形式化证明
 
-`proofs/` 当前 10 个模块、65 个定理，全部 `lake build` 通过，无 `sorry`、无自定义 `axiom`：
+`proofs/` 当前 10 个模块、67 个定理，全部 `lake build` 通过，无 `sorry`、无自定义 `axiom`：
 
 - `Yue.Basic`：`absLe` 抽象、两路/三路求和的界、削波边界与幂等。
 - `Yue.Mix`：饱和加法交换律、任意长度总线累加器的输出恒在 `[-ONE, ONE]`。
@@ -104,11 +104,11 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 - `Yue.Rle`：`spanEq` 的剩余不增长与还原恒等式，列表级 `expand (runs xs) = xs` 往返（不含 `YRL1` 字节容器与 65535 游程上限）。
 - `Yue.Bank`：本地 CAS 键值模型——缺失键写入后可查回、已存在键不被覆盖、其他键不受影响、写入幂等、单次写入最多增加一个条目、无重复键不变量保持。
 - `Yue.Graph`：多速率块划分 `ceil` 望远镜恒等式与单调性；PDC 补齐——任意到达时刻列表补到最大值后恰好对齐。
-- `Yue.Resample`：多相重采样相位 `(n*down) mod up` 与整数中心 `(n*down)/up` 的分解、周期、单调性，以及总输出数 `ceil(len*up/down)` 的零值/单调/`down=1` 特例。
+- `Yue.Resample`：多相重采样相位 `(n*down) mod up` 与整数中心 `(n*down)/up` 的分解、周期、单调性，总输出数 `ceil(len*up/down)` 的零值/单调/`down=1` 特例，以及 `ceil` 次可加性与 `outCount_latency_gap`（FIR 边延迟取整的输出充足性）。
 
 证明覆盖的是**整数抽象模型**，不是浮点实现本身。哪些证了、哪些没证、假设是什么，逐条写在 [`docs/proofs/THEOREMS.md`](docs/proofs/THEOREMS.md)。简版边界：
 
-- 证了：定点范围、削波、求和界、状态机不变量、诊断首故障、三进制打包可逆、参数帧组合可逆、小节边界时间互逆、列表级 RLE 往返、本地 CAS 的键值语义（不覆盖、幂等、无重复键）、PDC 补齐与多速率块划分望远镜恒等式。
+- 证了：定点范围、削波、求和界、状态机不变量、诊断首故障、三进制打包可逆、参数帧组合可逆、小节边界时间互逆、列表级 RLE 往返、本地 CAS 的键值语义（不覆盖、幂等、无重复键）、PDC 补齐与多速率块划分望远镜恒等式、重采样相位/中心调度、总输出数代数与 `ceil` 延迟取整代数。
 - 没证：f32 与 Q31 的逐位精化、完整 beat/tick 时间路径与 `i128` 缩放、RLE 字节层与游程上限、本地 CAS 的文件系统原子性/并发与 SHA-256、图拓扑排序存在性/延迟传播与执行器精化、零阶保持重采样的频响/失真界、多相 FIR 重采样的频响/混叠/量化误差界与流式实现精化、连续声波/房间声学、感知音质、真实硬件时序、FFT 浮点误差界。
 
 ## 与"物理音频"项目的兼容
@@ -119,17 +119,18 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 
 ## 状态与路线
 
-当前是 **M0 可验证底座 + M1 本地 CAS + M2 图执行器基础版 + 独立多相 FIR 重采样 crate**。
+当前是 **M0 可验证底座 + M1 本地 CAS + M2 图执行器（含多相 FIR 边重采样接入）**。
 
-- [x] 15 个 crate，154 个测试（含 9 个随机化一致性套件 + 8 个 CLI 端到端用例）
+- [x] 15 个 crate，162 个测试（含 9 个随机化一致性套件 + 8 个 CLI 端到端用例）
 - [x] `forbid(unsafe_code)`、`missing_docs`、workspace 统一 lint
-- [x] Lean 4 证明工程可编译，65 个定理
+- [x] Lean 4 证明工程可编译，67 个定理
 - [x] `yue-bank` 本地 CAS：内容寻址对象布局、原子写入、读回校验、清单核对、`yue store` 命令
-- [x] M2 基础：`yue-graph` 多速率 + PDC 图执行器（`Source`/`Gain`/`Mix`，确定性零阶保持重采样，`process_block` 零堆分配，扇入 ≤64 编译期校验；规范见 `docs/specs/GRAPH.md`）
-- [x] M2 重采样器（独立 crate）：`yue-resample` 多相 FIR 有理速率重采样（Q31、每相位归一化、确定性窗函数 sinc、流式 `process_into`/`flush_into` 零堆分配、错误预检不改状态；规范见 `docs/specs/RESAMPLE.md`）
+- [x] M2 基础：`yue-graph` 多速率 + PDC 图执行器（`Source`/`Gain`/`Mix`，默认确定性零阶保持，`process_block` 零堆分配，扇入 ≤64 编译期校验；规范见 `docs/specs/GRAPH.md`）
+- [x] M2 重采样器：`yue-resample` 多相 FIR 有理速率重采样（Q31、每相位归一化、确定性窗函数 sinc、流式 `process_into`/`flush_into` 零堆分配、错误预检不改状态；规范见 `docs/specs/RESAMPLE.md`）
+- [x] M2 FIR 接入：`ResampleMode::PolyphaseFir` 经 `compile_exec_with_resampling` / `Executor::prepare_with_resampling` 接入异速率边，前瞻延迟计入 PDC，源块增量驱动流式重采样器，热路径零分配（默认 ZOH 兼容保留）
 - [x] CI：格式、clippy、测试、文档、证明、仓库治理
 - [ ] M1 剩余：`yue-bank` 远端对象存储后端、清单签名（本地 CAS 已完成，规范见 `docs/specs/STORE.md`）
-- [ ] M2 后续：把 `yue-resample` 接入 `yue-graph` 边重采样与 PDC（替代零阶保持）、更多图算子/调度与真实回调基准
+- [ ] M2 后续：更多图算子/调度、真实回调基准，以及评估是否把 FIR 设为默认边模式
 - [ ] M3：`yue-codec` 增加 Opus 级帧编码的**接口**（不引入第三方实现）
 - [ ] M4：物理音频 C1 离线桥 + 双方的 golden 向量对拍
 
