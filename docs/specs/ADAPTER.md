@@ -95,5 +95,5 @@ Lean 模块 `proofs/Yue/Adpcm.lean`（5 条定理）：
 
 ## 7. 测试覆盖
 
-- `crates/yue-codec/src/adapter.rs` 单测（11 个）：载荷长度公式、静音精确往返、奇数样本补零、独立参考 nibble 对拍、适配器逐帧往返与序号、编码失败无副作用、解码错误映射与隔离、丢包补偿、`reset` 归位、构造配置校验、截断/尾随字节拒绝。
+- `crates/yue-codec/src/adapter_tests.rs` 单测（11 个）：载荷长度公式、静音精确往返、奇数样本补零、独立参考 nibble 对拍、适配器逐帧往返与序号、编码失败无副作用、解码错误映射与隔离、丢包补偿、`reset` 归位、构造配置校验、截断/尾随字节拒绝。
 - `crates/yue-conformance/tests/frame_adapter.rs`（5 个）：4 组独立 Python 参考实现生成的 golden 码流与解码 PCM 逐字节对拍；全部 60 组 Opus 类配置三帧正弦往返（含压缩比与 SNR 下限）；跨帧状态连续性；丢包+字节篡改隔离；后端错误码/输出长度/`UnsupportedConfig` 映射与无副作用。
