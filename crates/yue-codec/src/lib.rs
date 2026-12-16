@@ -1,11 +1,20 @@
-//! 编解码 M0：16-bit PCM WAV 的最小读写，加一个可逆的 RLE 容器。
+//! 编解码：16-bit PCM WAV 的最小读写、可逆 RLE 容器，以及固定帧长编码接口。
 //!
 //! 这里只做「可逆」这件事：`decode(encode(x)) == x` 是硬约束。
 //! Rust 侧用随机化测试覆盖；Lean 侧证明列表级游程模型的往返 (`Yue.Rle`)，
 //! 但 `YRL1` 字节头、字节序与 65535 游程拆分上限未建模（见 docs/proofs/THEOREMS.md）。
+//! `frame` 模块提供 Opus 级帧编码接口与未压缩 PCM16 参考帧容器；它不实现 Opus 位流。
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+
+pub mod frame;
+
+pub use frame::{
+    FrameConfig, FrameDecoder, FrameEncoder, FrameError, FrameInfo, PcmFrameDecoder,
+    PcmFrameEncoder, FRAME_HEADER_BYTES, FRAME_MAGIC, FRAME_VERSION, MAX_FRAME_SAMPLES,
+    MAX_SAMPLE_RATE, OPUS_CLASS_FRAME_US, OPUS_CLASS_SAMPLE_RATES,
+};
 
 use std::fmt;
 use std::fs;
