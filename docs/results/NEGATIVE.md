@@ -24,7 +24,7 @@ Q1.30 的量化噪声在 24-bit 以下通常不可闻，但它**不是**感知�
 
 ## 3. Lean 证明覆盖不到"声音对不对"
 
-26 个定理覆盖的是整数抽象、状态机、诊断、打包。它们不能回答：
+35 个定理覆盖的是整数抽象、时间小节边界、列表级 RLE、状态机、诊断、打包。它们不能回答：
 
 - 这段混音是否好听。
 - 滤波器在真实硬件上是否稳定（`is_stable` 只是系数判据）。
@@ -64,8 +64,8 @@ Q1.30 的量化噪声在 24-bit 以下通常不可闻，但它**不是**感知�
 
 ## 9. 已知未测项
 
-- Windows/macOS 的 CI 矩阵尚未在本地验证（workflow 已写，等首次 push 跑）。
-- `cargo doc` 的 `-D warnings` 尚未本地跑过（CI 会跑）。
+- Windows/macOS 的 CI 矩阵由 GitHub Actions 跑，本地只验证 Linux。
+- `cargo doc -D warnings` 由 `make check` 本地与 CI 同步执行。
 - 没有 fuzz 目标；随机化测试是固定种子的属性测试，不是覆盖率引导的 fuzz。
 - 没有 Miri（全仓库 `forbid(unsafe_code)`，Miri 的收益有限）。
 

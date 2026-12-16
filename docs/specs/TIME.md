@@ -56,14 +56,26 @@ bar_of_sample(sample_at(b)) == b
 - 分数速度（`127.5`、`140/3` 等）跑 2000 个小节，验证 `sample_at` 单调不减。
 - bar 0 的边界单独覆盖（从 `sample_at(0)` 起算，避免"prev = 0"假设）。
 
-## 没有证明的部分
+## Lean 模型（已完成的部分）
 
-Lean 工程当前**没有**时间换算的定理。原因：`sample_at` 涉及 `i128` 乘除、`u64` 截断与 `ceil` 的分段讨论，形式化成本高于本阶段的收益；Rust 侧用随机化测试覆盖。
+`proofs/Yue/Time.lean` 对小节边界（`beat = 0`、`tick = 0`）建立整数模型：
 
-若要补证明，建议先证：
+```
+N = bpm.num
+B = beats_per_bar
+P = 60 * bpm.den * sample_rate
+sampleAtBar N B P b = (b * (B * P) + N - 1) / N
+barOfSample N B P s = (s * N) / (B * P)
+```
 
-1. `sample_at` 对 `bar` 单调不减（`i128` 非负区间）。
-2. `bar_of_sample(sample_at(b)) ≥ b` 与 `≤ b` 的两侧夹逼。
-3. `ceil` 与 `bar_of_sample` 的下取整在同一有理数栅格上互逆。
+`ticks_per_beat` 在 bar 边界约掉。已证 5 条：`sampleAtBar` 单调不减、`sampleAtBar 0 = 0`、在 `0 < N` / `0 < B` / `0 < P` / `N ≤ B * P`（一小节至少一个样本）前提下 `sampleAtBar` 严格递增且 `barOfSample (sampleAtBar b) = b`，以及 `barOfSample` 单调不减。
 
-这三条已登记在 `docs/proofs/THEOREMS.md` 的"待证清单"，不算已完成。
+## 尚未证明的部分
+
+Rust 的 `Tempo::sample_at` 用 `i128` 计算并支持任意 `beat`/`tick`，`bar_of_sample` 分两步整除并做 `u64` 截断；这些与 Lean 模型之间**没有精化证明**，只由 `yue-conformance/tests/time_exact.rs` 的随机与边界测试覆盖。未建模的部分包括：
+
+1. 任意 `(bar, beat, tick)` 的 `sample_at` 与 `bar_of_sample` 完整互逆。
+2. `i128` 中间量的溢出边界与负数截断。
+3. `ticks_per_beat` 不整除时的完整路径。
+
+模型假设与差异逐条登记在 `docs/proofs/THEOREMS.md`。

@@ -47,7 +47,7 @@
 
 1. **禁止 `unsafe`**：所有 crate `#![forbid(unsafe_code)]`。
 2. **实时热路径禁止 trait object**：`yue-core` / `yue-mix` / `yue-graph` / `yue-voice` / `yue-event` / `yue-filt` / `yue-fft` 的 `src/` 不出现 `dyn`。
-3. **实时热路径禁止动态分配**：M2 的 `mix_into`、图执行、语音池操作、状态机转移只读写调用方提供的缓冲区/固定数组；M0 的 `mix`/`mix_slice` 返回 `Vec`，明确标注为**离线/分段**用途，不得放进音频回调。
+3. **实时热路径禁止动态分配**：`yue-mix` 的 `mix_into`/`mix_slice_into` 已提供零堆分配接口，只读写调用方缓冲区；后续图执行、语音池操作、状态机转移的 into/无分配接口同样只读写调用方提供的缓冲区或固定数组。`mix`/`mix_slice` 返回 `Vec`，明确标注为**离线/分段**用途，不得放进音频回调。
 
 第 2、3 条由 `scripts/check_repo.py` 做静态扫描；代码评审兜底。新 API 若必须分配，函数名或文档必须带 `alloc`/`offline` 标记。
 
