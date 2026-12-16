@@ -7,7 +7,7 @@ cd proofs
 lake build          # 首次会下载 Lean 4.36.0
 ```
 
-当前 10 个模块、65 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
+当前 10 个模块、67 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
 
 ## 目录
 
@@ -26,7 +26,7 @@ proofs/
     ├── Rle.lean        # 列表级游程编码往返
     ├── Bank.lean       # 本地 CAS 键值模型（不覆盖、幂等、无重复键）
     ├── Graph.lean      # PDC 补齐与多速率 ceil 分块恒等式
-    └── Resample.lean   # 多相重采样相位/中心调度与总输出数
+    └── Resample.lean   # 多相重采样相位/中心调度、总输出数与 ceil 延迟取整代数
 ```
 
 ## 约定
@@ -50,6 +50,8 @@ proofs/
 10. **`maxList [x]` 需要 `change` 暴露空表**：`maxList` 的递归在 `[x]` 上仍留一层 `maxList []`，`unfold maxList maxAB` 后 `omega` 不一定看到 `maxList [] = 0`；先 `change maxAB x 0 = x` 再展开 `maxAB`。`blockLen_add` 里 `t + a + b` 与 `t + (a + b)` 也要先 `rw [h3] at h2 ⊢` 统一后再 `omega`。
 
 11. **`Nat.div_add_mod` 的乘法顺序**：它给出 `up * (n*down/up) + (n*down)%up = n*down`，而 `center * up + phase` 需要先用 `rw [Nat.mul_comm up ((n * down) / up)] at h` 调整；`Nat.add_mul_mod_self_left` 直接匹配 `(x + up*down) % up = x % up`，`Nat.add_mul_div_left` 的除数是隐式参数，从 `n*down + up*down` 可直接推出 `/ up = ... + down`；`outCount_down_one` 里 `n + 1 - 1` 用 `omega` 改写后再 `Nat.div_one`。
+
+12. **`ceil` 次可加性用 `Nat.div_le_iff_le_mul_add_pred`**：证 `ceilDivR (a+b) d ≤ ceilDivR a d + ceilDivR b d` 时，别直接展开 div 硬算；先由 `Nat.div_add_mod` 与 `Nat.mod_lt` 得到 `a ≤ d * ceilDivR a d`、`b ≤ d * ceilDivR b d`，再对目标应用 `(Nat.div_le_iff_le_mul_add_pred hd).2`，最后 `omega` 收尾。`outCount_latency_gap` 里 `len * up` 拆成 `(len-half)*up + half*up` 用 `rw [← Nat.add_mul, Nat.sub_add_cancel hlen]`。
 
 ## 加新定理的流程
 

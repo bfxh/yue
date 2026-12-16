@@ -53,6 +53,22 @@ theorem centerAt_period (up down n : Nat) (hup : 0 < up) :
 /-- 向上取整除法。 -/
 def ceilDivR (n d : Nat) : Nat := (n + d - 1) / d
 
+/-- 向上取整除法的次可加性：`ceil((a+b)/d) ≤ ceil(a/d) + ceil(b/d)`。 -/
+theorem ceilDivR_add_ge (a b d : Nat) (hd : 0 < d) :
+    ceilDivR (a + b) d ≤ ceilDivR a d + ceilDivR b d := by
+  unfold ceilDivR
+  have ha_mod := Nat.div_add_mod (a + d - 1) d
+  have ha_rem := Nat.mod_lt (a + d - 1) hd
+  have ha : a ≤ d * ((a + d - 1) / d) := by omega
+  have hb_mod := Nat.div_add_mod (b + d - 1) d
+  have hb_rem := Nat.mod_lt (b + d - 1) hd
+  have hb : b ≤ d * ((b + d - 1) / d) := by omega
+  apply (Nat.div_le_iff_le_mul_add_pred hd).2
+  have hsum : a + b ≤ d * (((a + d - 1) / d) + ((b + d - 1) / d)) := by
+    rw [Nat.mul_add]
+    exact Nat.add_le_add ha hb
+  omega
+
 /-- `len` 个输入样本在比例 `up/down` 下的总输出数。 -/
 def outCount (up down len : Nat) : Nat := ceilDivR (len * up) down
 
@@ -73,5 +89,19 @@ theorem outCount_down_one (up len : Nat) : outCount up 1 len = len * up := by
   unfold outCount ceilDivR
   have h : len * up + 1 - 1 = len * up := by omega
   rw [h, Nat.div_one]
+
+/-- 因果前瞻 `half` 个输入样本换算到输出域并向上取整后的延迟。 -/
+def latencyOut (up down half : Nat) : Nat := ceilDivR (half * up) down
+
+/-- 送入 `len` 个输入并留出 `half` 个前瞻后，已产出的输出数至少能覆盖
+    `outCount len - latencyOut half`（图上 FIR 边延迟取整的整数依据）。 -/
+theorem outCount_latency_gap (up down len half : Nat) (hdown : 0 < down)
+    (hlen : half ≤ len) :
+    outCount up down len ≤ outCount up down (len - half) + latencyOut up down half := by
+  unfold outCount latencyOut
+  have hlenmul : (len - half) * up + half * up = len * up := by
+    rw [← Nat.add_mul, Nat.sub_add_cancel hlen]
+  rw [← hlenmul]
+  exact ceilDivR_add_ge ((len - half) * up) (half * up) down hdown
 
 end Yue

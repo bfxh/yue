@@ -1,7 +1,7 @@
 //! 图执行器一致性：随机 DAG 在不同分块方式下输出必须逐样本一致（含多速率与 PDC）。
 
 use yue_core::ONE;
-use yue_graph::{ExecNode, Executor, Op, Rate};
+use yue_graph::{ExecNode, Executor, Op, Rate, ResampleMode};
 
 fn lcg(seed: &mut u64) -> u32 {
     *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
@@ -31,8 +31,10 @@ fn render_whole(
     master: usize,
     total_base: usize,
     sources: &[Vec<i32>],
+    mode: ResampleMode,
 ) -> (Vec<i32>, usize) {
-    let mut ex = Executor::prepare(nodes, master, total_base).expect("prepare whole");
+    let mut ex =
+        Executor::prepare_with_resampling(nodes, master, total_base, mode).expect("prepare whole");
     let refs: Vec<&[i32]> = sources.iter().map(Vec::as_slice).collect();
     let mut buf = vec![0; ex.max_output_block()];
     let n = ex
@@ -47,9 +49,11 @@ fn render_chunked(
     total_base: usize,
     sources: &[Vec<i32>],
     seed: &mut u64,
+    mode: ResampleMode,
 ) -> Vec<i32> {
     let max_chunk = 7usize.min(total_base.max(1));
-    let mut ex = Executor::prepare(nodes, master, max_chunk).expect("prepare chunked");
+    let mut ex =
+        Executor::prepare_with_resampling(nodes, master, max_chunk, mode).expect("prepare chunked");
     let refs: Vec<&[i32]> = sources.iter().map(Vec::as_slice).collect();
     let mut buf = vec![0; ex.max_output_block()];
     let mut got = Vec::new();
@@ -97,8 +101,21 @@ fn random_single_rate_dags_are_chunking_invariant() {
         }
         let total_base = 24usize;
         let sources = source_buffers(&nodes, total_base, &mut seed);
-        let (whole, _) = render_whole(&nodes, n - 1, total_base, &sources);
-        let chunked = render_chunked(&nodes, n - 1, total_base, &sources, &mut seed);
+        let (whole, _) = render_whole(
+            &nodes,
+            n - 1,
+            total_base,
+            &sources,
+            ResampleMode::ZeroOrderHold,
+        );
+        let chunked = render_chunked(
+            &nodes,
+            n - 1,
+            total_base,
+            &sources,
+            &mut seed,
+            ResampleMode::ZeroOrderHold,
+        );
         assert_eq!(chunked, whole, "case {case}");
     }
 }
@@ -143,8 +160,80 @@ fn random_multirate_dags_are_chunking_invariant() {
         }
         let total_base = 24usize;
         let sources = source_buffers(&nodes, total_base, &mut seed);
-        let (whole, _) = render_whole(&nodes, n - 1, total_base, &sources);
-        let chunked = render_chunked(&nodes, n - 1, total_base, &sources, &mut seed);
+        let (whole, _) = render_whole(
+            &nodes,
+            n - 1,
+            total_base,
+            &sources,
+            ResampleMode::ZeroOrderHold,
+        );
+        let chunked = render_chunked(
+            &nodes,
+            n - 1,
+            total_base,
+            &sources,
+            &mut seed,
+            ResampleMode::ZeroOrderHold,
+        );
         assert_eq!(chunked, whole, "case {case}");
+    }
+}
+
+#[test]
+fn random_multirate_fir_dags_are_chunking_invariant() {
+    let rates = [
+        Rate::new(2, 3).unwrap(),
+        Rate::BASE,
+        Rate::new(3, 2).unwrap(),
+        Rate::new(2, 1).unwrap(),
+    ];
+    let mut seed = 0x0f1a_55e5u64;
+    for case in 0..40 {
+        let n = 3 + (lcg(&mut seed) % 6) as usize;
+        let mut nodes = Vec::new();
+        for i in 0..n {
+            let mut inputs = Vec::new();
+            for j in 0..i {
+                if lcg(&mut seed) % 3 == 0 {
+                    inputs.push(j);
+                }
+            }
+            if i == n - 1 && inputs.is_empty() {
+                inputs.push(0);
+            }
+            let rate = rates[(lcg(&mut seed) % rates.len() as u32) as usize];
+            let node = if inputs.is_empty() {
+                ExecNode::source(format!("s{i}"), rate)
+            } else if lcg(&mut seed) % 2 == 0 {
+                ExecNode::mix(format!("m{i}"), rate, inputs)
+            } else {
+                let gain = match lcg(&mut seed) % 3 {
+                    0 => ONE,
+                    1 => ONE / 2,
+                    _ => ONE / 5,
+                };
+                ExecNode::gain(format!("g{i}"), rate, inputs[0], gain)
+            };
+            let latency = lcg(&mut seed) % 4;
+            nodes.push(node.with_latency(latency));
+        }
+        let total_base = 36usize;
+        let sources = source_buffers(&nodes, total_base, &mut seed);
+        let (whole, _) = render_whole(
+            &nodes,
+            n - 1,
+            total_base,
+            &sources,
+            ResampleMode::PolyphaseFir,
+        );
+        let chunked = render_chunked(
+            &nodes,
+            n - 1,
+            total_base,
+            &sources,
+            &mut seed,
+            ResampleMode::PolyphaseFir,
+        );
+        assert_eq!(chunked, whole, "FIR case {case}");
     }
 }
