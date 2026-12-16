@@ -291,4 +291,115 @@ theorem yla1_prefix_bytes_eq : yla1PrefixBytes = 22 := by decide
 /-- 固定头部总长度等于 26。 -/
 theorem yla1_header_bytes_eq : yla1HeaderBytes = 26 := by decide
 
+/-- 串接字段的字节表长度等于各字段宽度之和。 -/
+theorem encodeFieldsLE_length : ∀ (fs : List (Nat × Nat)),
+    (encodeFieldsLE fs).length = (fs.map Prod.fst).sum := by
+  intro fs
+  induction fs with
+  | nil => rfl
+  | cons p fs ih =>
+      cases p with
+      | mk w v =>
+          simp [encodeFieldsLE, leBytesAux_length, ih]
+
+/-- 字段宽度列表的累计偏移：`[0, w0, w0+w1, …]`，最后一项等于总字节数。 -/
+def fieldOffsets : List Nat → List Nat
+  | [] => [0]
+  | w :: ws => 0 :: (fieldOffsets ws).map (fun o => w + o)
+
+/-- C1 结构体 `yue_phys_impulse_v1` 的字段宽度：
+`abi_version 4`、`flags 4`、`frame 8`、`position 12`、`normal 12`、
+`energy 4`、`material_id 4`、`reserved0 4`、`reserved1 12`。 -/
+def abiV1Widths : List Nat := [4, 4, 8, 12, 12, 4, 4, 4, 12]
+
+/-- C1 结构体的固定字节数。 -/
+def abiV1Bytes : Nat := 4 + 4 + 8 + 12 + 12 + 4 + 4 + 4 + 12
+
+/-- 字段宽度和等于 64。 -/
+theorem abiV1_widths_sum : abiV1Widths.sum = 64 := by decide
+
+/-- C1 固定字节数等于 64。 -/
+theorem abiV1_bytes_eq : abiV1Bytes = 64 := by decide
+
+/-- C1 字段累计偏移恰为 `[0, 4, 8, 16, 28, 40, 44, 48, 52, 64]`
+（9 个字段的起点与总长，对应 `offsetof` 语义）。 -/
+theorem abiV1_offsets_eq :
+    fieldOffsets abiV1Widths = [0, 4, 8, 16, 28, 40, 44, 48, 52, 64] := by decide
+
+/-- C1 字段级精化：9 个字段宽度依次为 `abiV1Widths`、每值小于 `256^宽度` 时，
+小端串接后按宽度切分能逐字段还原。 -/
+theorem abiV1_decode_encode (fs : List (Nat × Nat))
+    (hwidth : fs.map Prod.fst = abiV1Widths)
+    (hbound : ∀ p ∈ fs, p.2 < 256 ^ p.1) :
+    decodeFieldsLE abiV1Widths (encodeFieldsLE fs) = some (fs.map Prod.snd) := by
+  rw [← hwidth]
+  exact decodeFieldsLE_encode fs hbound
+
+/-- 合法 C1 字段串的小端编码长度恰为 64 字节。 -/
+theorem abiV1_encode_length (fs : List (Nat × Nat)) (hwidth : fs.map Prod.fst = abiV1Widths) :
+    (encodeFieldsLE fs).length = 64 := by
+  rw [encodeFieldsLE_length, hwidth, abiV1_widths_sum]
+
+/-- 零值的小端字节编码恰为全零字节表。 -/
+theorem leBytesAux_zero : ∀ (n : Nat), leBytesAux n 0 = List.replicate n 0 := by
+  intro n
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+      rw [leBytesAux, Nat.zero_mod, Nat.zero_div, ih, List.replicate_succ]
+
+/-- 全零字节表的小端还原为零。 -/
+theorem fromLE_replicate_zero : ∀ (n : Nat), fromLE (List.replicate n 0) = 0 := by
+  intro n
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+      rw [List.replicate_succ, fromLE]
+      simp [ih]
+
+/-- 每个字节都 `< 256` 时，小端还原为零当且仅当所有字节为零。 -/
+theorem fromLE_eq_zero_iff : ∀ (xs : List Nat), (∀ b ∈ xs, b < 256) →
+    (fromLE xs = 0 ↔ ∀ b ∈ xs, b = 0) := by
+  intro xs
+  induction xs with
+  | nil =>
+      intro _
+      simp [fromLE]
+  | cons b xs ih =>
+      intro hb
+      have hb0 : b < 256 := hb b (by simp)
+      have hxs : ∀ x ∈ xs, x < 256 := by
+        intro x hx
+        exact hb x (by simp [hx])
+      rw [fromLE, Nat.mod_eq_of_lt hb0]
+      constructor
+      · intro h
+        have hb_eq : b = 0 := by omega
+        have hle : fromLE xs = 0 := by omega
+        have hrest := (ih hxs).mp hle
+        intro x hx
+        cases hx with
+        | head => exact hb_eq
+        | tail _ htail => exact hrest x htail
+      · intro hall
+        have hb_eq : b = 0 := hall b (by simp)
+        have hrest : fromLE xs = 0 :=
+          (ih hxs).mpr (by
+            intro x hx
+            exact hall x (by simp [hx]))
+        simp [hb_eq, hrest]
+
+/-- 字段值小于 `256^w` 时，其 `w` 字节小端编码全零当且仅当字段值为 0
+（模型 `reserved0`/`reserved1` 的全零校验）。 -/
+theorem leBytesAux_eq_zero_iff (w v : Nat) (hv : v < 256 ^ w) :
+    leBytesAux w v = List.replicate w 0 ↔ v = 0 := by
+  constructor
+  · intro h
+    have hfrom : fromLE (leBytesAux w v) = fromLE (List.replicate w 0) := by rw [h]
+    rw [fromLE_leBytesAux_lt w v hv, fromLE_replicate_zero] at hfrom
+    exact hfrom
+  · intro h
+    subst h
+    exact leBytesAux_zero w
+
 end Yue
