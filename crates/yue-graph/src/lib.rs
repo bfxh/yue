@@ -8,7 +8,13 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod exec;
+
+pub use exec::{compile_exec, ExecCompiled, ExecError, ExecNode, Executor, Op, Rate};
+
 use std::collections::VecDeque;
+
+use yue_mix::MAX_VOICES;
 
 /// 一个图节点。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +66,13 @@ pub enum GraphError {
     },
     /// 空图。
     Empty,
+    /// 扇入超过 [`MAX_VOICES`]（64 路，i64 累加安全上限）。
+    TooManyInputs {
+        /// 出错节点。
+        node: usize,
+        /// 实际输入数。
+        count: usize,
+    },
 }
 
 /// 编译：拓扑排序 + 延迟传播 + PDC 补齐。
@@ -69,6 +82,12 @@ pub fn compile(nodes: &[Node]) -> Result<Compiled, GraphError> {
     }
     let n = nodes.len();
     for (i, node) in nodes.iter().enumerate() {
+        if node.inputs.len() > MAX_VOICES {
+            return Err(GraphError::TooManyInputs {
+                node: i,
+                count: node.inputs.len(),
+            });
+        }
         for &j in &node.inputs {
             if j >= n || j == i {
                 return Err(GraphError::BadInput { node: i, input: j });
@@ -183,6 +202,15 @@ mod tests {
     #[test]
     fn empty_graph_is_rejected() {
         assert_eq!(compile(&[]), Err(GraphError::Empty));
+    }
+
+    #[test]
+    fn fan_in_over_max_voices_is_rejected() {
+        let nodes = vec![Node::new("s", 0, vec![]), Node::new("bus", 0, vec![0; 65])];
+        assert_eq!(
+            compile(&nodes),
+            Err(GraphError::TooManyInputs { node: 1, count: 65 })
+        );
     }
 
     #[test]

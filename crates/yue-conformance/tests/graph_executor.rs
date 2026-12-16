@@ -1,0 +1,150 @@
+//! 图执行器一致性：随机 DAG 在不同分块方式下输出必须逐样本一致（含多速率与 PDC）。
+
+use yue_core::ONE;
+use yue_graph::{ExecNode, Executor, Op, Rate};
+
+fn lcg(seed: &mut u64) -> u32 {
+    *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+    (*seed >> 33) as u32
+}
+
+fn source_buffers(nodes: &[ExecNode], total_base: usize, seed: &mut u64) -> Vec<Vec<i32>> {
+    let mut out = Vec::new();
+    for (i, node) in nodes.iter().enumerate() {
+        if matches!(node.op, Op::Source) {
+            let len = (total_base as u128 * node.rate.num as u128).div_ceil(node.rate.den as u128)
+                as usize
+                + 2;
+            let mut v = Vec::with_capacity(len);
+            for t in 0..len {
+                let jitter = (lcg(seed) % 7) as i32;
+                v.push(((i as i32 * 37 + t as i32 * 13 + 7 + jitter) % 2001) - 1000);
+            }
+            out.push(v);
+        }
+    }
+    out
+}
+
+fn render_whole(
+    nodes: &[ExecNode],
+    master: usize,
+    total_base: usize,
+    sources: &[Vec<i32>],
+) -> (Vec<i32>, usize) {
+    let mut ex = Executor::prepare(nodes, master, total_base).expect("prepare whole");
+    let refs: Vec<&[i32]> = sources.iter().map(Vec::as_slice).collect();
+    let mut buf = vec![0; ex.max_output_block()];
+    let n = ex
+        .process_block(total_base, &refs, &mut buf)
+        .expect("whole block");
+    (buf[..n].to_vec(), ex.compiled().total_latency_base as usize)
+}
+
+fn render_chunked(
+    nodes: &[ExecNode],
+    master: usize,
+    total_base: usize,
+    sources: &[Vec<i32>],
+    seed: &mut u64,
+) -> Vec<i32> {
+    let max_chunk = 7usize.min(total_base.max(1));
+    let mut ex = Executor::prepare(nodes, master, max_chunk).expect("prepare chunked");
+    let refs: Vec<&[i32]> = sources.iter().map(Vec::as_slice).collect();
+    let mut buf = vec![0; ex.max_output_block()];
+    let mut got = Vec::new();
+    let mut pos = 0usize;
+    while pos < total_base {
+        let want = 1 + (lcg(seed) % max_chunk as u32) as usize;
+        let len = want.min(total_base - pos);
+        let n = ex.process_block(len, &refs, &mut buf).expect("chunk block");
+        got.extend_from_slice(&buf[..n]);
+        pos += len;
+    }
+    got
+}
+
+#[test]
+fn random_single_rate_dags_are_chunking_invariant() {
+    let mut seed = 0x5eed_1234u64;
+    for case in 0..40 {
+        let n = 3 + (lcg(&mut seed) % 6) as usize;
+        let mut nodes = Vec::new();
+        for i in 0..n {
+            let mut inputs = Vec::new();
+            for j in 0..i {
+                if lcg(&mut seed) % 3 == 0 {
+                    inputs.push(j);
+                }
+            }
+            if i == n - 1 && inputs.is_empty() {
+                inputs.push(0);
+            }
+            let latency = lcg(&mut seed) % 5;
+            let node = if inputs.is_empty() {
+                ExecNode::source(format!("s{i}"), Rate::BASE)
+            } else if lcg(&mut seed) % 2 == 0 {
+                ExecNode::mix(format!("m{i}"), Rate::BASE, inputs)
+            } else {
+                let gain = match lcg(&mut seed) % 3 {
+                    0 => ONE,
+                    1 => ONE / 2,
+                    _ => -ONE / 3,
+                };
+                ExecNode::gain(format!("g{i}"), Rate::BASE, inputs[0], gain)
+            };
+            nodes.push(node.with_latency(latency));
+        }
+        let total_base = 24usize;
+        let sources = source_buffers(&nodes, total_base, &mut seed);
+        let (whole, _) = render_whole(&nodes, n - 1, total_base, &sources);
+        let chunked = render_chunked(&nodes, n - 1, total_base, &sources, &mut seed);
+        assert_eq!(chunked, whole, "case {case}");
+    }
+}
+
+#[test]
+fn random_multirate_dags_are_chunking_invariant() {
+    let rates = [
+        Rate::new(1, 2).unwrap(),
+        Rate::BASE,
+        Rate::new(3, 2).unwrap(),
+        Rate::new(2, 1).unwrap(),
+    ];
+    let mut seed = 0x0dd_ba11u64;
+    for case in 0..40 {
+        let n = 3 + (lcg(&mut seed) % 6) as usize;
+        let mut nodes = Vec::new();
+        for i in 0..n {
+            let mut inputs = Vec::new();
+            for j in 0..i {
+                if lcg(&mut seed) % 3 == 0 {
+                    inputs.push(j);
+                }
+            }
+            if i == n - 1 && inputs.is_empty() {
+                inputs.push(0);
+            }
+            let rate = rates[(lcg(&mut seed) % rates.len() as u32) as usize];
+            let node = if inputs.is_empty() {
+                ExecNode::source(format!("s{i}"), rate)
+            } else if lcg(&mut seed) % 2 == 0 {
+                ExecNode::mix(format!("m{i}"), rate, inputs)
+            } else {
+                let gain = match lcg(&mut seed) % 3 {
+                    0 => ONE,
+                    1 => ONE / 2,
+                    _ => ONE / 5,
+                };
+                ExecNode::gain(format!("g{i}"), rate, inputs[0], gain)
+            };
+            let latency = lcg(&mut seed) % 4;
+            nodes.push(node.with_latency(latency));
+        }
+        let total_base = 24usize;
+        let sources = source_buffers(&nodes, total_base, &mut seed);
+        let (whole, _) = render_whole(&nodes, n - 1, total_base, &sources);
+        let chunked = render_chunked(&nodes, n - 1, total_base, &sources, &mut seed);
+        assert_eq!(chunked, whole, "case {case}");
+    }
+}
