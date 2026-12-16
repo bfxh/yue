@@ -289,17 +289,14 @@ fn cmd_verify_signature(manifest: &str, sig_file: &str, key_file: &str) -> ExitC
             return ExitCode::FAILURE;
         }
     };
-    match fs::read_to_string(sig_file) {
+    let sig_text = match fs::read_to_string(sig_file) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("yue: {e}");
             return ExitCode::FAILURE;
         }
     };
-    let sig = match fs::read_to_string(sig_file)
-        .map_err(|e| e.to_string())
-        .and_then(|t| ManifestSignature::parse(&t).map_err(|e| e.to_string()))
-    {
+    let sig = match ManifestSignature::parse(&sig_text) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("yue: {e}");
