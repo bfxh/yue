@@ -61,6 +61,8 @@
 - 仓库不存放素材本体；本地 CAS 根目录是运行时数据，不属于仓库。
 - 客户端命令：`yue store put <root> <file>`、`get <root> <hash> <out>`、
   `check <root>`、`verify <root> <manifest>`。
+- 远端对象存储（`ObjectBackend` 抽象、`RemoteStore` 校验推拉、纯 HTTP/1.1 `HttpRemote` 与
+  `yue remote` 命令）见 `docs/specs/REMOTE.md`；远端只是按同一内容哈希存取字节，不改变本地布局。
 
 ## 与形式化模型的关系
 
