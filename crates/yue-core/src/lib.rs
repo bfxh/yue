@@ -73,7 +73,7 @@ impl From<i16> for Q31 {
 }
 
 impl From<Q31> for i16 {
-    fn from(x: Q31) -> i16 {
+    fn from(x: Q31) -> Self {
         ((x.0 as i64) >> 15).clamp(-32768, 32767) as i16
     }
 }

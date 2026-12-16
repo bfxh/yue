@@ -234,18 +234,12 @@ mod tests {
             ParamFrame::new(12, 0, 0, 0),
             Err(PackError::DigitOutOfRange)
         );
-        assert_eq!(
-            ParamFrame::new(0, 8, 0, 0),
-            Err(PackError::DigitOutOfRange)
-        );
+        assert_eq!(ParamFrame::new(0, 8, 0, 0), Err(PackError::DigitOutOfRange));
         assert_eq!(
             ParamFrame::new(0, 0, 32, 0),
             Err(PackError::DigitOutOfRange)
         );
-        assert_eq!(
-            ParamFrame::new(0, 0, 0, 5),
-            Err(PackError::DigitOutOfRange)
-        );
+        assert_eq!(ParamFrame::new(0, 0, 0, 5), Err(PackError::DigitOutOfRange));
         let invalid = ParamFrame {
             pitch_class: 12,
             ..base
