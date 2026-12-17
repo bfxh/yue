@@ -605,6 +605,14 @@ fn read_head(reader: &mut impl BufRead) -> Result<ResponseHead, RemoteError> {
     }
     let text = std::str::from_utf8(&buf)
         .map_err(|_| RemoteError::Protocol("response headers are not valid UTF-8".into()))?;
+    if text
+        .split("\r\n")
+        .any(|line| line.chars().any(char::is_control))
+    {
+        return Err(RemoteError::Protocol(
+            "response headers contain control characters".into(),
+        ));
+    }
     let mut lines = text.split("\r\n");
     let status_line = lines.next().unwrap_or("");
     let mut parts = status_line.splitn(3, ' ');
@@ -932,6 +940,28 @@ mod tests {
                     bytes: bytes.len() as u64,
                 })
                 .collect(),
+        }
+    }
+
+    #[test]
+    fn read_head_rejects_control_characters_in_response() {
+        let mut ok =
+            std::io::Cursor::new(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".as_slice());
+        let head = read_head(&mut ok).unwrap();
+        assert_eq!(head.status, 200);
+        assert_eq!(head.reason, "OK");
+        let cases: [&[u8]; 4] = [
+            b"HTTP/1.1 500 \x1b[31mboom\r\nContent-Length: 0\r\n\r\n",
+            b"HTTP/1.1 500 bad\nline\r\nContent-Length: 0\r\n\r\n",
+            b"HTTP/1.1 500 bad\xc2\x85line\r\nContent-Length: 0\r\n\r\n",
+            b"HTTP/1.1 500 bad\r\nX-Test: \x07\r\n\r\n",
+        ];
+        for raw in cases {
+            let mut reader = std::io::Cursor::new(raw);
+            assert!(
+                matches!(read_head(&mut reader), Err(RemoteError::Protocol(_))),
+                "control characters must be rejected: {raw:?}"
+            );
         }
     }
 

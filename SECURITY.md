@@ -15,11 +15,12 @@
 
 | 威胁 | 入口 | 缓解 |
 | --- | --- | --- |
-| 畸形 WAV（越界 chunk、超大帧数、头部溢出） | `read_wav` / `write_wav` | 严格边界检查，chunk 结束偏移与长度计算用 `checked_add`；`write_wav` 校验声道数/采样率并用 checked 算术限制 RIFF/u32 长度与 `byte_rate`（`Unsupported`/`TooLarge`），错误返回 `CodecError`，不 panic、不写部分文件。整文件读入内存，M0 未设大小上限（已知缺口） |
+| 畸形 WAV（越界 chunk、超大帧数、头部溢出、超大/特殊文件） | `read_wav` / `write_wav` | 严格边界检查，chunk 结束偏移与长度计算用 `checked_add`；`write_wav` 校验声道数/采样率并用 checked 算术限制 RIFF/u32 长度与 `byte_rate`（`Unsupported`/`TooLarge`），错误返回 `CodecError`，不 panic、不写部分文件；`read_wav` 只接受普通文件（拒绝目录、设备、FIFO），元数据超过 `MAX_WAV_BYTES = 256 MiB` 直接返回 `TooLarge`，并用 `take(MAX_WAV_BYTES + 1)` 封顶读取、`try_reserve_exact` 分配，文件增长超限仍拒绝 |
 | 清单注入（重复 hash、坏行、非十六进制、非 ASCII 边界） | `Manifest::parse` | 逐行校验 64 hex，`parse_hex` 按字节解析而非 UTF-8 字符串切片，非 ASCII 输入安全返回 `None`；未知关键字/坏行返回 `BadLine`/`BadHash`；不 panic。M0 未设行长上限（已知缺口） |
-| 资源耗尽（巨大 `len` 传给混音、超大 WAV、图预分配放大、多条 FIR 边重采样器系数表叠加） | `mix(contribs, len)` / `read_wav` / `Executor::prepare*` / `compile_exec_with_resampling` | 图执行器限制 `max_base_block ≤ MAX_BASE_BLOCK = 65536`，并把节点缓冲、延迟线、边暂存、FIR `fresh`/`pending` 以及每条 FIR 边的 `Resampler` 系数表与环形历史合计限制在 `MAX_WORK_SAMPLES = 16_777_216` 样本（分配前记账；超限返回 `InvalidBlockSize`/`ResourceLimit`）；图编译计划用不分配系数表的 `Resampler::plan_default`；调用方仍负责 `mix(contribs, len)` 的 `len` 合理性；M0 的 WAV 读取无大小上限（已知缺口） |
-| 整数溢出 | Q31/gain/混音/时间换算 | `i64` 中间值 + 出口 clamp；`saturating_add`；`Rational::new` 与 `Tempo` 换算改用 `i128`/`u128` 并显式处理可表示范围；测试覆盖极值 |
+| 资源耗尽（巨大 `len` 传给混音、超大 WAV、图预分配放大、多条 FIR 边重采样器系数表叠加） | `mix(contribs, len)` / `read_wav` / `Executor::prepare*` / `compile_exec_with_resampling` | 图执行器限制 `max_base_block ≤ MAX_BASE_BLOCK = 65536`，并把节点缓冲、延迟线、边暂存、FIR `fresh`/`pending` 以及每条 FIR 边的 `Resampler` 系数表与环形历史合计限制在 `MAX_WORK_SAMPLES = 16_777_216` 样本（分配前记账；超限返回 `InvalidBlockSize`/`ResourceLimit`）；图编译计划用不分配系数表的 `Resampler::plan_default`；`read_wav` 只接受普通文件且读取上限 `MAX_WAV_BYTES = 256 MiB`；调用方仍负责 `mix(contribs, len)` 的 `len` 合理性 |
+| 整数溢出 | Q31/gain/混音/时间换算 | `i64` 中间值 + 出口 clamp；`saturating_add`；`Rational::new` 与 `Tempo` 换算改用 `i128`/`u128` 并显式处理可表示范围；`Tempo::samples_per_beat` 的商超出 `u64` 时返回 `None` 而非截断；测试覆盖极值 |
 | 本地 CAS 符号链接/非普通文件 | `LocalStore::open/contains/get/put/verify_all` | 用 `symlink_metadata` 拒绝符号链接、目录、设备等非普通对象文件（`NotRegularFile`）；`objects/`、`objects/<xx>/` 与 `tmp/` 必须是真实目录（`NotDirectory`），不跟随目录符号链接在根目录外读写；`verify_all` 仍拒绝对象目录中的符号链接条目。CAS 根目录本身视为本地受信任路径 |
+| 远端异常/恶意 HTTP 响应（控制字符注入终端/日志） | `HttpRemote::read_head` | 头部总长 ≤ 64 KiB、UTF-8 校验；状态行与每个头部行拒绝任何 Unicode 控制字符（含 ESC/C0/C1/DEL/制表符/裸 CR/LF），返回 `RemoteError::Protocol`，不把原始转义序列拼进 `Backend`/`Protocol` 错误文本 |
 | SHA-256 实现错误 | `yue-bank` | NIST 三组向量 + 空串/长串测试 |
 | 供应链 | Cargo 依赖 | 零运行时依赖；`Cargo.lock` 只含本仓库成员 |
 | 恶意物理事件与深层 JSON | C0 manifest / JSONL | 契约要求拒绝 NaN/Inf、越界 frame、重复字段与非单位法线；手写 JSON 解析器限制嵌套深度 `MAX_JSON_DEPTH = 64`，超限返回 `JsonTooDeep`，防止递归栈溢出 |
@@ -39,6 +40,9 @@
 
 ## 已修复记录
 
+- 2026-12-18：`yue-time::Tempo::samples_per_beat` 在极端慢速（如 `Rational::new(1, i64::MAX)`）下 `60 * sample_rate * den / num` 超出 `u64`，此前用 `as u64` 静默截断为错误样本数；现改用 `u64::try_from(...).ok()` 返回 `None`，`samples_per_bar` 随之返回 `None`。
+- 2026-12-18：`yue-codec::read_wav` 此前用 `fs::read` 整文件读入且不设上限，超大文件或 `/dev/zero`、FIFO 等特殊路径可触发 OOM/阻塞；现只接受普通文件，元数据超过 `MAX_WAV_BYTES = 256 MiB` 直接返回 `CodecError::TooLarge`，并以 `try_reserve_exact` + `take(MAX_WAV_BYTES + 1)` 封顶读取（读取期间文件增长超限仍拒绝）。
+- 2026-12-18：`yue-bank::HttpRemote::read_head` 把服务端可控的 reason 短语与非法状态行/头部行原样写入 `Protocol`/`Backend` 错误文本，CLI 打印到终端可注入 ANSI ESC 等控制序列；现拒绝含任何 Unicode 控制字符（含 ESC、C0/C1、DEL、制表符、裸 CR/LF）的响应状态行/头部行并返回 `Protocol`。
 - 2026-12-18：`yue-graph` FIR 执行器在 `prepare_with_resampling` 中为每条异速率边分配的 `Resampler` 系数表与环形历史未计入 `MAX_WORK_SAMPLES`，多条边可叠出数 GB 内存；现于构造前精确记账（`Resampler::default_work_samples`），超限返回 `ExecError::ResourceLimit`，并让编译期 `fir_edge_plan` 使用不分配系数表的 `Resampler::plan_default`。
 - 2026-12-18：`yue-bank::LocalStore` 只拒绝对象文件本身的符号链接，`objects/`、`objects/<xx>/`、`tmp/` 被替换为符号链接时仍可把读写引到根目录外；现用 `symlink_metadata` 校验目录为真实目录，违反时返回 `StoreError::NotDirectory`。
 - 2026-12-18：`yue-graph` 执行器 `prepare` 只检查整数转换溢出，未限制 `max_base_block`、节点速率比与 `latency`/PDC 延迟线分配，小图可请求数 GB 工作缓冲或延迟线；新增 `MAX_BASE_BLOCK = 65536`、`MAX_WORK_SAMPLES = 16_777_216` 与 `ExecError::ResourceLimit`，在分配前统一记账拒绝。

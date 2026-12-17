@@ -32,7 +32,14 @@ pub use frame::{
 
 use std::fmt;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
+
+/// WAV 读取允许的最大文件字节数（256 MiB）。
+///
+/// `read_wav` 在分配前检查普通文件元数据，并在读取时再用 `take(MAX_WAV_BYTES + 1)`
+/// 封顶，避免超大文件或 `/dev/zero` 之类的特殊文件耗尽内存。
+pub const MAX_WAV_BYTES: u64 = 256 * 1024 * 1024;
 
 /// 编解码错误。
 #[derive(Debug, PartialEq, Eq)]
@@ -49,7 +56,8 @@ pub enum CodecError {
     BadLength,
     /// RLE 解码结果无法分配（超大头部或实际展开后的容量超限）。
     OutOfMemory,
-    /// WAV 头部或长度字段超出 RIFF / u32 可表示范围，或计算溢出。
+    /// WAV 头部或长度字段超出 RIFF / u32 可表示范围、计算溢出，或文件超过
+    /// [`MAX_WAV_BYTES`]。
     TooLarge,
     /// IO 错误（只保留错误串，避免把 std 类型泄进 API）。
     Io(String),
@@ -64,7 +72,7 @@ impl fmt::Display for CodecError {
             Self::BadMagic => write!(f, "bad RLE magic"),
             Self::BadLength => write!(f, "bad RLE length"),
             Self::OutOfMemory => write!(f, "RLE output allocation failed"),
-            Self::TooLarge => write!(f, "WAV exceeds RIFF/u32 size limits"),
+            Self::TooLarge => write!(f, "WAV exceeds size limits"),
             Self::Io(e) => write!(f, "io error: {e}"),
         }
     }
@@ -105,9 +113,33 @@ impl Wav {
     }
 }
 
-/// 读 WAV。
+fn read_wav_bytes(path: &Path) -> Result<Vec<u8>, CodecError> {
+    let file = fs::File::open(path).map_err(|e| CodecError::Io(e.to_string()))?;
+    let meta = file.metadata().map_err(|e| CodecError::Io(e.to_string()))?;
+    if !meta.file_type().is_file() {
+        return Err(CodecError::Io("not a regular file".into()));
+    }
+    if meta.len() > MAX_WAV_BYTES {
+        return Err(CodecError::TooLarge);
+    }
+    let initial = usize::try_from(meta.len()).map_err(|_| CodecError::TooLarge)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(initial)
+        .map_err(|_| CodecError::OutOfMemory)?;
+    let mut limited = file.take(MAX_WAV_BYTES + 1);
+    limited
+        .read_to_end(&mut bytes)
+        .map_err(|e| CodecError::Io(e.to_string()))?;
+    if bytes.len() as u64 > MAX_WAV_BYTES {
+        return Err(CodecError::TooLarge);
+    }
+    Ok(bytes)
+}
+
+/// 读 WAV；只接受普通文件，文件大小超过 [`MAX_WAV_BYTES`] 返回 [`CodecError::TooLarge`]。
 pub fn read_wav(path: impl AsRef<Path>) -> Result<Wav, CodecError> {
-    let bytes = fs::read(path).map_err(|e| CodecError::Io(e.to_string()))?;
+    let bytes = read_wav_bytes(path.as_ref())?;
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return Err(CodecError::NotWav);
     }
@@ -301,6 +333,22 @@ mod tests {
         let r = read_wav(&path);
         let _ = fs::remove_file(&path);
         assert_eq!(r, Err(CodecError::NotWav));
+    }
+
+    #[test]
+    fn wav_reader_rejects_oversized_and_non_regular_files() {
+        let path = tmp("oversized.wav");
+        let _ = fs::remove_file(&path);
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(MAX_WAV_BYTES + 1).unwrap();
+        assert_eq!(read_wav(&path), Err(CodecError::TooLarge));
+        let _ = fs::remove_file(&path);
+
+        let dir = tmp("dir.wav");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).unwrap();
+        assert!(matches!(read_wav(&dir), Err(CodecError::Io(_))));
+        let _ = fs::remove_dir(&dir);
     }
 
     #[test]

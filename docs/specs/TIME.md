@@ -55,6 +55,9 @@ bar_of_sample(sample_at(b)) == b
 - `sample_at` / `bar_of_sample` 对采样率为 0、拍号/分拍为 0、速度为 0 或负的退化 `Tempo`
   返回 0；`sample_at` 的 `i128` 中间溢出饱和到 `u64::MAX`，`bar_of_sample` 用 `u128` 并约去
   `ticks_per_beat` 避免中间溢出，结果超过 `u64::MAX` 时同样饱和。二者不再因极端参数 panic。
+- `samples_per_beat` 在不能整除时不返回样本数；商超出 `u64` 可表示范围（例如
+  `Rational::new(1, i64::MAX)` 的极慢速度）时返回 `None` 而不是 `as u64` 静默截断；
+  `samples_per_bar` 继承该 `None`，并在乘以拍数溢出时也返回 `None`。
 
 ## 测试
 
@@ -64,7 +67,8 @@ bar_of_sample(sample_at(b)) == b
 - 分数速度（`127.5`、`140/3` 等）跑 2000 个小节，验证 `sample_at` 单调不减。
 - bar 0 的边界单独覆盖（从 `sample_at(0)` 起算，避免"prev = 0"假设）。
 - `yue-time` 单测与 `crates/yue-time/tests/test_panic_range.rs` 覆盖 `i64::MIN` 约分、零采样率、
-  零速度/拍号、`i64::MAX` 速度与 `u64::MAX` 样本位置的溢出边界。
+  零速度/拍号、`i64::MAX` 速度、`u64::MAX` 样本位置的溢出边界，以及极慢速度下
+  `samples_per_beat`/`samples_per_bar` 返回 `None` 而非截断。
 
 ## Lean 模型（已完成的部分）
 

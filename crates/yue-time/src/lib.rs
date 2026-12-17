@@ -117,7 +117,7 @@ impl Tempo {
         }
     }
 
-    /// 一拍多少样本；不整除时返回 `None`（说明这条速度在样本栅格上不闭合）。
+    /// 一拍多少样本；不整除或结果超出 `u64` 可表示范围时返回 `None`。
     #[must_use]
     pub fn samples_per_beat(&self, sample_rate: u32) -> Option<u64> {
         let num = 60i128 * i128::from(sample_rate) * i128::from(self.bpm.den);
@@ -125,7 +125,7 @@ impl Tempo {
         if den <= 0 || num % den != 0 {
             None
         } else {
-            Some((num / den) as u64)
+            u64::try_from(num / den).ok()
         }
     }
 
@@ -231,6 +231,15 @@ mod tests {
     fn tempo_100_bpm_bar_is_exact() {
         let t = Tempo::new(Rational::integer(100), 4, 960);
         assert_eq!(t.samples_per_bar(48_000), Some(115_200));
+    }
+
+    #[test]
+    fn extremely_slow_tempo_returns_none_instead_of_wrapping() {
+        let tiny_bpm = Tempo::new(Rational::new(1, i64::MAX), 4, 960);
+        assert_eq!(tiny_bpm.samples_per_beat(48_000), None);
+        assert_eq!(tiny_bpm.samples_per_bar(48_000), None);
+        let exact_large = Tempo::new(Rational::new(1, 2), 4, 960);
+        assert_eq!(exact_large.samples_per_beat(48_000), Some(5_760_000));
     }
 
     #[test]
