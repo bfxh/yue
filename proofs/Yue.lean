@@ -13,3 +13,5 @@ import Yue.Remote
 import Yue.Frame
 import Yue.Adpcm
 import Yue.Wire
+
+import Yue.Voice
