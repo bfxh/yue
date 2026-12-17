@@ -155,3 +155,116 @@ fn pool_steal_rule_victim_min_and_active_ids_into_under_random_operations() {
         assert_eq!(pool.active_ids_into(&mut buf), Ok(pool.active()));
     }
 }
+
+#[test]
+fn pool_stop_revive_semantics_match_oracle_under_random_operations() {
+    use std::collections::BTreeMap;
+
+    let mut seed = 53u64;
+    for case in 0..100 {
+        let max = 1 + (lcg(&mut seed) % 8) as usize;
+        let mut pool = Pool::new(max);
+        let mut model: BTreeMap<u32, (u8, u64, VoiceState)> = BTreeMap::new();
+        let mut next_id = 1u32;
+        for _ in 0..500 {
+            match lcg(&mut seed) % 12 {
+                0..=6 => {
+                    let priority = (lcg(&mut seed) % 8) as u8;
+                    let frames = u64::from(lcg(&mut seed));
+                    let active: Vec<(u32, u8)> = model
+                        .iter()
+                        .filter(|(_, (_, _, state))| *state == VoiceState::Active)
+                        .map(|(&id, &(priority, _, _))| (id, priority))
+                        .collect();
+                    let expected = if active.len() < max {
+                        StartOutcome::Started(next_id)
+                    } else if let Some(&(victim, _)) = active
+                        .iter()
+                        .filter(|&&(_, pr)| pr < priority)
+                        .min_by_key(|&&(id, pr)| (pr, id))
+                    {
+                        StartOutcome::Stolen {
+                            id: next_id,
+                            victim,
+                        }
+                    } else {
+                        StartOutcome::Virtualized(next_id)
+                    };
+                    let out = pool.start(priority, frames);
+                    assert_eq!(out, expected, "case {case}");
+                    if let StartOutcome::Stolen { victim, .. } = expected {
+                        model.get_mut(&victim).expect("victim in model").2 = VoiceState::Stopped;
+                    }
+                    let state = match expected {
+                        StartOutcome::Virtualized(_) => VoiceState::Virtual,
+                        _ => VoiceState::Active,
+                    };
+                    model.insert(next_id, (priority, frames, state));
+                    next_id += 1;
+                }
+                7..=8 => {
+                    let target = if !model.is_empty() && lcg(&mut seed) % 4 != 0 {
+                        let idx = (lcg(&mut seed) as usize) % model.len();
+                        *model.keys().nth(idx).expect("key in model")
+                    } else {
+                        next_id + 7
+                    };
+                    let expected = model.contains_key(&target);
+                    assert_eq!(pool.stop(target), expected, "case {case}");
+                    if let Some(entry) = model.get_mut(&target) {
+                        entry.2 = VoiceState::Stopped;
+                    }
+                }
+                _ => {
+                    let target = if !model.is_empty() && lcg(&mut seed) % 5 != 0 {
+                        let idx = (lcg(&mut seed) as usize) % model.len();
+                        *model.keys().nth(idx).expect("key in model")
+                    } else {
+                        next_id + 9
+                    };
+                    let active_before = model
+                        .values()
+                        .filter(|(_, _, state)| *state == VoiceState::Active)
+                        .count();
+                    let is_virtual = model
+                        .get(&target)
+                        .is_some_and(|entry| entry.2 == VoiceState::Virtual);
+                    let expected = active_before < max && is_virtual;
+                    assert_eq!(pool.revive(target), expected, "case {case}");
+                    if expected {
+                        model.get_mut(&target).expect("target in model").2 = VoiceState::Active;
+                    }
+                }
+            }
+
+            assert_eq!(
+                pool.active(),
+                model
+                    .values()
+                    .filter(|(_, _, state)| *state == VoiceState::Active)
+                    .count(),
+                "case {case}"
+            );
+            assert_eq!(
+                pool.virtualized(),
+                model
+                    .values()
+                    .filter(|(_, _, state)| *state == VoiceState::Virtual)
+                    .count(),
+                "case {case}"
+            );
+            for (&id, &(priority, frames, state)) in &model {
+                let voice = pool.get(id).expect("voice in pool");
+                assert_eq!(voice.priority, priority, "case {case}");
+                assert_eq!(voice.frames, frames, "case {case}");
+                assert_eq!(voice.state, state, "case {case}");
+            }
+            let expected_active: Vec<u32> = model
+                .iter()
+                .filter(|(_, (_, _, state))| *state == VoiceState::Active)
+                .map(|(&id, _)| id)
+                .collect();
+            assert_eq!(pool.active_ids(), expected_active, "case {case}");
+        }
+    }
+}
