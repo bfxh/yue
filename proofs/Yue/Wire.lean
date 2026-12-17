@@ -156,6 +156,38 @@ theorem dropN_append_length : ∀ (xs rest : List Nat),
       intro rest
       simp [dropN, ih]
 
+/-- 当 `n ≤ xs.length` 时，`takeN n xs` 的长度恰为 `n`。 -/
+theorem takeN_length_of_le : ∀ (n : Nat) (xs : List Nat), n ≤ xs.length →
+    (takeN n xs).length = n := by
+  intro n
+  induction n with
+  | zero =>
+      intro xs _
+      rfl
+  | succ n ih =>
+      intro xs h
+      cases xs with
+      | nil => simp at h
+      | cons _ rest =>
+          have hrest : n ≤ rest.length := by simp at h; omega
+          simp [takeN, ih rest hrest]
+
+/-- `dropN n xs` 的长度恰为 `xs.length - n`。 -/
+theorem dropN_length : ∀ (n : Nat) (xs : List Nat),
+    (dropN n xs).length = xs.length - n := by
+  intro n
+  induction n with
+  | zero =>
+      intro xs
+      simp [dropN]
+  | succ n ih =>
+      intro xs
+      cases xs with
+      | nil => simp [dropN]
+      | cons _ rest =>
+          simp only [dropN, List.length_cons, ih]
+          omega
+
 /-- 按小端从字节表头切出一个 `w` 字节字段。 -/
 def takeFieldLE (w : Nat) (bytes : List Nat) : Option (Nat × List Nat) :=
   if bytes.length < w then none
@@ -203,6 +235,62 @@ theorem takeFieldBE_beBytes_concat (w v : Nat) (rest : List Nat)
     rw [beBytesAux_length] at h1
     exact h1
   rw [htake, hdrop, fromBE_beBytesAux_lt w v h]
+
+/-- 小端取字段失败当且仅当剩余字节不足 `w` 字节。 -/
+theorem takeFieldLE_none_iff (w : Nat) (bytes : List Nat) :
+    takeFieldLE w bytes = none ↔ bytes.length < w := by
+  unfold takeFieldLE
+  by_cases h : bytes.length < w <;> simp [h]
+
+/-- 大端取字段失败当且仅当剩余字节不足 `w` 字节。 -/
+theorem takeFieldBE_none_iff (w : Nat) (bytes : List Nat) :
+    takeFieldBE w bytes = none ↔ bytes.length < w := by
+  unfold takeFieldBE
+  by_cases h : bytes.length < w <;> simp [h]
+
+/-- 剩余字节足够时，小端取字段成功且剩余部分长度恰少 `w`。 -/
+theorem takeFieldLE_some_of_le (w : Nat) (bytes : List Nat) (h : w ≤ bytes.length) :
+    ∃ v rest, takeFieldLE w bytes = some (v, rest) ∧
+      rest.length = bytes.length - w := by
+  unfold takeFieldLE
+  have hnot : ¬ bytes.length < w := by omega
+  simp only [hnot, ↓reduceIte]
+  exact ⟨fromLE (takeN w bytes), dropN w bytes, rfl, dropN_length w bytes⟩
+
+/-- 剩余字节足够时，大端取字段成功且剩余部分长度恰少 `w`。 -/
+theorem takeFieldBE_some_of_le (w : Nat) (bytes : List Nat) (h : w ≤ bytes.length) :
+    ∃ v rest, takeFieldBE w bytes = some (v, rest) ∧
+      rest.length = bytes.length - w := by
+  unfold takeFieldBE
+  have hnot : ¬ bytes.length < w := by omega
+  simp only [hnot, ↓reduceIte]
+  exact ⟨fromBE (takeN w bytes), dropN w bytes, rfl, dropN_length w bytes⟩
+
+/-- 小端取字段成功时，剩余字节长度恰为原长度减字段宽度。 -/
+theorem takeFieldLE_some_length (w : Nat) (bytes : List Nat) (v : Nat) (rest : List Nat)
+    (h : takeFieldLE w bytes = some (v, rest)) :
+    w ≤ bytes.length ∧ rest.length = bytes.length - w := by
+  unfold takeFieldLE at h
+  by_cases hlen : bytes.length < w
+  · simp [hlen] at h
+  · simp only [hlen, ↓reduceIte, Option.some.injEq] at h
+    rw [Prod.mk.injEq] at h
+    rcases h with ⟨_, hrest⟩
+    refine ⟨by omega, ?_⟩
+    rw [← hrest, dropN_length]
+
+/-- 大端取字段成功时，剩余字节长度恰为原长度减字段宽度。 -/
+theorem takeFieldBE_some_length (w : Nat) (bytes : List Nat) (v : Nat) (rest : List Nat)
+    (h : takeFieldBE w bytes = some (v, rest)) :
+    w ≤ bytes.length ∧ rest.length = bytes.length - w := by
+  unfold takeFieldBE at h
+  by_cases hlen : bytes.length < w
+  · simp [hlen] at h
+  · simp only [hlen, ↓reduceIte, Option.some.injEq] at h
+    rw [Prod.mk.injEq] at h
+    rcases h with ⟨_, hrest⟩
+    refine ⟨by omega, ?_⟩
+    rw [← hrest, dropN_length]
 
 /-- 把 `(宽度, 值)` 字段列表按小端依次串接成字节表。 -/
 def encodeFieldsLE : List (Nat × Nat) → List Nat
@@ -272,6 +360,184 @@ theorem decodeFieldsBE_encode : ∀ (fs : List (Nat × Nat)),
           simp [encodeFieldsBE, decodeFieldsBE,
             takeFieldBE_beBytes_concat w v (encodeFieldsBE fs) hp, ih hrest]
 
+/-- 小端字段流解码成功当且仅当字节数恰好等于宽度之和（无截断、无尾随）。 -/
+theorem decodeFieldsLE_isSome_iff : ∀ (ws bytes : List Nat),
+    (decodeFieldsLE ws bytes).isSome = true ↔ bytes.length = ws.sum := by
+  intro ws
+  induction ws with
+  | nil =>
+      intro bytes
+      cases bytes with
+      | nil => simp [decodeFieldsLE]
+      | cons _ rest => simp [decodeFieldsLE]
+  | cons w ws ih =>
+      intro bytes
+      by_cases hlen : bytes.length < w
+      · have hnone : takeFieldLE w bytes = none := (takeFieldLE_none_iff w bytes).mpr hlen
+        have hne : bytes.length ≠ w + ws.sum := by omega
+        simp [decodeFieldsLE, hnone, hne]
+      · have hge : w ≤ bytes.length := by omega
+        rcases takeFieldLE_some_of_le w bytes hge with ⟨v, rest, hsome, hrest⟩
+        have hsplit : bytes.length = w + rest.length := by omega
+        simp only [decodeFieldsLE, hsome]
+        cases hd : decodeFieldsLE ws rest with
+        | none =>
+            have hne_rest : rest.length ≠ ws.sum := by
+              intro heq
+              have hs := (ih rest).mpr heq
+              rw [hd] at hs
+              simp at hs
+            have hne : bytes.length ≠ w + ws.sum := by omega
+            simpa [List.sum_cons] using hne
+        | some vs =>
+            have heq_rest : rest.length = ws.sum := (ih rest).mp (by simp [hd])
+            have heq : bytes.length = w + ws.sum := by omega
+            simpa [List.sum_cons] using heq
+
+/-- 大端字段流解码成功当且仅当字节数恰好等于宽度之和（无截断、无尾随）。 -/
+theorem decodeFieldsBE_isSome_iff : ∀ (ws bytes : List Nat),
+    (decodeFieldsBE ws bytes).isSome = true ↔ bytes.length = ws.sum := by
+  intro ws
+  induction ws with
+  | nil =>
+      intro bytes
+      cases bytes with
+      | nil => simp [decodeFieldsBE]
+      | cons _ rest => simp [decodeFieldsBE]
+  | cons w ws ih =>
+      intro bytes
+      by_cases hlen : bytes.length < w
+      · have hnone : takeFieldBE w bytes = none := (takeFieldBE_none_iff w bytes).mpr hlen
+        have hne : bytes.length ≠ w + ws.sum := by omega
+        simp [decodeFieldsBE, hnone, hne]
+      · have hge : w ≤ bytes.length := by omega
+        rcases takeFieldBE_some_of_le w bytes hge with ⟨v, rest, hsome, hrest⟩
+        have hsplit : bytes.length = w + rest.length := by omega
+        simp only [decodeFieldsBE, hsome]
+        cases hd : decodeFieldsBE ws rest with
+        | none =>
+            have hne_rest : rest.length ≠ ws.sum := by
+              intro heq
+              have hs := (ih rest).mpr heq
+              rw [hd] at hs
+              simp at hs
+            have hne : bytes.length ≠ w + ws.sum := by omega
+            simpa [List.sum_cons] using hne
+        | some vs =>
+            have heq_rest : rest.length = ws.sum := (ih rest).mp (by simp [hd])
+            have heq : bytes.length = w + ws.sum := by omega
+            simpa [List.sum_cons] using heq
+
+/-- 小端字段流字节数不等于宽度之和时，解码必为 `none`。 -/
+theorem decodeFieldsLE_none_of_length_ne (ws bytes : List Nat)
+    (h : bytes.length ≠ ws.sum) : decodeFieldsLE ws bytes = none := by
+  cases hd : decodeFieldsLE ws bytes with
+  | none => rfl
+  | some _ =>
+      have hs : (decodeFieldsLE ws bytes).isSome = true := by simp [hd]
+      exact False.elim (h ((decodeFieldsLE_isSome_iff ws bytes).mp hs))
+
+/-- 大端字段流字节数不等于宽度之和时，解码必为 `none`。 -/
+theorem decodeFieldsBE_none_of_length_ne (ws bytes : List Nat)
+    (h : bytes.length ≠ ws.sum) : decodeFieldsBE ws bytes = none := by
+  cases hd : decodeFieldsBE ws bytes with
+  | none => rfl
+  | some _ =>
+      have hs : (decodeFieldsBE ws bytes).isSome = true := by simp [hd]
+      exact False.elim (h ((decodeFieldsBE_isSome_iff ws bytes).mp hs))
+
+/-- 小端字段流偏短（截断）时解码必为 `none`。 -/
+theorem decodeFieldsLE_none_of_short (ws bytes : List Nat)
+    (h : bytes.length < ws.sum) : decodeFieldsLE ws bytes = none :=
+  decodeFieldsLE_none_of_length_ne ws bytes (by omega)
+
+/-- 小端字段流偏长（尾随字节）时解码必为 `none`。 -/
+theorem decodeFieldsLE_none_of_long (ws bytes : List Nat)
+    (h : ws.sum < bytes.length) : decodeFieldsLE ws bytes = none :=
+  decodeFieldsLE_none_of_length_ne ws bytes (by omega)
+
+/-- 大端字段流偏短（截断）时解码必为 `none`。 -/
+theorem decodeFieldsBE_none_of_short (ws bytes : List Nat)
+    (h : bytes.length < ws.sum) : decodeFieldsBE ws bytes = none :=
+  decodeFieldsBE_none_of_length_ne ws bytes (by omega)
+
+/-- 大端字段流偏长（尾随字节）时解码必为 `none`。 -/
+theorem decodeFieldsBE_none_of_long (ws bytes : List Nat)
+    (h : ws.sum < bytes.length) : decodeFieldsBE ws bytes = none :=
+  decodeFieldsBE_none_of_length_ne ws bytes (by omega)
+
+/-- 小端字段流解码成功时，输出值个数等于字段个数，且输入长度等于宽度之和。 -/
+theorem decodeFieldsLE_some_spec : ∀ (ws bytes vs : List Nat),
+    decodeFieldsLE ws bytes = some vs →
+    vs.length = ws.length ∧ bytes.length = ws.sum := by
+  intro ws
+  induction ws with
+  | nil =>
+      intro bytes vs h
+      cases bytes with
+      | nil =>
+          have hvs : vs = [] := by simpa [decodeFieldsLE] using h
+          subst vs
+          simp
+      | cons _ _ => simp [decodeFieldsLE] at h
+  | cons w ws ih =>
+      intro bytes vs h
+      unfold decodeFieldsLE at h
+      cases htake : takeFieldLE w bytes with
+      | none =>
+          simp [htake] at h
+      | some p =>
+          cases p with
+          | mk v rest =>
+              cases hrest : decodeFieldsLE ws rest with
+              | none =>
+                  simp [htake, hrest] at h
+              | some vs' =>
+                  simp [htake, hrest] at h
+                  subst vs
+                  have hspec := takeFieldLE_some_length w bytes v rest htake
+                  have hrec := ih rest vs' hrest
+                  constructor
+                  · simp [hrec.1]
+                  · simp only [List.sum_cons]
+                    omega
+
+/-- 大端字段流解码成功时，输出值个数等于字段个数，且输入长度等于宽度之和。 -/
+theorem decodeFieldsBE_some_spec : ∀ (ws bytes vs : List Nat),
+    decodeFieldsBE ws bytes = some vs →
+    vs.length = ws.length ∧ bytes.length = ws.sum := by
+  intro ws
+  induction ws with
+  | nil =>
+      intro bytes vs h
+      cases bytes with
+      | nil =>
+          have hvs : vs = [] := by simpa [decodeFieldsBE] using h
+          subst vs
+          simp
+      | cons _ _ => simp [decodeFieldsBE] at h
+  | cons w ws ih =>
+      intro bytes vs h
+      unfold decodeFieldsBE at h
+      cases htake : takeFieldBE w bytes with
+      | none =>
+          simp [htake] at h
+      | some p =>
+          cases p with
+          | mk v rest =>
+              cases hrest : decodeFieldsBE ws rest with
+              | none =>
+                  simp [htake, hrest] at h
+              | some vs' =>
+                  simp [htake, hrest] at h
+                  subst vs
+                  have hspec := takeFieldBE_some_length w bytes v rest htake
+                  have hrec := ih rest vs' hrest
+                  constructor
+                  · simp [hrec.1]
+                  · simp only [List.sum_cons]
+                    omega
+
 /-- `YLA1` 前缀字段宽度列表（magic 4、version/format/channels/reserved 各 1、
 sample_rate 4、samples 2、frame_index 4、payload_len 4）。 -/
 def yla1PrefixWidths : List Nat := [4, 1, 1, 1, 1, 4, 2, 4, 4]
@@ -282,6 +548,9 @@ def yla1PrefixBytes : Nat := 4 + 1 + 1 + 1 + 1 + 4 + 2 + 4 + 4
 /-- `YLA1` 固定头部总长度：前缀加 CRC32(4)。 -/
 def yla1HeaderBytes : Nat := yla1PrefixBytes + 4
 
+/-- `YLA1` 固定头部字段宽度列表：前缀 9 个字段加 CRC32(4)。 -/
+def yla1HeaderWidths : List Nat := yla1PrefixWidths ++ [4]
+
 /-- 前缀宽度列表求和等于 22。 -/
 theorem yla1_prefix_widths_sum : yla1PrefixWidths.sum = 22 := by decide
 
@@ -290,6 +559,13 @@ theorem yla1_prefix_bytes_eq : yla1PrefixBytes = 22 := by decide
 
 /-- 固定头部总长度等于 26。 -/
 theorem yla1_header_bytes_eq : yla1HeaderBytes = 26 := by decide
+
+/-- 头部字段宽度之和等于 26。 -/
+theorem yla1_header_widths_sum : yla1HeaderWidths.sum = 26 := by decide
+
+/-- 头部总字节数与字段宽度之和一致。 -/
+theorem yla1_header_bytes_eq_widths_sum : yla1HeaderBytes = yla1HeaderWidths.sum := by
+  decide
 
 /-- 串接字段的字节表长度等于各字段宽度之和。 -/
 theorem encodeFieldsLE_length : ∀ (fs : List (Nat × Nat)),
@@ -306,6 +582,22 @@ theorem encodeFieldsLE_length : ∀ (fs : List (Nat × Nat)),
 def fieldOffsets : List Nat → List Nat
   | [] => [0]
   | w :: ws => 0 :: (fieldOffsets ws).map (fun o => w + o)
+
+/-- 累计偏移列表的长度 = 字段数 + 1（含起点 0）。 -/
+theorem fieldOffsets_length : ∀ (ws : List Nat), (fieldOffsets ws).length = ws.length + 1 := by
+  intro ws
+  induction ws with
+  | nil => rfl
+  | cons w ws ih =>
+      simp [fieldOffsets, ih]
+
+/-- `YLA1` 前缀各字段的累计偏移（EOF 为 22）。 -/
+theorem yla1_prefix_offsets_eq :
+    fieldOffsets yla1PrefixWidths = [0, 4, 5, 6, 7, 8, 12, 14, 18, 22] := by decide
+
+/-- `YLA1` 固定头部（含 CRC32）的累计偏移（EOF 为 26）。 -/
+theorem yla1_header_offsets_eq :
+    fieldOffsets yla1HeaderWidths = [0, 4, 5, 6, 7, 8, 12, 14, 18, 22, 26] := by decide
 
 /-- C1 结构体 `yue_phys_impulse_v1` 的字段宽度：
 `abi_version 4`、`flags 4`、`frame 8`、`position 12`、`normal 12`、
@@ -401,5 +693,52 @@ theorem leBytesAux_eq_zero_iff (w v : Nat) (hv : v < 256 ^ w) :
   · intro h
     subst h
     exact leBytesAux_zero w
+
+/-- 从字节表头部解析 `YLA1` 固定头部字段：不足 26 字节拒绝，否则只切前 26 字节按字段宽度解码。 -/
+def parseYla1Header (bytes : List Nat) : Option (List Nat) :=
+  if bytes.length < yla1HeaderBytes then none
+  else decodeFieldsLE yla1HeaderWidths (takeN yla1HeaderBytes bytes)
+
+/-- 输入短于 26 字节时，头部解析必然拒绝。 -/
+theorem parseYla1Header_none_of_short (bytes : List Nat)
+    (h : bytes.length < yla1HeaderBytes) : parseYla1Header bytes = none := by
+  unfold parseYla1Header
+  simp [h]
+
+/-- 头部解析成功当且仅当输入至少 26 字节（对应 `read_header` 的长度预检）。 -/
+theorem parseYla1Header_isSome_iff (bytes : List Nat) :
+    (parseYla1Header bytes).isSome = true ↔ yla1HeaderBytes ≤ bytes.length := by
+  unfold parseYla1Header
+  by_cases h : bytes.length < yla1HeaderBytes
+  · have hnot : ¬ yla1HeaderBytes ≤ bytes.length := by omega
+    simp [h, hnot]
+  · have hge : yla1HeaderBytes ≤ bytes.length := by omega
+    have htake : (takeN yla1HeaderBytes bytes).length = yla1HeaderBytes :=
+      takeN_length_of_le yla1HeaderBytes bytes hge
+    have hiff := decodeFieldsLE_isSome_iff yla1HeaderWidths (takeN yla1HeaderBytes bytes)
+    simp only [h, ↓reduceIte]
+    rw [hiff, htake]
+    have hsum : yla1HeaderBytes = yla1HeaderWidths.sum := yla1_header_bytes_eq_widths_sum
+    exact ⟨fun _ => hge, fun _ => hsum⟩
+
+/-- 合法 10 字段（YLA1 前缀 + CRC32）的小端字节串后接任意负载时，头部解析能逐字段还原；
+对应 `read_header` 只取前 26 字节并忽略后续字节。 -/
+theorem parseYla1Header_encode (fs : List (Nat × Nat)) (rest : List Nat)
+    (hwidth : fs.map Prod.fst = yla1HeaderWidths)
+    (hbound : ∀ p ∈ fs, p.2 < 256 ^ p.1) :
+    parseYla1Header (encodeFieldsLE fs ++ rest) = some (fs.map Prod.snd) := by
+  unfold parseYla1Header
+  have hlen : (encodeFieldsLE fs).length = yla1HeaderBytes := by
+    rw [encodeFieldsLE_length, hwidth, yla1_header_widths_sum, yla1_header_bytes_eq]
+  have hnot : ¬ (encodeFieldsLE fs ++ rest).length < yla1HeaderBytes := by
+    rw [List.length_append, hlen]
+    omega
+  simp only [hnot, ↓reduceIte]
+  have htake : takeN yla1HeaderBytes (encodeFieldsLE fs ++ rest) = encodeFieldsLE fs := by
+    have h1 := takeN_append_length (encodeFieldsLE fs) rest
+    rw [hlen] at h1
+    exact h1
+  rw [htake, ← hwidth]
+  exact decodeFieldsLE_encode fs hbound
 
 end Yue
