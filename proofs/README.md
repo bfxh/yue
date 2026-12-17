@@ -7,7 +7,7 @@ cd proofs
 lake build          # 首次会下载 Lean 4.36.0
 ```
 
-当前 16 个模块、178 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
+当前 16 个模块、204 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
 
 ## 目录
 
@@ -29,7 +29,7 @@ proofs/
     ├── Remote.lean     # 远端拉取键值模型（不覆盖、清单命中后本地存在）
     ├── Frame.lean      # 固定帧长分包往返与 32 位序号回绕
     ├── Adpcm.lean      # nibble 打包往返与 IMA 步长索引上下界
-    ├── Wire.lean       # 小端/大端字节表往返、字段串串联编解码精化、YLA1 22/26 宽度、C1 64 字节 ABI 布局与保留零
+    ├── Wire.lean       # 小端/大端字节表往返、字段串串联编解码与精确长度判定、YLA1 22/26 宽度与偏移/头部解析、C1 64 字节 ABI 布局与保留零（54 条）
     ├── Graph.lean      # PDC 补齐与多速率 ceil 分块恒等式
     ├── Resample.lean   # 多相重采样相位/中心调度、总输出数与 ceil 延迟取整代数
     └── Voice.lean      # 语音池容量、严格更低优先级抢占、最小 victim、虚拟化、stop/revive 状态机与 id 不变量（66 条）
@@ -73,6 +73,8 @@ proofs/
 19. **`simp` 多余参数与未使用绑定会报 warning**：`simp [encodeFieldsLE, leBytesAux_length, ih, Nat.add_comm]` 里 `Nat.add_comm` 若没被用到会触发 `unusedSimpArgs`；证明可编译但会留警告。去掉多余参数、把未使用的假设参数整个删掉（而不是留作隐式）可保持 `lake build` 零警告。`fieldOffsets abiV1Widths = [...]` 这类闭式列表等式直接用 `by decide` 最稳。
 20. **Bool 分支与列表成员分支的消去**：对 `b : Bool` 做 `by_cases h : b` 时，否定分支给的是 `¬ b = true`，直接 `simp [h]` 不会把 `if b then ...` 化掉；先证 `hf : b = false := by cases b <;> simp_all`，再 `simp [hf]`。`cases hw with | head => ...` 会自动把成员变量替换成表头元素，不要再写 `subst w`（会报 unknown identifier）。对列表做归纳而结论里带有被量化变量 `v` 时，要写 `induction vs generalizing v`，否则归纳假设被特化成原来的 `v`。
 21. **`ite_eq_left`/`ite_eq_right` 与“复活最多加一”的前提**：Lean 4.36 的 `if_pos`/`if_neg` 已弃用，改写为 `ite_eq_left`/`ite_eq_right`；负分支要传 `¬ b = true` 的原始假设（`by_cases h : b = true` 的负分支），不要传 `b = false`，否则类型不匹配。`conv_rhs` 在当前 core 里不可用；证 `List.map f vs = vs` 先 `apply List.map_congr_left` 或对 `vs.map (fun x => x)` 用 `simpa`。`activeCount_revive_le_succ` 需要 `idsUnique` 前提：同一 id 多条虚拟语音时 `map reviveVoice` 可能一次复活多条；先分 `hasVirtualBool` 真假——真时用存在目标的精确 `+1` 定理，假时证明映射恒等，再用 `omega`。另外 `omega` 看不见 `(true, record).snd.voices` 的投影，先 `change` 成 `List.map ... pool.voices` 再交给 `omega`。
+
+22. **`Option.isSome` 是 `Bool`，且 `cases hd : e` 会替换目标里的 `e`**：证 `decodeFieldsLE_isSome_iff` 时，命题要写成 `(...).isSome = true ↔ ...`，不能写成 `(...).isSome ↔ ...`。执行 `cases hd : decodeFieldsLE ws rest` 后目标已被替换，不要把 `hd` 再传给 `simp`（会报 unused）；分支假设里的 `(w :: ws).sum` 也不会自动化简，先把结论写成 `w + ws.sum`（`omega` 可直接从 `bytes.length = w + rest.length` 推出）再用 `simpa [List.sum_cons]`。另外 `split at h` 对 `if bytes.isEmpty then some [] else none` 得到 `bytes.isEmpty = true` 时不会自动给出 `bytes = []`，直接对 `bytes` 做 `cases` 更省事。
 
 ## 加新定理的流程
 
