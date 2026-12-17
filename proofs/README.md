@@ -7,7 +7,7 @@ cd proofs
 lake build          # 首次会下载 Lean 4.36.0
 ```
 
-当前 16 个模块、232 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
+当前 16 个模块、242 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
 
 ## 目录
 
@@ -32,7 +32,7 @@ proofs/
     ├── Wire.lean       # 小端/大端字节表往返、字段串串联编解码与精确长度判定、YLA1 22/26 宽度与偏移/头部解析、校验顺序与错误变体、C1 64 字节 ABI 布局与保留零（82 条）
     ├── Graph.lean      # PDC 补齐与多速率 ceil 分块恒等式
     ├── Resample.lean   # 多相重采样相位/中心调度、总输出数与 ceil 延迟取整代数
-    └── Voice.lean      # 语音池容量、严格更低优先级抢占、最小 victim、虚拟化、stop/revive 状态机与 id 不变量（66 条）
+    └── Voice.lean      # 语音池容量、严格更低优先级抢占、最小 victim、虚拟化、stop/revive 状态机、id 不变量与 active_ids_into 前缀写入/错误语义（76 条）
 ```
 
 ## 约定
@@ -77,6 +77,8 @@ proofs/
 22. **`Option.isSome` 是 `Bool`，且 `cases hd : e` 会替换目标里的 `e`**：证 `decodeFieldsLE_isSome_iff` 时，命题要写成 `(...).isSome = true ↔ ...`，不能写成 `(...).isSome ↔ ...`。执行 `cases hd : decodeFieldsLE ws rest` 后目标已被替换，不要把 `hd` 再传给 `simp`（会报 unused）；分支假设里的 `(w :: ws).sum` 也不会自动化简，先把结论写成 `w + ws.sum`（`omega` 可直接从 `bytes.length = w + rest.length` 推出）再用 `simpa [List.sum_cons]`。另外 `split at h` 对 `if bytes.isEmpty then some [] else none` 得到 `bytes.isEmpty = true` 时不会自动给出 `bytes = []`，直接对 `bytes` 做 `cases` 更省事。
 
 23. **短路校验用嵌套 `match` 比 `runChecks` 列表更稳**：先用 `runChecks : List (WireHeader → Option WireError) → WireHeader → Option WireError` 递归短路，`unfold` 后 `simp [hv]` 容易只展开一层、留下未化简的 `runChecks [...] h`，并产生 `unusedSimpArgs` 警告；改成 `validateHeader` 内显式五层 `match`，优先级定理一条 `simp [validateHeader, checkMagic, ..., hm, hv]` 就能通过。另一个坑是 `validatePacket` 的 `match validateHeader ... with` 不能直接 `rw [validateHeader_none_iff]`（`rw` 不重写 match 的判别项）；正向证明应 `cases hh : validateHeader ... with`，再用 `(validateHeader_none_iff ...).mp hh` 还原字段条件。
+
+24. **纯函数写入模型用 `List.take`/`List.drop` 规格最干净**：证 `active_ids_into` 时不要用下标/修改函数硬写缓冲区；定义递归 `writeActiveAux : List Voice → List Nat → Option (Nat × List Nat)`，只消费活跃语音对应的缓冲区头元素，成功规格写成“长度不变 + `out.take n = activeIds vs` + `out.drop n = buf.drop n`”，`simp` 会直接用 `List.take_succ_cons`/`List.drop_succ_cons`。`Except` 的错误分支用 `by_cases h : buf.length < activeCount vs` + `activeIdsInto_ok_exists_iff` 消去不可达的 `none` 分支。注意 `omega` 对 `bs.length + 1 < 1 + activeCount rest` 比 `Nat.succ_lt_succ` 稳（后者要求两边都是 `.succ` 形式）。
 
 ## 加新定理的流程
 

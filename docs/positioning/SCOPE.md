@@ -61,7 +61,7 @@
 
 具体要求：
 
-- 新加的整数/离散不变量，必须同时加 Rust 测试与 Lean 定理（或说明为何不可证）；语音池容量、抢占、虚拟化、`stop`/`revive` 状态机与 id 不变量见 `Yue/Voice.lean` 与 `docs/specs/VOICE.md`。
+- 新加的整数/离散不变量，必须同时加 Rust 测试与 Lean 定理（或说明为何不可证）；语音池容量、抢占、虚拟化、`stop`/`revive` 状态机、id 不变量与 `active_ids_into` 前缀/尾部/错误语义见 `Yue/Voice.lean` 与 `docs/specs/VOICE.md`。
 - 证明里禁止 `sorry`、禁止自定义 `axiom`；`native_decide` 只允许用于封闭的有限枚举，并在文档注明。
 - 定理必须能在 `cd proofs && lake build` 下通过，CI 强制。
 
