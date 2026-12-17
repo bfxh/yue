@@ -263,6 +263,37 @@ def decodeYrl1 : List Nat → Option (List (Nat × Nat))
       | some rs => if totalSamples rs = count then some rs else none
   | _ => none
 
+/-- `YRL1` 解码错误变体，对应 Rust `CodecError::BadMagic` / `CodecError::BadLength`。 -/
+inductive Yrl1Error where
+  | badMagic
+  | badLength
+  deriving DecidableEq, Repr
+
+/-- 带错误变体的记录解码；零游程与 1..3 字节残尾都返回 `badLength`。 -/
+def decodeRecordsE : List Nat → Except Yrl1Error (List (Nat × Nat))
+  | [] => .ok []
+  | a :: b :: c :: d :: rest =>
+      let run := fromLE [a, b]
+      let value := fromLE [c, d]
+      if run = 0 then .error .badLength
+      else
+        match decodeRecordsE rest with
+        | .error e => .error e
+        | .ok rs => .ok ((run, value) :: rs)
+  | _ => .error .badLength
+
+/-- 与 Rust `decode_rle` 同顺序的 `YRL1` 解码：先魔数/长度，再残尾、头部上限、记录与 count。 -/
+def decodeYrl1E : List Nat → Except Yrl1Error (List (Nat × Nat))
+  | 89 :: 82 :: 76 :: 49 :: c0 :: c1 :: c2 :: c3 :: rest =>
+      let count := fromLE [c0, c1, c2, c3]
+      if rest.length % 4 ≠ 0 then .error .badLength
+      else if count > (rest.length / 4) * 65535 then .error .badLength
+      else
+        match decodeRecordsE rest with
+        | .error e => .error e
+        | .ok rs => if totalSamples rs = count then .ok rs else .error .badLength
+  | _ => .error .badMagic
+
 /-- 单条记录恒为 4 字节。 -/
 theorem recordBytes_length (run value : Nat) : (recordBytes run value).length = 4 := by
   simp [recordBytes, u16Bytes, leBytesAux_length]
@@ -322,6 +353,227 @@ theorem decodeYrl1_yrl1Bytes (rs : List (Nat × Nat))
     simpa [leBytesAux] using hcnt
   simp only [yrl1Bytes, yrl1Magic, leBytesAux, List.cons_append, List.nil_append]
   simp [decodeYrl1, hrec, hcnt4]
+
+/-- 带错误变体的记录往返：合法游程记录解码为 `ok`，不产生任何错误。 -/
+theorem decodeRecordsE_recordsBytes : ∀ rs : List (Nat × Nat),
+    RecordsOk rs → decodeRecordsE (recordsBytes rs) = .ok rs := by
+  intro rs
+  induction rs with
+  | nil => intro _; rfl
+  | cons r rest ih =>
+      intro hok
+      have hmem : r ∈ r :: rest := by simp
+      have hrpos : 0 < r.1 := (hok r hmem).1
+      have hrlt : r.1 < 65536 := (hok r hmem).2.1
+      have hvlt : r.2 < 65536 := (hok r hmem).2.2
+      have hrest : RecordsOk rest := by
+        intro q hq
+        exact hok q (by simp [hq])
+      have hrun : fromLE [r.1 % 256, (r.1 / 256) % 256] = r.1 := by
+        simpa [u16Bytes, leBytesAux] using fromLE_leBytesAux_two r.1 hrlt
+      have hval : fromLE [r.2 % 256, (r.2 / 256) % 256] = r.2 := by
+        simpa [u16Bytes, leBytesAux] using fromLE_leBytesAux_two r.2 hvlt
+      have hdec : decodeRecordsE (recordsBytes rest) = .ok rest := ih hrest
+      simp only [recordsBytes, recordBytes, u16Bytes, leBytesAux, List.cons_append, List.nil_append]
+      simp only [decodeRecordsE, hrun, hval, hdec]
+      rw [ite_eq_right (by omega : ¬ r.1 = 0)]
+
+/-- 合法记录前缀随后接任意尾字节：错误与成功结果都按尾字节保持。 -/
+theorem decodeRecordsE_recordsBytes_append (rs : List (Nat × Nat)) (tail : List Nat)
+    (hok : RecordsOk rs) :
+    decodeRecordsE (recordsBytes rs ++ tail) =
+      (match decodeRecordsE tail with
+       | .error e => .error e
+       | .ok rest => .ok (rs ++ rest)) := by
+  induction rs with
+  | nil =>
+      simp only [recordsBytes, List.nil_append]
+      cases decodeRecordsE tail with
+      | error e => rfl
+      | ok rest => rfl
+  | cons r rest ih =>
+      have hmem : r ∈ r :: rest := by simp
+      have hrpos : 0 < r.1 := (hok r hmem).1
+      have hrlt : r.1 < 65536 := (hok r hmem).2.1
+      have hvlt : r.2 < 65536 := (hok r hmem).2.2
+      have hrest : RecordsOk rest := by
+        intro q hq
+        exact hok q (by simp [hq])
+      have hrun : fromLE [r.1 % 256, (r.1 / 256) % 256] = r.1 := by
+        simpa [u16Bytes, leBytesAux] using fromLE_leBytesAux_two r.1 hrlt
+      have hval : fromLE [r.2 % 256, (r.2 / 256) % 256] = r.2 := by
+        simpa [u16Bytes, leBytesAux] using fromLE_leBytesAux_two r.2 hvlt
+      have hih := ih hrest
+      simp only [recordsBytes, recordBytes, u16Bytes, leBytesAux, List.cons_append,
+        List.nil_append]
+      simp only [decodeRecordsE, hrun, hval]
+      rw [ite_eq_right (by omega : ¬ r.1 = 0)]
+      rw [hih]
+      cases decodeRecordsE tail with
+      | error e => rfl
+      | ok more => rfl
+
+/-- 任意合法记录前缀后接 1 个残字节：按 `badLength` 拒绝。 -/
+theorem decodeRecordsE_trailing_one (rs : List (Nat × Nat)) (hok : RecordsOk rs) (a : Nat) :
+    decodeRecordsE (recordsBytes rs ++ [a]) = .error .badLength := by
+  rw [decodeRecordsE_recordsBytes_append rs [a] hok]
+  rfl
+
+/-- 任意合法记录前缀后接 2 个残字节：按 `badLength` 拒绝。 -/
+theorem decodeRecordsE_trailing_two (rs : List (Nat × Nat)) (hok : RecordsOk rs) (a b : Nat) :
+    decodeRecordsE (recordsBytes rs ++ [a, b]) = .error .badLength := by
+  rw [decodeRecordsE_recordsBytes_append rs [a, b] hok]
+  rfl
+
+/-- 任意合法记录前缀后接 3 个残字节：按 `badLength` 拒绝。 -/
+theorem decodeRecordsE_trailing_three (rs : List (Nat × Nat)) (hok : RecordsOk rs)
+    (a b c : Nat) :
+    decodeRecordsE (recordsBytes rs ++ [a, b, c]) = .error .badLength := by
+  rw [decodeRecordsE_recordsBytes_append rs [a, b, c] hok]
+  rfl
+
+/-- 零游程（前两个字节都为 0）在任意位置都会被拒绝。 -/
+theorem decodeRecordsE_zero_run (c d : Nat) (rest : List Nat) :
+    decodeRecordsE (0 :: 0 :: c :: d :: rest) = .error .badLength := by
+  simp [decodeRecordsE, fromLE]
+
+/-- 合法记录前缀后出现零游程：按 `badLength` 拒绝。 -/
+theorem decodeRecordsE_recordsBytes_append_zero_run (rs : List (Nat × Nat))
+    (hok : RecordsOk rs) (c d : Nat) (rest : List Nat) :
+    decodeRecordsE (recordsBytes rs ++ 0 :: 0 :: c :: d :: rest) = .error .badLength := by
+  rw [decodeRecordsE_recordsBytes_append rs (0 :: 0 :: c :: d :: rest) hok]
+  rw [decodeRecordsE_zero_run]
+
+/-- 合法游程列表的展开样本总数不超过“记录条数 × 65535”。 -/
+theorem totalSamples_le_length_mul (rs : List (Nat × Nat))
+    (h : ∀ r ∈ rs, r.1 < 65536) :
+    totalSamples rs ≤ rs.length * 65535 := by
+  induction rs with
+  | nil => simp [totalSamples]
+  | cons r rest ih =>
+      have hr : r.1 ≤ 65535 := by
+        have := h r (by simp)
+        omega
+      have hrest : ∀ q ∈ rest, q.1 < 65536 := fun q hq => h q (by simp [hq])
+      have ih' := ih hrest
+      simp only [totalSamples, List.length_cons, Nat.succ_mul]
+      omega
+
+/-- 少于 8 字节的 `YRL1` 输入按 `badMagic` 拒绝（与 Rust 的 `len < 8` 分支一致）。 -/
+theorem decodeYrl1E_short : ∀ bytes : List Nat,
+    bytes.length < 8 → decodeYrl1E bytes = .error .badMagic := by
+  intro bytes h
+  match bytes with
+  | [] => rfl
+  | [_] => simp [decodeYrl1E]
+  | [_, _] => simp [decodeYrl1E]
+  | [_, _, _] => simp [decodeYrl1E]
+  | [_, _, _, _] => simp [decodeYrl1E]
+  | [_, _, _, _, _] => simp [decodeYrl1E]
+  | [_, _, _, _, _, _] => simp [decodeYrl1E]
+  | [_, _, _, _, _, _, _] => simp [decodeYrl1E]
+  | _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ =>
+      exfalso
+      simp [List.length_cons] at h
+      omega
+
+/-- 首字节不是 `Y`(89) 时，无论后续多少字节都按 `badMagic` 拒绝。 -/
+theorem decodeYrl1E_bad_magic_first (a : Nat) (rest : List Nat) (h : a ≠ 89) :
+    decodeYrl1E (a :: rest) = .error .badMagic := by
+  match rest with
+  | [] => simp [decodeYrl1E]
+  | _ :: _ => simp [decodeYrl1E, h]
+
+/-- 魔数第二字节不是 `R`(82) 时按 `badMagic` 拒绝。 -/
+theorem decodeYrl1E_bad_magic_second (b : Nat) (rest : List Nat) (h : b ≠ 82) :
+    decodeYrl1E (89 :: b :: rest) = .error .badMagic := by
+  match rest with
+  | [] => simp [decodeYrl1E]
+  | [_] => simp [decodeYrl1E]
+  | [_, _] => simp [decodeYrl1E]
+  | [_, _, _] => simp [decodeYrl1E]
+  | [_, _, _, _] => simp [decodeYrl1E]
+  | [_, _, _, _, _] => simp [decodeYrl1E]
+  | _ :: _ :: _ :: _ :: _ :: _ :: _ => simp [decodeYrl1E, h]
+
+/-- 残尾（记录区长度不是 4 的倍数）优先按 `badLength` 拒绝。 -/
+theorem decodeYrl1E_recordsBytes_trailing_one (rs : List (Nat × Nat)) (_hok : RecordsOk rs)
+    (a : Nat) :
+    decodeYrl1E (yrl1Magic ++ leBytesAux 4 (totalSamples rs) ++ recordsBytes rs ++ [a]) =
+      .error .badLength := by
+  simp only [yrl1Magic, leBytesAux, List.cons_append, List.nil_append]
+  simp [decodeYrl1E, recordsBytes_length]
+
+/-- 头部 count 大于“剩余记录数 × 65535”时按 `badLength` 拒绝，不进入逐记录展开。 -/
+theorem decodeYrl1E_count_over_max (rs : List (Nat × Nat)) (c : Nat)
+    (_hok : RecordsOk rs) (hc : c > rs.length * 65535) (hbound : c < 4294967296) :
+    decodeYrl1E (yrl1Magic ++ leBytesAux 4 c ++ recordsBytes rs) = .error .badLength := by
+  have hcnt4 : fromLE [c % 256, c / 256 % 256, c / 256 / 256 % 256,
+      c / 256 / 256 / 256 % 256] = c := by
+    simpa [leBytesAux] using fromLE_leBytesAux_four c hbound
+  simp only [yrl1Magic, leBytesAux, List.cons_append, List.nil_append]
+  simp only [decodeYrl1E, hcnt4]
+  rw [ite_eq_right (by simp [recordsBytes_length] : ¬ (recordsBytes rs).length % 4 ≠ 0)]
+  rw [ite_eq_left (by simpa [recordsBytes_length] using hc)]
+
+/-- 头部 count 与游程展开总数不一致时按 `badLength` 拒绝（即使记录本身全部合法）。 -/
+theorem decodeYrl1E_count_mismatch (rs : List (Nat × Nat)) (c : Nat)
+    (hok : RecordsOk rs) (hne : c ≠ totalSamples rs) (hbound : c < 4294967296) :
+    decodeYrl1E (yrl1Magic ++ leBytesAux 4 c ++ recordsBytes rs) = .error .badLength := by
+  have hrec := decodeRecordsE_recordsBytes rs hok
+  have hlen : (recordsBytes rs).length % 4 = 0 := by
+    simp [recordsBytes_length]
+  have hcnt4 : fromLE [c % 256, c / 256 % 256, c / 256 / 256 % 256,
+      c / 256 / 256 / 256 % 256] = c := by
+    simpa [leBytesAux] using fromLE_leBytesAux_four c hbound
+  simp only [yrl1Magic, leBytesAux, List.cons_append, List.nil_append]
+  simp only [decodeYrl1E, hcnt4]
+  rw [ite_eq_right (by simp [recordsBytes_length] : ¬ (recordsBytes rs).length % 4 ≠ 0)]
+  by_cases hmax : c > (recordsBytes rs).length / 4 * 65535
+  · rw [ite_eq_left hmax]
+  · rw [ite_eq_right hmax]
+    simp only [hrec]
+    rw [ite_eq_right (by omega : ¬ totalSamples rs = c)]
+
+/-- 记录区出现零游程时，整条 `YRL1` 字节流按 `badLength` 拒绝。 -/
+theorem decodeYrl1E_zero_run_in_body (rs : List (Nat × Nat)) (c : Nat)
+    (hok : RecordsOk rs) (hbound : c < 4294967296) (x d : Nat) (rest : List Nat) :
+    decodeYrl1E (yrl1Magic ++ leBytesAux 4 c ++ recordsBytes rs ++ 0 :: 0 :: x :: d :: rest) =
+      .error .badLength := by
+  have hcnt4 : fromLE [c % 256, c / 256 % 256, c / 256 / 256 % 256,
+      c / 256 / 256 / 256 % 256] = c := by
+    simpa [leBytesAux] using fromLE_leBytesAux_four c hbound
+  simp only [yrl1Magic, leBytesAux, List.cons_append, List.nil_append]
+  simp only [decodeYrl1E, hcnt4]
+  by_cases hres : (recordsBytes rs ++ 0 :: 0 :: x :: d :: rest).length % 4 ≠ 0
+  · rw [ite_eq_left hres]
+  · rw [ite_eq_right hres]
+    by_cases hmax : c > (recordsBytes rs ++ 0 :: 0 :: x :: d :: rest).length / 4 * 65535
+    · rw [ite_eq_left hmax]
+    · rw [ite_eq_right hmax]
+      rw [decodeRecordsE_recordsBytes_append_zero_run rs hok x d rest]
+
+/-- 合法 `YRL1` 输入在带错误变体模型中仍为 `ok`，不会落入任何拒绝分支。 -/
+theorem decodeYrl1E_yrl1Bytes (rs : List (Nat × Nat))
+    (hok : RecordsOk rs) (hcount : totalSamples rs < 4294967296) :
+    decodeYrl1E (yrl1Bytes rs) = .ok rs := by
+  have hrec := decodeRecordsE_recordsBytes rs hok
+  have htot := totalSamples_le_length_mul rs (fun q hq => (hok q hq).2.1)
+  have hnotmax : ¬ totalSamples rs > (recordsBytes rs).length / 4 * 65535 := by
+    have hmaxeq : (recordsBytes rs).length / 4 * 65535 = rs.length * 65535 := by
+      rw [recordsBytes_length, Nat.mul_div_cancel_left rs.length (by decide)]
+    rw [hmaxeq]
+    omega
+  have hcnt4 : fromLE [totalSamples rs % 256, totalSamples rs / 256 % 256,
+      totalSamples rs / 256 / 256 % 256, totalSamples rs / 256 / 256 / 256 % 256] =
+      totalSamples rs := by
+    simpa [leBytesAux] using fromLE_leBytesAux_four (totalSamples rs) hcount
+  simp only [yrl1Bytes, yrl1Magic, leBytesAux, List.cons_append, List.nil_append]
+  simp only [decodeYrl1E, hcnt4]
+  rw [ite_eq_right (by simp [recordsBytes_length] : ¬ (recordsBytes rs).length % 4 ≠ 0)]
+  rw [ite_eq_right hnotmax]
+  simp only [hrec]
+  simp
 
 end Rle
 

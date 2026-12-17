@@ -47,6 +47,8 @@ pub enum CodecError {
     BadMagic,
     /// RLE 跑长之和与头部计数不一致。
     BadLength,
+    /// RLE 解码结果无法分配（超大头部或实际展开后的容量超限）。
+    OutOfMemory,
     /// IO 错误（只保留错误串，避免把 std 类型泄进 API）。
     Io(String),
 }
@@ -59,6 +61,7 @@ impl fmt::Display for CodecError {
             Self::RaggedData => write!(f, "ragged data chunk"),
             Self::BadMagic => write!(f, "bad RLE magic"),
             Self::BadLength => write!(f, "bad RLE length"),
+            Self::OutOfMemory => write!(f, "RLE output allocation failed"),
             Self::Io(e) => write!(f, "io error: {e}"),
         }
     }
@@ -207,23 +210,35 @@ pub fn decode_rle(bytes: &[u8]) -> Result<Vec<i16>, CodecError> {
     if bytes.len() < 8 || &bytes[0..4] != b"YRL1" {
         return Err(CodecError::BadMagic);
     }
-    if (bytes.len() - 8) % 4 != 0 {
+    let body = &bytes[8..];
+    if body.len() % 4 != 0 {
         return Err(CodecError::BadLength);
     }
     let count = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
-    let mut out = Vec::with_capacity(count);
-    let mut pos = 8usize;
-    while pos + 4 <= bytes.len() {
-        let run = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]);
-        let value = i16::from_le_bytes([bytes[pos + 2], bytes[pos + 3]]);
+    let max_samples = (body.len() / 4).saturating_mul(usize::from(u16::MAX));
+    if count > max_samples {
+        return Err(CodecError::BadLength);
+    }
+    let mut total = 0usize;
+    for rec in body.chunks_exact(4) {
+        let run = u16::from_le_bytes([rec[0], rec[1]]);
         if run == 0 {
             return Err(CodecError::BadLength);
         }
-        out.extend(std::iter::repeat_n(value, usize::from(run)));
-        pos += 4;
+        total = total
+            .checked_add(usize::from(run))
+            .ok_or(CodecError::BadLength)?;
     }
-    if out.len() != count {
+    if total != count {
         return Err(CodecError::BadLength);
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(count)
+        .map_err(|_| CodecError::OutOfMemory)?;
+    for rec in body.chunks_exact(4) {
+        let run = u16::from_le_bytes([rec[0], rec[1]]);
+        let value = i16::from_le_bytes([rec[2], rec[3]]);
+        out.extend(std::iter::repeat_n(value, usize::from(run)));
     }
     Ok(out)
 }
@@ -331,6 +346,36 @@ mod tests {
         assert_eq!(
             decode_rle(&trailing[..trailing.len() - 3]).unwrap(),
             vec![1, 1, 2, 2, 2]
+        );
+    }
+
+    #[test]
+    fn rle_rejects_untrusted_count_without_allocating() {
+        let empty = encode_rle(&[]);
+        assert_eq!(decode_rle(&empty).unwrap(), Vec::<i16>::new());
+        let mut huge_empty = empty.clone();
+        huge_empty[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(decode_rle(&huge_empty), Err(CodecError::BadLength));
+
+        let one = encode_rle(&[9]);
+        let mut over_max = one.clone();
+        over_max[4..8].copy_from_slice(&65_536u32.to_le_bytes());
+        assert_eq!(decode_rle(&over_max), Err(CodecError::BadLength));
+
+        let mut mismatch = encode_rle(&[1, 1, 2]);
+        mismatch[4..8].copy_from_slice(&4u32.to_le_bytes());
+        assert_eq!(decode_rle(&mismatch), Err(CodecError::BadLength));
+    }
+
+    #[test]
+    fn rle_accepts_exact_maximum_and_multiple_runs() {
+        let xs = vec![7i16; 65_535 * 2];
+        let encoded = encode_rle(&xs);
+        assert_eq!(encoded.len(), 8 + 2 * 4);
+        assert_eq!(
+            decode_rle(&encoded).unwrap(),
+            xs,
+            "two legal 65535 runs must decode"
         );
     }
 }

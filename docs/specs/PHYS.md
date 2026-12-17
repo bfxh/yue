@@ -8,7 +8,7 @@
 
 - **C0 数据契约**：`yue` 侧解析、校验与拒绝规则已实现并有单元/一致性测试；提交给 PHYS-AUDIO 的独立契约文本、5 个 golden 与最小校验脚本已备好在 `docs/interop/` 与 `interop/phys-c0/`，尚未向对方仓库开 issue/PR。
 - **C1 离线桥（yue 侧）**：参考渲染、64 字节 ABI 笔试解码、WAV 对拍与 golden 向量已实现并自测通过；ABI 字段宽度/偏移与保留零校验另有 Lean 模型（`Yue.Wire`）。
-- **尚未完成**：与 PHYS-AUDIO 实际仓库联合运行同一组 golden 并逐字节确认；对方向仓库的 C0/C1 PR 未提交。文档和对外表述不得写成“双方已对拍通过”。
+- **尚未完成**：与 PHYS-AUDIO 实际仓库的 C1 联合 WAV 对拍与逐样本确认；BSHSQ 侧已合入 C0 文档/测试向量 PR（`bfxh/BSHSQ#326`，squash `acafcc3`；issue `bfxh/BSHSQ#325`；golden 校验在基线 `124ab29` 复跑通过），C1 联合 WAV 对拍未做。文档和对外表述不得写成“双方已对拍通过”。
 
 ## 模块与 API
 

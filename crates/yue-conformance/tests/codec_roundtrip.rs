@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use yue_codec::{decode_rle, encode_rle, read_wav, write_wav, Wav};
+use yue_codec::{decode_rle, encode_rle, read_wav, write_wav, CodecError, Wav};
 
 fn lcg(seed: &mut u64) -> u32 {
     *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
@@ -59,6 +59,49 @@ fn rle_long_runs_split_at_65535_with_exact_record_count() {
         trailing.push(0);
         assert!(decode_rle(&trailing).is_err(), "len {run_len}");
     }
+}
+
+#[test]
+fn rle_rejects_adversarial_headers_and_records() {
+    let golden = encode_rle(&[4, 4, 4, -1, -1]);
+    let mut bad_magic = golden.clone();
+    bad_magic[3] = b'2';
+    assert_eq!(decode_rle(&bad_magic), Err(CodecError::BadMagic));
+
+    for short in 0..8 {
+        assert_eq!(
+            decode_rle(&golden[..short]),
+            Err(CodecError::BadMagic),
+            "short {short}"
+        );
+    }
+
+    let mut bad_count = golden.clone();
+    bad_count[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(decode_rle(&bad_count), Err(CodecError::BadLength));
+
+    let mut zero_run = golden.clone();
+    zero_run[8..10].copy_from_slice(&0u16.to_le_bytes());
+    assert_eq!(decode_rle(&zero_run), Err(CodecError::BadLength));
+
+    for extra in 1..=3 {
+        let mut residue = golden.clone();
+        residue.extend(std::iter::repeat_n(0x5a, extra));
+        assert_eq!(
+            decode_rle(&residue),
+            Err(CodecError::BadLength),
+            "extra {extra}"
+        );
+    }
+
+    let mut max_header = Vec::new();
+    max_header.extend_from_slice(b"YRL1");
+    max_header.extend_from_slice(&131_070u32.to_le_bytes());
+    for _ in 0..2 {
+        max_header.extend_from_slice(&65_535u16.to_le_bytes());
+        max_header.extend_from_slice(&0i16.to_le_bytes());
+    }
+    assert_eq!(decode_rle(&max_header).unwrap().len(), 131_070);
 }
 
 #[test]

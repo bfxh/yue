@@ -1,6 +1,6 @@
 # 对 PHYS-AUDIO 的 C0 提交材料
 
-本目录存放向 PHYS-AUDIO 仓库提交 **C0 数据契约** issue / PR 的现成材料。当前状态：**材料已准备好并自测通过；尚未向 PHYS-AUDIO 仓库开 issue 或提 PR，也尚未与对方联合对拍。**
+本目录存放向 PHYS-AUDIO 仓库提交 **C0 数据契约** issue / PR 的现成材料。当前状态：**C0 issue 已提交到 `bfxh/BSHSQ#325`（物理音频侧即 `vxl-phys-acoustics` / A6 离线音频渲染），文档/测试向量 PR `bfxh/BSHSQ#326` 已合入 `main`（squash `acafcc349d3ee38cd4b00da05088eebb49d6bab2`）；C0 golden 校验已在 BSHSQ checkout 中复跑通过；C1 WAV 联合对拍仍未完成。**
 
 ## 文件与去向
 
@@ -39,6 +39,25 @@
 - 拒绝规则：未知版本、重复已知字段、帧越界、非有限数、能量越界、非单位法线、帧号降序、校验和不匹配。
 - 验证方式：`python3 scripts/validate_c0.py --self-test tests/golden`（4 通过 + `impulse_bad_normal` 拒绝）。
 - 字段若需调整（例如能量单位、`channels` 范围），请直接在 PR 讨论；版本号按 `v=2` 升级，不复用 `v=1`。
+
+## 首次提交记录（2026-12-17）
+
+- Issue：https://github.com/bfxh/BSHSQ/issues/325 （标题 `C0 proposal: impulse event JSONL contract for yue interop`）。
+- PR：https://github.com/bfxh/BSHSQ/pull/326 （标题 `docs: add C0 impulse event contract and golden vectors`，已 squash 合入 `main`，合并提交 `acafcc349d3ee38cd4b00da05088eebb49d6bab2`）。
+- 联合 C0 校验：在干净的 `bfxh/BSHSQ` 检出（`124ab296f20d419d98e0a9d88400e35448b894d1`）中按本目录约定放入 `docs/interop/yue-c0.md`、`tests/golden/impulse_*.jsonl`、`scripts/validate_c0.py`，运行：
+
+  ```text
+  python3 scripts/validate_c0.py --self-test tests/golden
+  self-test ok impulse_unit: 1 events
+  self-test ok impulse_delayed: 1 events
+  self-test ok impulse_double: 2 events
+  self-test ok impulse_silent: 1 events
+  self-test ok impulse_bad_normal: rejected (normal-not-unit:0.0 (line 1))
+  self-test passed
+  ```
+
+- 逐文件 SHA-256 与 `yue` 仓库内材料一致（`yue-c0.md` `5af50385…`、`validate_c0.py` `7c2ad8b1…`、5 个 golden 见 `interop/phys-c0/golden/`）。
+- 尚未完成：C1 WAV 联合对拍（BSHSQ 的 `vxl-phys-acoustics` 当前输出声学 cue / 离线渲染，尚无 C0 impulse 渲染入口，需先确认映射）。
 
 ## 提交前核对
 

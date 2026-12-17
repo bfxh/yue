@@ -20,7 +20,7 @@
 - 总线求和、语音池、虚拟化、抢占。
 - 事件状态机与三值诊断、原因码。
 - 内容寻址清单、SHA-256、HMAC-SHA256 清单签名、去重率、本地内容寻址存储（Local CAS）、远端对象存储抽象（`ObjectBackend`）与带 SHA-256 校验的推拉/清单同步、纯 std HTTP/1.1 后端（明文，TLS 由外部代理）。
-- 与 PHYS-AUDIO 的 C0 数据契约（`manifest.json`/JSONL 事件解析与拒绝）与 C1 `yue` 侧离线参考桥（`yue-phys`：参考脉冲渲染、64 字节 ABI 笔试解码、WAV 对拍、golden 自测与 ABI 整数布局的 Lean 模型）；C0 提案材料位于 `docs/interop/` 与 `interop/phys-c0/`（尚未提交对方仓库）；不包含物理建模或 C2 实时回调。
+- 与 PHYS-AUDIO 的 C0 数据契约（`manifest.json`/JSONL 事件解析与拒绝）与 C1 `yue` 侧离线参考桥（`yue-phys`：参考脉冲渲染、64 字节 ABI 笔试解码、WAV 对拍、golden 自测与 ABI 整数布局的 Lean 模型）；C0 提案材料位于 `docs/interop/` 与 `interop/phys-c0/`（已通过 issue `bfxh/BSHSQ#325` / PR `bfxh/BSHSQ#326` 合入 BSHSQ `main`）；不包含物理建模或 C2 实时回调。
 - 上述所有环节的 Lean 4 定理、随机化一致性测试、CLI 端到端测试。
 
 ## 不收（out of scope）
@@ -61,7 +61,7 @@
 
 具体要求：
 
-- 新加的整数/离散不变量，必须同时加 Rust 测试与 Lean 定理（或说明为何不可证）；Q31 饱和加的满幅/零元/交换律/非结合性见证与增益单位元/零元/值域见 `Yue/Fixed.lean` 与 `docs/specs/Q31.md`；实际 `mix` 的增益未削波商、64 路 `i64` 累加器安全界、出口输出界与 `mix_into` 纯函数校验/写入模型见 `Yue/Acc.lean` 与 `docs/specs/MIXING.md`；语音池容量、抢占、虚拟化、`stop`/`revive` 状态机、id 不变量与 `active_ids_into` 前缀/尾部/错误语义见 `Yue/Voice.lean` 与 `docs/specs/VOICE.md`；RLE 列表级往返、65535 游程拆分保持展开与 `YRL1` 字节层往返见 `Yue/Rle.lean` 与 `docs/specs/RLE.md`。
+- 新加的整数/离散不变量，必须同时加 Rust 测试与 Lean 定理（或说明为何不可证）；Q31 饱和加的满幅/零元/交换律/非结合性见证与增益单位元/零元/值域见 `Yue/Fixed.lean` 与 `docs/specs/Q31.md`；实际 `mix` 的增益未削波商、64 路 `i64` 累加器安全界、出口输出界与 `mix_into` 纯函数校验/写入模型见 `Yue/Acc.lean` 与 `docs/specs/MIXING.md`；语音池容量、抢占、虚拟化、`stop`/`revive` 状态机、id 不变量与 `active_ids_into` 前缀/尾部/错误语义见 `Yue/Voice.lean` 与 `docs/specs/VOICE.md`；RLE 列表级往返、65535 游程拆分保持展开、`YRL1` 字节层往返与校验顺序/错误变体模型见 `Yue/Rle.lean` 与 `docs/specs/RLE.md`。
 - 证明里禁止 `sorry`、禁止自定义 `axiom`；`native_decide` 只允许用于封闭的有限枚举，并在文档注明。
 - 定理必须能在 `cd proofs && lake build` 下通过，CI 强制。
 
@@ -69,7 +69,7 @@
 
 - 对外稳定的是**数据契约**（Q31 布局、清单格式、诊断原因码、C ABI 结构体），不是 Rust API。
 - Rust API 在 0.x 内可以变，但必须走 CHANGELOG + 弃用期。
-- 与 PHYS-AUDIO 的兼容从 **C0 数据契约**起步；`yue` 侧已实现 C1 离线桥与 golden 自测，但 C1 升级为双方确认仍以双方书面确认测试向量与联合对拍结果为准；C2 实时回调不做。
+- 与 PHYS-AUDIO 的兼容从 **C0 数据契约**起步；`yue` 侧已实现 C1 离线桥与 golden 自测，但 C1 升级为双方确认仍以双方书面确认测试向量与联合对拍结果为准（C0 issue `bfxh/BSHSQ#325` / PR `bfxh/BSHSQ#326` 已合入，C0 golden 已在 BSHSQ checkout 校验通过，C1 联合 WAV 对拍待做）；C2 实时回调不做。
 
 ## 拒绝清单（PR 会被直接关）
 

@@ -1,6 +1,6 @@
 # 与 PHYS-AUDIO 的兼容契约
 
-> 本文是**提案**，不是已签署的协议。对方仓库的接口细节以对方为准；冲突时改我们的适配层，不改对方的物理模型。
+> 本文是**提案**，不是已签署的协议。这里的 PHYS-AUDIO 对应 `bfxh/BSHSQ` 的物理音频侧（`crates/vxl-phys-acoustics` / A6 离线音频渲染）；对方仓库的接口细节以对方为准，冲突时改我们的适配层，不改对方的物理模型。
 
 ## 定位
 
@@ -22,8 +22,8 @@
 
 | 级别 | 内容 | 状态 |
 | --- | --- | --- |
-| C0 | 数据契约：JSONL 事件格式 + 字段语义 + golden 向量 | 本文定义；`yue-phys` 已实现解析与拒绝规则并通过自测；待对方确认 |
-| C1 | 离线桥：同一组事件，双方各渲染一段 WAV，逐样本对拍；64 字节结构体字节解码 | `yue` 侧离线桥、golden、64 字节 ABI 解码的自测与整数布局模型（`Yue.Wire`）已实现（见 `docs/specs/PHYS.md`）；与 PHYS-AUDIO 实际仓库的联合对拍待做 |
+| C0 | 数据契约：JSONL 事件格式 + 字段语义 + golden 向量 | 本文定义；`yue-phys` 已实现解析与拒绝规则并通过自测；已提 issue [`bfxh/BSHSQ#325`](https://github.com/bfxh/BSHSQ/issues/325)，PR [`bfxh/BSHSQ#326`](https://github.com/bfxh/BSHSQ/pull/326) 已合入 `main`（squash `acafcc3`）；C0 golden 校验在 BSHSQ checkout（基线 `124ab29`）复跑通过；C0 数据契约已落地 |
+| C1 | 离线桥：同一组事件，双方各渲染一段 WAV，逐样本对拍；64 字节结构体字节解码 | `yue` 侧离线桥、golden、64 字节 ABI 解码的自测与整数布局模型（`Yue.Wire`）已实现（见 `docs/specs/PHYS.md`）；与 BSHSQ 实际仓库的 C1 联合 WAV 对拍待做（BSHSQ 当前输出声学 cue / 离线渲染，尚无 C0 impulse 渲染入口） |
 | C2 | 实时回调：共享时钟、逐块回调、固定延迟 | 不做（短期） |
 
 先做 C0。C0 不需要函数调用、不需要链接、不需要 ABI 兼容，最容易达成一致。C1 在 C0 之后启用，且目前只在 `yue` 侧实现，**不声称双方已对齐**。
@@ -116,7 +116,7 @@ typedef int (*yue_phys_emit_fn)(void *user,
 - 允许双方各自声明固定延迟 `D`，对拍前按 `D` 对齐；`D` 必须写进 manifest（`delay_samples`）或由调用方传给 `compare_wav`；
 - 对齐后只比较较短一方长度，尾部多出的样本记入报告但不判失败。
 
-C0 阶段不要求渲染一致，只要求**双方都能解析同一份 JSONL，并对字段做同样的拒绝**。渲染对拍是 C1 的门；当前门只在 `yue` 侧自测通过，联合对拍仍未完成。
+C0 阶段不要求渲染一致，只要求**双方都能解析同一份 JSONL，并对字段做同样的拒绝**。渲染对拍是 C1 的门；当前 `yue` 侧自测通过，且同一组 golden 已在干净的 BSHSQ checkout（`124ab29`）中通过 `validate_c0.py --self-test`（4 通过 + `bad_normal` 拒绝），C1 WAV 联合对拍仍未完成。
 
 ## 与现有物理接口的映射
 
@@ -134,10 +134,10 @@ C0 阶段不要求渲染一致，只要求**双方都能解析同一份 JSONL，
 
 ## 向 PHYS-AUDIO 提 PR 的步骤
 
-提交材料已经备好并自测：独立契约文本 [`docs/interop/yue-c0.md`](../interop/yue-c0.md)、5 个 JSONL golden 与最小校验脚本在 `interop/phys-c0/`，去向与 issue/PR 草稿见 [`docs/interop/README.md`](../interop/README.md)。以下是提交流程（**尚未实际提交**）：
+提交材料已经备好并自测：独立契约文本 [`docs/interop/yue-c0.md`](../interop/yue-c0.md)、5 个 JSONL golden 与最小校验脚本在 `interop/phys-c0/`，去向与 issue/PR 草稿见 [`docs/interop/README.md`](../interop/README.md)。当前进展：**C0 issue 已在 `bfxh/BSHSQ#325` 创建，PR `bfxh/BSHSQ#326` 已合入 `main`（squash `acafcc3`），C0 golden 校验已在 BSHSQ checkout 中复跑通过；C1 WAV 联合对拍尚未完成。** 以下是提交流程：
 
-1. 在对方仓库开 issue：贴 `docs/interop/yue-c0.md` 链接与 `docs/interop/README.md` 里的 issue 草稿，说明只提 **C0**，不改物理代码。
-2. PR 内容：
+1. 在对方仓库开 issue：贴 `docs/interop/yue-c0.md` 链接与 `docs/interop/README.md` 里的 issue 草稿，说明只提 **C0**，不改物理代码。（已完成：`bfxh/BSHSQ#325`）
+2. PR 内容（已完成并合入：`bfxh/BSHSQ#326`，merge `acafcc3`）：
    - `docs/interop/yue-c0.md`（已写好，独立 C0 文本，不含 yue 内部细节）；
    - `tests/golden/impulse_{unit,delayed,double,silent,bad_normal}.jsonl`（来自 `interop/phys-c0/golden/`，与 `crates/yue-conformance/tests/golden/phys/*/events.jsonl` 逐字节一致）；
    - `scripts/validate_c0.py`（来自 `interop/phys-c0/validate_c0.py`，最小解析脚本，只做“解析 + 校验 + 拒绝非法”，不渲染；`--self-test` 覆盖 5 个 golden）。
