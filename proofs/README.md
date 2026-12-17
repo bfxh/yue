@@ -7,7 +7,7 @@ cd proofs
 lake build          # 首次会下载 Lean 4.36.0
 ```
 
-当前 18 个模块、287 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
+当前 18 个模块、300 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
 
 ## 目录
 
@@ -25,7 +25,7 @@ proofs/
     ├── Doctor.lean     # 诊断扫描
     ├── Pack.lean       # 5 trits / byte、12×8×32×5 参数帧
     ├── Time.lean       # 小节边界样本号模型
-    ├── Rle.lean        # 列表级游程编码往返
+    ├── Rle.lean        # 列表级游程往返、65535 拆分与 YRL1 字节层往返（17 条）
     ├── Bank.lean       # 本地 CAS 键值模型（不覆盖、幂等、无重复键）
     ├── Auth.lean       # 常数时间标签比较的整数模型（相等当且仅当序列相等）
     ├── Remote.lean     # 远端拉取键值模型（不覆盖、清单命中后本地存在）
@@ -88,6 +88,8 @@ proofs/
 
 
 27. **自定义谓词做 `decide` 要先展开成可判定表达式；`decide_eq_true_eq` 不是 `Iff`**：`absLe` 是自定义 `def`，直接 `decide (absLe x b)` 找不到 `Decidable` 实例，写成 `decide (-b ≤ x ∧ x ≤ b)`；把布尔等式转成命题等价用 `decide_eq_true_iff`（`decide_eq_true_eq` 是命题等式，`exact` 到 `↔` 目标会卡在类型类）。`by_cases h : b = true` 的负分支不要用 `cases b <;> simp_all` 硬猜，直接 `cases h' : b`，`true` 分支用 `absurd h' h` 得到 `b = false`；`List.getElem? = some x` 的成员证明用 `List.mem_of_getElem?`。校验/写入类证明先按布尔条件三分支（`prevOk`/`absLeB`/`samplesOk`），每个分支用对应的 `validateFrom_*` 等式重写，避免 `simp` 把 `¬ b = true` 留成难消的条件。
+
+28. **没有 Mathlib 时强归纳用 `Nat.strongRecOn`；`splitRun` 的良基证明要显式给出步长正性**：`Nat.strong_induction_on` 在 core 里不存在，写 `induction n using Nat.strongRecOn with | ind n ih =>`。对 `splitRun` 证明展开保持时，`let k` 在证明里不等于展开后的 `Nat.min`；不要用 `simp only [if_neg]`（已弃用且不化简 `let`），用 `rw [ite_eq_right hnot]` 后直接把 `Nat.min (n+1) limit` 写进 `ih` 的参数，并先用 `Nat.lt_min.mpr` + `omega` 证明调用下降。`List.replicate` 的加法拼接引理 core 里也没有，自己用 `List.replicate_succ` 证 `replicate_add_eq`，且 `rw` 时注意方向：`rw [replicate_add_eq a b x, hsum]` 只重写左侧 append，反向 `←` 会先把右侧 `replicate (n+1)` 拆开导致目标变形。字节层解 `leBytesAux` 时要 `simp only [leBytesAux]` 让它完整展开成四个 cons 再交给 `decodeYrl1`，只 `rw [leBytesAux]` 一次会留下一层 `leBytesAux 0`。
 
 ## 加新定理的流程
 
