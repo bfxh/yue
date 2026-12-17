@@ -306,4 +306,57 @@ mod tests {
             _ => panic!(),
         }
     }
+
+    #[test]
+    fn stop_then_revive_respects_state_and_capacity() {
+        let mut p = Pool::new(2);
+        assert!(!p.stop(99));
+        assert!(!p.revive(99));
+
+        let a = match p.start(5, 10) {
+            StartOutcome::Started(id) => id,
+            other => panic!("expected started, got {other:?}"),
+        };
+        let b = match p.start(3, 20) {
+            StartOutcome::Started(id) => id,
+            other => panic!("expected started, got {other:?}"),
+        };
+        let v = match p.start(1, 30) {
+            StartOutcome::Virtualized(id) => id,
+            other => panic!("expected virtualized, got {other:?}"),
+        };
+
+        assert!(!p.revive(v));
+        assert_eq!(p.get(v).unwrap().state, VoiceState::Virtual);
+        assert_eq!(p.get(v).unwrap().frames, 30);
+
+        assert!(p.stop(v));
+        assert_eq!(p.get(v).unwrap().state, VoiceState::Stopped);
+        assert!(!p.revive(v));
+        assert!(p.stop(v));
+        assert_eq!(p.get(v).unwrap().state, VoiceState::Stopped);
+
+        assert!(p.stop(b));
+        assert_eq!(p.active(), 1);
+        let c = match p.start(4, 40) {
+            StartOutcome::Started(id) => id,
+            other => panic!("expected started, got {other:?}"),
+        };
+        let w = match p.start(0, 50) {
+            StartOutcome::Virtualized(id) => id,
+            other => panic!("expected virtualized, got {other:?}"),
+        };
+        assert!(!p.revive(w));
+        assert!(p.stop(a));
+        assert!(p.revive(w));
+        assert_eq!(p.get(w).unwrap().state, VoiceState::Active);
+        assert_eq!(p.get(w).unwrap().priority, 0);
+        assert_eq!(p.get(w).unwrap().frames, 50);
+        assert!(!p.revive(w));
+        assert!(!p.revive(a));
+        assert_eq!(p.get(a).unwrap().state, VoiceState::Stopped);
+        assert_eq!(p.get(c).unwrap().state, VoiceState::Active);
+        assert_eq!(p.active(), 2);
+        assert_eq!(p.virtualized(), 0);
+    }
 }
