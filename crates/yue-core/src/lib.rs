@@ -201,6 +201,65 @@ mod tests {
     }
 
     #[test]
+    fn saturating_add_matches_clip_commutes_and_has_zero_identity() {
+        let mut state = 0x1234_5678_u32;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state as i32) % ONE
+        };
+        for _ in 0..200 {
+            let a = Q31(next());
+            let b = Q31(next());
+            let expected =
+                (i64::from(a.0) + i64::from(b.0)).clamp(-i64::from(ONE), i64::from(ONE)) as i32;
+            let sum = a.saturating_add(b);
+            assert_eq!(sum.0, expected);
+            assert!(sum.in_range());
+            assert_eq!(sum, b.saturating_add(a));
+            assert_eq!(a.saturating_add(Q31::SILENCE), a);
+            assert_eq!(Q31::SILENCE.saturating_add(a), a);
+        }
+        assert_eq!(Q31::MIN.saturating_add(Q31::MAX), Q31::SILENCE);
+        assert_eq!(Q31::MAX.saturating_add(Q31(1)), Q31::MAX);
+        assert_eq!(Q31::MIN.saturating_add(Q31(-1)), Q31::MIN);
+    }
+
+    #[test]
+    fn saturating_add_is_not_associative_witness() {
+        let left = Q31::MAX.saturating_add(Q31::MAX).saturating_add(Q31::MIN);
+        let right = Q31::MAX.saturating_add(Q31::MAX.saturating_add(Q31::MIN));
+        assert_eq!(left, Q31::SILENCE);
+        assert_eq!(right, Q31::MAX);
+        assert_ne!(left, right);
+    }
+
+    #[test]
+    fn gain_matches_integer_formula_and_stays_in_range() {
+        let mut state = 0x9E37_79B9_u32;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state as i32) % ONE
+        };
+        for _ in 0..200 {
+            let a = Q31(next());
+            let g = Q31(next());
+            let raw = (i64::from(a.0) * i64::from(g.0) + (1_i64 << 29)) >> 30;
+            let expected = raw.clamp(-i64::from(ONE), i64::from(ONE)) as i32;
+            let out = a.gain(g);
+            assert_eq!(out.0, expected);
+            assert!(out.in_range());
+        }
+        assert_eq!(Q31::MAX.gain(Q31::MAX), Q31::MAX);
+        assert_eq!(Q31::MIN.gain(Q31::MAX), Q31::MIN);
+        assert_eq!(Q31::MAX.gain(Q31::SILENCE), Q31::SILENCE);
+        assert_eq!(Q31::MIN.gain(Q31::SILENCE), Q31::SILENCE);
+    }
+
+    #[test]
     fn i16_roundtrip_is_close() {
         for v in [-32768i16, -1, 0, 1, 32767] {
             let q = Q31::from(v);
