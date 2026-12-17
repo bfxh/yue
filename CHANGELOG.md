@@ -6,8 +6,12 @@
 
 ### 新增
 
-- Lean：`Yue/Acc.lean` 扩展至 **34 条定理**——初版 8 条覆盖 `absLe_mono`、`absLe_mul`、`rawGain_bounds`、`gainQ_eq_raw`（合法范围内 `gainQ` 等于未削波商，对应 Rust 算术右移）、`sumQ_bounds`、`sumQ_fits_64`、`mix_i64_headroom`（`64 * ONE = 2^36` 到 `i64` 两端余量）与 `sumQ_in_i64`（最多 64 路贡献的累加器严格在 `i64` 范围内）；新增 26 条覆盖出口输出界与 `mix_into` 纯函数校验/写入模型：`absLeB_true_iff`/`samplesOk_true_iff`/`prevOk_true_iff`/`idsOkFrom_cons_iff`/`gainsOk_cons_iff`/`allSamplesOk_cons_iff`、`validateFrom_cons_none`/`validateFrom_ids_error`/`validateFrom_gain_error`/`validateFrom_sample_error`/`validateFrom_none_iff`/`validateM_none_iff`/`validateM_too_many`（路数上限优先、逐条 `id → gain → samples` 短路）、`gainTermAt_bounds`/`mixAccAt_fits_64`/`mixAccAt_in_i64`/`mixOutAt_bounds`（未钳位累加界与出口 `clip` 输出界），以及 `writeSlots_length`/`writeSlots_bounds`/`writeSlots_get?`/`mixIntoModel_error_of_validate`/`mixIntoModel_error_iff`/`mixIntoModel_ok_iff`/`mixIntoModel_ok_length`/`mixIntoModel_ok_bounds`/`mixIntoModel_ok_get`（错误不产生输出、成功长度保持并逐槽写入）；全工程当前 **18 个模块、287 条定理**。
-- 测试：`yue-mix` 新增 `gain_terms_and_accumulator_fit_i64_at_max_voices`（500 组确定性随机 `(sample, gain)` 核对单路增益项在 `[-ONE, ONE]` 且等于 `div_euclid` 向下取整、64 路满幅累加器 `64 * ONE = 2^36` 远小于 `i64` 上下限且出口饱和到 `ONE`），并在 `crates/yue-mix/tests/validation_order.rs` 新增集成测试 `validation_order_is_interleaved_and_fail_fast`（路数上限优先于字段错误、逐条 `id → gain → samples` 与逐条检查顺序、失败时输出缓冲保持不变、`mix_slice_into` 共用校验）；`yue-mix` 单测 14 个 + 该集成测试 1 个，全仓共 **257 个 `#[test]`**（16 个一致性套件）。
+- Lean：`Yue/Rle.lean` 从 4 条扩展到 **17 条定理**（新增 13 条）——按任意正上限拆分同值游程：`replicate_add_eq`、`expand_append`、`splitRun_expand`、`splitRun_bounds`、`expand_splitRuns`、`splitRuns_bounds`、`expand_splitRuns_65535`、`splitRuns_65535_bounds`；`YRL1` 字节层模型：`u16Bytes`/`recordBytes`/`recordsBytes`/`RecordsOk`/`decodeRecords`（零游程与尾随残字节拒绝）、`totalSamples`/`yrl1Magic`/`yrl1Bytes`/`decodeYrl1`，以及 `recordBytes_length`、`recordsBytes_length`、`decodeRecords_recordsBytes`、`yrl1Bytes_length`、`decodeYrl1_yrl1Bytes`（合法记录列表编码再解码逐项还原）；全工程当前 **18 个模块、300 条定理**。
+- `yue-codec`：`decode_rle` 拒绝头部与记录之后不足 4 字节的尾随残片（此前会被忽略）；零游程与 `count` 不匹配仍返回 `CodecError::BadLength`，编码仍按 `65535` 截断拆分。
+- 测试：`yue-codec` 新增 `rle_splits_runs_at_65535_and_writes_little_endian_header`（65535×2+3 拆为 3 条记录、头部 `YRL1`/小端 count、每条值逐字节核对）与 `rle_rejects_zero_run_and_partial_trailing_record`；`yue-conformance/tests/codec_roundtrip.rs` 新增 `rle_long_runs_split_at_65535_with_exact_record_count`（覆盖 65534/65535/65536/131070/131071 的精确记录数、长度、展开总数、值域与尾随拒绝）；全仓共 **260 个 `#[test]`**（16 个一致性套件）。
+- 规范与文档：新增 `docs/specs/RLE.md`（`YRL1` 线格式、编码/解码规则、17 条 Lean 模型、测试覆盖与未证边界）；同步 `README.md`、`proofs/README.md`（第 28 条踩坑）、`docs/proofs/THEOREMS.md`、`docs/positioning/SCOPE.md` 与 `docs/results/NEGATIVE.md`。
+- Lean：`Yue/Acc.lean` 扩展至 **34 条定理**——初版 8 条覆盖 `absLe_mono`、`absLe_mul`、`rawGain_bounds`、`gainQ_eq_raw`（合法范围内 `gainQ` 等于未削波商，对应 Rust 算术右移）、`sumQ_bounds`、`sumQ_fits_64`、`mix_i64_headroom`（`64 * ONE = 2^36` 到 `i64` 两端余量）与 `sumQ_in_i64`（最多 64 路贡献的累加器严格在 `i64` 范围内）；新增 26 条覆盖出口输出界与 `mix_into` 纯函数校验/写入模型：`absLeB_true_iff`/`samplesOk_true_iff`/`prevOk_true_iff`/`idsOkFrom_cons_iff`/`gainsOk_cons_iff`/`allSamplesOk_cons_iff`、`validateFrom_cons_none`/`validateFrom_ids_error`/`validateFrom_gain_error`/`validateFrom_sample_error`/`validateFrom_none_iff`/`validateM_none_iff`/`validateM_too_many`（路数上限优先、逐条 `id → gain → samples` 短路）、`gainTermAt_bounds`/`mixAccAt_fits_64`/`mixAccAt_in_i64`/`mixOutAt_bounds`（未钳位累加界与出口 `clip` 输出界），以及 `writeSlots_length`/`writeSlots_bounds`/`writeSlots_get?`/`mixIntoModel_error_of_validate`/`mixIntoModel_error_iff`/`mixIntoModel_ok_iff`/`mixIntoModel_ok_length`/`mixIntoModel_ok_bounds`/`mixIntoModel_ok_get`（错误不产生输出、成功长度保持并逐槽写入）；全工程当前 **18 个模块、300 条定理**。
+- 测试：`yue-mix` 新增 `gain_terms_and_accumulator_fit_i64_at_max_voices`（500 组确定性随机 `(sample, gain)` 核对单路增益项在 `[-ONE, ONE]` 且等于 `div_euclid` 向下取整、64 路满幅累加器 `64 * ONE = 2^36` 远小于 `i64` 上下限且出口饱和到 `ONE`），并在 `crates/yue-mix/tests/validation_order.rs` 新增集成测试 `validation_order_is_interleaved_and_fail_fast`（路数上限优先于字段错误、逐条 `id → gain → samples` 与逐条检查顺序、失败时输出缓冲保持不变、`mix_slice_into` 共用校验）；`yue-mix` 单测 14 个 + 该集成测试 1 个；全仓当前 **260 个 `#[test]`**（16 个一致性套件）。
 - 文档：同步 `docs/specs/MIXING.md`（`Yue.Acc` 34 条与校验/写入模型边界）、`proofs/README.md`（第 26、27 条踩坑）、`docs/proofs/THEOREMS.md`、`docs/positioning/SCOPE.md`、`docs/results/NEGATIVE.md` 与 `README.md`。
 - Lean：新增 `Yue/Fixed.lean`（**11 条定理**）——在 `Yue.Mix.satAdd` 之上补 Q31 整数运算模型：`clip_eq_self_of_absLe`、`satAdd_zero_of_absLe`、`satAdd_eq_one_of_ge`、`satAdd_eq_neg_one_of_le`、`satAdd_max_max`、`satAdd_min_min`、`satAdd_min_max`、`satAdd_not_assoc`（饱和加非结合性见证），以及 `gainQ a g = clip ((a * g + 2^29) / 2^30)` 的 `gainQ_bounds`、`gainQ_zero_gain`、`gainQ_one`；当时全工程 **17 个模块、253 条定理**（最新计数见上）。
 - 测试：`yue-core` 新增 3 个单测——200 组确定性随机样本对拍 `saturating_add` 与 `i64` 夹逼/交换律/零元、饱和加非结合性显式见证、200 组随机样本对拍 `gain` 整数公式与值域，`yue-core` 单测共 12 个；当时全仓共 **255 个 `#[test]`**（16 个一致性套件；最新计数见上）。
@@ -133,13 +137,14 @@
 - `yue-bank` 新增 10 个存储测试（全仓共 126 个 `#[test]`）。
 - `yue-mix`：`mix_into` / `mix_slice_into`（零堆分配，写入调用方缓冲区）、`MixError`、`MAX_VOICES = 64`。写入前校验严格递增 `id`、路数上限与 Q31 范围，失败时不改动 `out`；固定种子 200 组与 `mix`/`mix_slice` 逐样本对拍。
 - Lean：`Yue.Time`（5 条定理）——小节边界样本号模型 `sampleAtBar` 的单调性、严格递增、`barOfSample (sampleAtBar b) = b` 等。
-- Lean：`Yue.Rle`（4 条定理）——`spanEq` 剩余不增长与还原性质，列表级 `expand (runs xs) = xs` 往返。
+- Lean：`Yue.Rle` 初版 4 条定理——`spanEq` 剩余不增长与还原性质，列表级 `expand (runs xs) = xs` 往返（后续扩展至 17 条，最新计数见上）。
 - `yue-core::pack`：`pack_trits` / `unpack_trits`（5 trit/byte，拒绝 `>= 243` 与 trit `>= 3`），`ParamFrame`（12×8×32×5 混合进制参数帧，`encode` / `decode` 拒绝 `>= 15360` 的保留码位），`PackError`。
 - Lean：`Yue.Pack` 新增 4 条定理（参数帧 14 bit 容量界、编码值域、四字段往返、任意合法码位解出的字段界）。
 - `yue-mix` 新增 7 个测试、`yue-core::pack` 新增 6 个测试、`yue-bank::store` 新增 10 个测试（全仓共 126 个 `#[test]`）。
 
 ### 变更
 
+- `decode_rle` 的字节层长度校验更严格：记录区长度必须是 4 的倍数，拒绝任何尾随残字节（旧行为会忽略不足一条记录的尾部字节）。
 - 同步 `docs/specs/MIXING.md`、`docs/specs/GRAPH.md`、`docs/specs/RESAMPLE.md`、`docs/specs/AUTH.md`、`docs/specs/REMOTE.md`、`docs/specs/TIME.md`、`docs/specs/PACKING.md`、`docs/specs/STORE.md`、`docs/proofs/THEOREMS.md`、`proofs/README.md`、`README.md`：新接口、75 条定理与未建模边界。
 - 参数帧字段名统一为设计稿的「音级 12 × 八度 8 × 力度 32 × 奏法 5」。
 - `mix`/`mix_slice` 仍为离线分配接口；零分配入口已可用，M2 图执行器已通过 `mix_into` 接线。
