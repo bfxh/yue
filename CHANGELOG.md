@@ -28,6 +28,10 @@
 
 - YFR1 帧容器字节级证明（2026-12-18）：新增 `Yue.FrameWire`（26 条）与 `crates/yue-conformance/tests/frame_wire.rs`（2 个性质测试）；模型按 Rust `parse_packet`/`decode_into` 顺序证明头部长度（26）→魔数 `YFR1`→版本=1→格式=1→保留=0→配置匹配→载荷长度匹配→总长度截断/尾随→抽象 CRC→序号匹配的短路优先级与成功前置条件，Rust 侧锁定头部偏移并用多错叠加包验证优先级。共 **23 个模块、420 条定理**、**303 个 `#[test]`**（全仓 304 passed）；CRC32 多项式/检错性质与 Rust 字节缓冲区/trait 实现仍未建模。
 
+### 工程加固（续四）
+
+- YLA1 有损解码字节级证明（2026-12-18）：新增 `Yue.LossyDecode`（41 条）与 `crates/yue-conformance/tests/lossy_decode.rs`（2 个性质测试）；模型复用 `Yue.Wire.parseAndValidate`，证明 `imaPayloadBytes s = ceil(s/2)` 的零值/正值/奇偶/容量边界，容器错误优先包装为 `wire`（截断→魔数→版本→格式→保留→配置→长度截断/尾随→抽象 CRC），容器通过后 `OutOfOrder` 优先于载荷长度检查、随后 `WrongPayloadSize` 优先于成功，并给出成功时长度/魔数/版本/格式/保留/配置/CRC 等前置条件；Rust 测试锁定头部偏移、多错叠加优先级、序号错优先于 IMA 载荷长度错及合法解码后序号推进。另在 `fuzz` 的 `manifest` 目标加入 `ManifestSignature::parse`。共 **24 个模块、461 条定理**、**305 个 `#[test]`**（全仓 306 passed）。
+
 ### 安全
 
 - 安全审计修复（2026-12-18）：

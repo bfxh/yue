@@ -50,7 +50,7 @@
 - 逐字段校验：`validate_magic`、`validate_version`、`validate_format`、`validate_reserved`、`validate_config`，各自只返回对应错误变体。
 - `check_packet_len(packet_len, payload_len)`：用 `checked_add` 计算 `26 + payload_len`，分别返回 `Truncated`（加法溢出或偏短）或 `TrailingBytes`（偏长），成功返回总长。
 - `verify_crc(prefix, payload, expected_crc)`：对 22 字节前缀与载荷拼接重算 CRC32，失配返回 `BadCrc { expected, got }`。
-- `LossyDecoder` 的解析顺序固定为：`read_header → validate_magic → validate_version → validate_format → validate_reserved → validate_config → check_packet_len → verify_crc`；因此多种同时损坏时报告最先命中的错误。
+- `LossyDecoder` 的解析顺序固定为：`read_header → validate_magic → validate_version → validate_format → validate_reserved → validate_config → check_packet_len → verify_crc → OutOfOrder`（容器全部通过后才检查序号，再进入后端 `decode_payload`，IMA 后端先检查载荷长度 `ceil(sample_count / 2)`，最后核对解码样本数）；因此多种同时损坏时报告最先命中的错误。
 
 ## 3. 后端 trait 与适配语义
 
@@ -121,6 +121,14 @@ Lean 模块 `proofs/Yue/Adpcm.lean`（5 条定理）：
 - `nextStepIndex_le_max`：当前步长索引 `≤ 88` 时，下一索引仍 `≤ 88`（下界由 `Nat` 保证）。
 - `nextStepIndex_zero_low` / `nextStepIndex_max_high`：索引 0 遇负增量钳在 0、索引 88 遇正增量钳在 88。
 
+Lean 模块 `proofs/Yue/LossyDecode.lean`（41 条定理）：
+
+- `imaPayloadBytes_zero_iff` / `imaPayloadBytes_pos` / `imaPayloadBytes_even` / `imaPayloadBytes_odd` / `imaPayloadBytes_bounds`：IMA 载荷字节数 `ceil(sampleCount / 2)` 的零值等价、正值、偶数/奇数公式与 `s ≤ 2 * payload ≤ s + 1` 容量界。
+- `decodeYla1_wire_error_priority` / `decodeYla1_short_truncated` / `decodeYla1_bad_magic` / `decodeYla1_bad_version` / `decodeYla1_bad_format` / `decodeYla1_bad_reserved` / `decodeYla1_config_mismatch` / `decodeYla1_packet_len_error_priority` / `decodeYla1_truncated_body_priority` / `decodeYla1_trailing_priority` / `decodeYla1_bad_crc_priority`：复用 `Yue.Wire.parseAndValidate`，容器错误按截断头→魔数→版本→格式→保留→配置→长度截断/尾随→抽象 CRC 严格短路并包装为 `wire`。
+- `decodeYla1_of_wire_ok` / `decodeYla1_outOfOrder_priority` / `decodeYla1_outOfOrder_of_bytes` / `decodeYla1_wrongPayloadSize_priority` / `decodeYla1_wrongPayloadSize_of_bytes` / `decodeYla1_ok_of_all` / `decodeYla1_ok_of_bytes`：容器通过后序号不匹配先返回 `OutOfOrder`，序号匹配后才检查载荷长度并返回 `WrongPayloadSize`，全部通过则成功。
+- `parseAndValidate_ok_props` / `decodeYla1_ok_components` / `wireHeaderOfBytes_eq_of_parse_ok` / `decodeYla1_ok_parse` / `decodeYla1_ok_frameIndex` / `decodeYla1_ok_payloadLen` / `decodeYla1_ok_totalLen` / `decodeYla1_ok_input_length` / `decodeYla1_ok_length_ge` / `decodeYla1_ok_magic` / `decodeYla1_ok_version` / `decodeYla1_ok_format` / `decodeYla1_ok_reserved` / `decodeYla1_ok_config` / `decodeYla1_ok_crc`：成功结果拆解及长度/魔数/版本/格式/保留/配置/CRC/序号/载荷长度等前置条件。
+- `decodeYla1Ima_ok_payloadBytes` / `decodeYla1Ima_outOfOrder_priority` / `decodeYla1Ima_wrongPayloadSize_priority`：IMA 包装模型（预期载荷由 `channels * samplesPerChannel` 计算）的成功载荷长度、序号错优先与载荷长度错分支。
+
 Lean 模块 `proofs/Yue/Wire.lean`（96 条定理）：
 
 - `fromLE_leBytesAux_lt`、`fromLE_leBytesAux_two` / `fromLE_leBytesAux_four`：任意 `x < 256^n` 的 `n` 字节小端往返，以及 16/32 位特例。
@@ -142,7 +150,7 @@ Lean 模块 `proofs/Yue/Wire.lean`（96 条定理）：
 - `validatePacket_*_priority`（magic/version/format/reserved/config/truncated/trailing）、`validatePacket_bad_crc`、`validatePacket_ok_of_all`、`validatePacket_ok_iff`：完整校验顺序模型——头部字段 → 长度（溢出/截断/尾随）→ CRC，以及成功充要条件。
 - `parseAndValidate_short_truncated` / `parseAndValidate_isOk_iff`：`read_header` 长度预检先于所有字段校验；串联校验成功当且仅当头部解析与完整校验都成功。
 
-**没有证明**：完整 `u8` 数组布局与 Rust `Vec`/切片实现精化、`to_le_bytes`/`from_le_bytes` 逐位精化、CRC32 多项式与检错性质、Rust `parse_packet`/`decode_into` 的无副作用精化（校验顺序与错误变体已有上述整数模型）、外部工厂实现、IMA 预测器/步长表的数值误差界、音频失真或 SNR、`i16` 饱和路径，以及任何 Opus 位流性质。
+**没有证明**：完整 `u8` 数组布局与 Rust `Vec`/切片实现精化、`to_le_bytes`/`from_le_bytes` 逐位精化、CRC32 多项式与检错性质、Rust `parse_packet`/`decode_into` 的无副作用精化（校验顺序、错误变体、序号/IMA 载荷长度优先级与成功前置条件已有上述整数模型）、外部工厂实现、IMA 预测器/步长表的数值误差界、音频失真或 SNR、`i16` 饱和路径，以及任何 Opus 位流性质。
 
 ## 7. 测试覆盖
 
@@ -153,4 +161,5 @@ Lean 模块 `proofs/Yue/Wire.lean`（96 条定理）：
 - `crates/yue-conformance/tests/frame_adapter.rs`（5 个）：4 组独立 Python 参考实现生成的 golden 码流与解码 PCM 逐字节对拍；全部 60 组 Opus 类配置三帧正弦往返（含压缩比与 SNR 下限）；跨帧状态连续性；丢包+字节篡改隔离；后端错误码/输出长度/`UnsupportedConfig` 映射与无副作用。
 - `crates/yue-conformance/tests/frame_adapter_wire.rs`（9 个）：硬编码 26 字节头布局对拍、边界字段组合往返、头部每个字节 × 3 种掩码篡改全部拒绝且不改输出、所有截断长度与尾随字节精确错误、校验顺序优先级与 `u32::MAX` 载荷长度拒绝、`check_packet_len` 纯函数边界表、`read_header` 逐长度 0..25 先于字段校验返回精确 `Truncated` 且 26 字节畸形头可读出原始字段、`magic → version → format → reserved → config → 长度 → CRC` 完整逐级短路（含 `BadCrc` 期望/实际值）、三类配置字段不一致均返回 `ConfigMismatch`。
 - `crates/yue-conformance/tests/wire_fields.rs`（5 个）：1..=4 字节宽度大端/小端与反转往返；200 组随机字段串 LE/BE 编解码往返及截断/尾随拒绝；`encode_header` 26 字节与手写 `YLA1` 字段 LE 拼接逐字节一致并解析复核；300 组随机宽度/字节下小端与大端字段流仅当字节数等于宽度和时接受（截断/尾随均拒绝）；100 组随机 26 字节头逐长度 0..25 返回 `Truncated`、逐字段按文档偏移读取且尾随字节不影响头部解析。
+- `crates/yue-conformance/tests/lossy_decode.rs`（2 个）：硬编码头部偏移与 13 层多错叠加包校验（短头→魔数→版本→格式→保留→配置→截断→尾随→坏 CRC→`OutOfOrder` 优先于 IMA 载荷长度错→坏载荷长度→成功），以及 1..=2 声道 × 1..=32 样本的 `payload_bytes = ceil(sample_count/2)` 边界、奇数样本载荷向上取整、合法包成功前置条件与解码后 `OutOfOrder` 不污染输出/不推进序号。
 - `crates/yue-conformance/tests/external_backend.rs`（2 个，仅测试用 `Raw16LeBackend` 示例，不引第三方）：格式号 200 多帧往返与 `YLA1` 字段/序号/载荷检查；不支持配置拒绝与工厂返回不匹配 format/config 时 `ConfigMismatch`。
