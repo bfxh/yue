@@ -105,6 +105,30 @@ impl Pool {
         ids
     }
 
+    /// 把当前活跃语音的 id 按存储顺序写入 `out`，不分配堆内存。
+    ///
+    /// 成功返回写入数量。`out` 容量小于活跃语音数时返回 `Err(needed)`，且
+    /// 不修改 `out`。语音按创建顺序存储，因此在 `next_id` 未发生 32 位回绕时
+    /// 写出的 id 严格递增。
+    ///
+    /// # Errors
+    ///
+    /// `out.len()` 小于当前活跃语音数时返回 `Err(活跃语音数)`。
+    pub fn active_ids_into(&self, out: &mut [u32]) -> Result<usize, usize> {
+        let needed = self.active();
+        if out.len() < needed {
+            return Err(needed);
+        }
+        let mut written = 0usize;
+        for v in &self.voices {
+            if v.state == VoiceState::Active {
+                out[written] = v.id;
+                written += 1;
+            }
+        }
+        Ok(written)
+    }
+
     /// 申请一条语音。
     pub fn start(&mut self, priority: u8, frames: u64) -> StartOutcome {
         let id = self.next_id;
@@ -246,6 +270,27 @@ mod tests {
             .id;
         p.stop(active);
         assert!(p.revive(v));
+    }
+
+    #[test]
+    fn active_ids_into_matches_active_ids_and_checks_capacity() {
+        let mut p = Pool::new(2);
+        assert_eq!(p.active_ids_into(&mut []), Ok(0));
+        p.start(1, 10);
+        p.start(3, 20);
+        let virtualized = match p.start(1, 30) {
+            StartOutcome::Virtualized(id) => id,
+            other => panic!("expected virtualized, got {other:?}"),
+        };
+        assert_eq!(p.get(virtualized).unwrap().state, VoiceState::Virtual);
+
+        let mut buf = [0u32; 2];
+        assert_eq!(p.active_ids_into(&mut buf), Ok(2));
+        assert_eq!(buf.to_vec(), p.active_ids());
+
+        let mut small = [0xAAAA_AAAAu32; 1];
+        assert_eq!(p.active_ids_into(&mut small), Err(2));
+        assert_eq!(small, [0xAAAA_AAAA]);
     }
 
     #[test]
