@@ -51,7 +51,7 @@
 
 1. **禁止 `unsafe`**：所有 crate `#![forbid(unsafe_code)]`。
 2. **实时热路径禁止 trait object**：`yue-core` / `yue-mix` / `yue-graph` / `yue-voice` / `yue-event` / `yue-filt` / `yue-fft` / `yue-resample` 的 `src/` 不出现 `dyn`。
-3. **实时热路径禁止动态分配**：`yue-mix` 的 `mix_into`/`mix_slice_into`、`yue-graph` 的 `Executor::process_block` 与 `yue-resample` 的 `Resampler::process_into`/`flush_into`（构造时预分配系数与环形历史）已提供零堆分配接口，只读写调用方缓冲区或预分配状态；后续语音池操作、状态机转移的 into/无分配接口同样只读写调用方提供的缓冲区或固定数组。`mix`/`mix_slice` 返回 `Vec`，明确标注为**离线/分段**用途，不得放进音频回调。
+3. **实时热路径禁止动态分配**：`yue-mix` 的 `mix_into`/`mix_slice_into`、`yue-graph` 的 `Executor::process_block` 与 `yue-resample` 的 `Resampler::process_into`/`flush_into`（构造时预分配系数与环形历史）已提供零堆分配接口，只读写调用方缓冲区或预分配状态；`yue-voice` 的 `active_ids_into` 已提供零堆分配查询（容量不足不改缓冲），后续语音池操作、状态机转移的 into/无分配接口同样只读写调用方提供的缓冲区或固定数组。`mix`/`mix_slice` 返回 `Vec`，明确标注为**离线/分段**用途，不得放进音频回调。
 
 第 2、3 条由 `scripts/check_repo.py` 做静态扫描；代码评审兜底。新 API 若必须分配，函数名或文档必须带 `alloc`/`offline` 标记。
 
@@ -61,7 +61,7 @@
 
 具体要求：
 
-- 新加的整数/离散不变量，必须同时加 Rust 测试与 Lean 定理（或说明为何不可证）。
+- 新加的整数/离散不变量，必须同时加 Rust 测试与 Lean 定理（或说明为何不可证）；语音池不变量见 `Yue/Voice.lean` 与 `docs/specs/VOICE.md`。
 - 证明里禁止 `sorry`、禁止自定义 `axiom`；`native_decide` 只允许用于封闭的有限枚举，并在文档注明。
 - 定理必须能在 `cd proofs && lake build` 下通过，CI 强制。
 
