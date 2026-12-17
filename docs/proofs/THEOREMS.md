@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **16 个模块、232 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **16 个模块、242 个定理**。
 
 ## 逐条清单
 
@@ -292,9 +292,9 @@ x >  ONE →  ONE
 
 该模块覆盖整数层面的小端/大端字节表往返、字段串串联编解码与精确长度判定（成功当且仅当长度等于宽度和，截断/尾随均拒绝）、`YLA1` 前缀/含 CRC32 头部累计偏移与 26 字节头部解析模型、`YLA1` 校验短路顺序与八种错误变体（含长度溢出/截断/尾随与 CRC 相等判定），以及 C1 64 字节结构体的字段宽度/累计偏移/保留零判定；不建模 `u8` 字节数组、切片越界检查、CRC32 多项式与检错性质、`Vec` 实现、浮点 `f32` 位模式与有限性、Rust 校验函数/解码器的精化与无副作用语义、`yue-phys` 解码器实现或外部后端工厂。
 
-### `Yue/Voice.lean`（66 条）
+### `Yue/Voice.lean`（76 条）
 
-模型：`PoolState = active | virtual | stopped`、`Voice { id, priority, state, frames }`、`Pool { maxActive, voices, nextId }`；`activeCount` 逐项统计 `active`，`idsUnique` 为 `(vs.map Voice.id).Nodup`，`idsFresh vs nextId` 为 `∀ v ∈ vs, v.id < nextId`；`eligibleBool p v` 表示活跃且 `priority < p`，`keyLeBool` 比较 `(priority, id)` 字典序；`pickVictim` 递归取最小可抢占者；`markStopped` 把匹配 id 的状态改为 `stopped`；`start` 在有空位时追加 `active`，否则抢占最小 victim 或追加 `virtual`。`hasVoiceBool`/`hasVirtualBool` 判定目标 id 是否存在/是否为虚拟语音；`stop` 命中时把匹配 id 标记为 `stopped` 并返回 `true`，否则池不变；`reviveVoice` 把匹配 id 的虚拟语音改为 `active`，`revive` 仅在池未满且存在目标虚拟语音时映射并返回 `true`，否则池不变。
+模型：`PoolState = active | virtual | stopped`、`Voice { id, priority, state, frames }`、`Pool { maxActive, voices, nextId }`；`activeCount` 逐项统计 `active`，`idsUnique` 为 `(vs.map Voice.id).Nodup`，`idsFresh vs nextId` 为 `∀ v ∈ vs, v.id < nextId`；`eligibleBool p v` 表示活跃且 `priority < p`，`keyLeBool` 比较 `(priority, id)` 字典序；`pickVictim` 递归取最小可抢占者；`markStopped` 把匹配 id 的状态改为 `stopped`；`start` 在有空位时追加 `active`，否则抢占最小 victim 或追加 `virtual`。`hasVoiceBool`/`hasVirtualBool` 判定目标 id 是否存在/是否为虚拟语音；`stop` 命中时把匹配 id 标记为 `stopped` 并返回 `true`，否则池不变；`reviveVoice` 把匹配 id 的虚拟语音改为 `active`，`revive` 仅在池未满且存在目标虚拟语音时映射并返回 `true`，否则池不变。`activeIds` 按存储顺序列出活跃语音 id；`writeActiveAux` 递归消费缓冲区头并写入活跃 id、把非活跃语音跳过，成功返回 `(写入数, 新缓冲区)`，缓冲区不足返回 `none`；`activeIdsInto` 先检查 `buf.length < activeCount vs`，不足返回 `.error activeCount`，否则取 `writeActiveAux` 的成功结果（不可达的 `none` 也归为 `.error activeCount`）。
 
 | 定理 | 内容 |
 | --- | --- |
@@ -364,8 +364,18 @@ x >  ONE →  ONE
 | `revive_no_virtual` | 不存在目标虚拟语音时 `revive` 返回 `false` 且池不变 |
 | `revive_after_stop` | 已停止的语音不能被 `revive` 复活：返回 `false` 且池不变 |
 | `revive_invariants` | `revive` 同时保持容量上限、id 唯一与 id 新鲜三个不变量 |
+| `activeCount_eq_length_activeIds` | 活跃语音数等于按存储顺序列出的 `activeIds` 长度 |
+| `writeActiveAux_none_iff` | `writeActiveAux vs buf = none ↔ buf.length < activeCount vs` |
+| `writeActiveAux_spec` | 写入成功时写入数等于活跃数、输出与输入缓冲区长度相等、`out.take n = activeIds vs`、`out.drop n = buf.drop n`（尾部不变） |
+| `writeActiveAux_some_of_ge` | 缓冲区长度不小于活跃数时写入必定成功，且写入数等于 `activeCount vs` |
+| `activeIdsInto_short_error` | 缓冲区长度小于活跃数时 `activeIdsInto` 返回 `.error (activeCount vs)` |
+| `activeIdsInto_error_iff` | `activeIdsInto vs buf = .error k ↔ buf.length < activeCount vs ∧ k = activeCount vs` |
+| `activeIdsInto_ok_of_ge` | 容量足够时存在成功结果 `.ok (activeCount vs, out)`，且 `out` 长度不变、前缀为 `activeIds vs`、尾部等于原缓冲区尾部 |
+| `activeIdsInto_ok_spec` | 任意成功结果都满足写入数等于活跃数、长度不变、前缀为活跃 id、尾部不变 |
+| `activeIdsInto_ok_exists_iff` | 存在成功结果当且仅当 `activeCount vs ≤ buf.length` |
+| `activeIdsInto_zero` | 没有活跃语音时，任意缓冲区（含空缓冲区）成功返回 `.ok (0, buf)` 且原样保留 |
 
-该模块覆盖列表整数模型上的容量、抢占选择、虚拟化、`stop`/`revive` 状态机与 id 不变量；不建模 `Vec` 分配/容量、`u8`/`u32`/`u64` 宽度与溢出、`next_id` 的 32 位回绕、`active_ids_into` 缓冲写入、线程安全、实际渲染行为或 Rust 实现精化。
+该模块覆盖列表整数模型上的容量、抢占选择、虚拟化、`stop`/`revive` 状态机、id 不变量，以及 `active_ids_into` 的纯函数写入语义（容量不足返回活跃数错误、容量足够时恰好改写前缀为按存储顺序的活跃 id、长度与尾部不变）；不建模 `Vec` 分配/容量、`&mut [u32]` 原地可变切片/别名、`u8`/`u32`/`u64` 宽度与溢出、`next_id` 的 32 位回绕、线程安全、实际渲染行为或 Rust 实现精化。
 
 ## 模型与实现的差异（必须读）
 
@@ -388,10 +398,10 @@ x >  ONE →  ONE
 | `Resample.phaseAt` / `centerAt` / `outCount` / `latencyOut`（`Nat`） | `yue_resample::Resampler` 与 `yue_graph` 的 FIR 边（`u32`/`u64`、Q31 `i32`、`i128` 累加、固定环形历史、Blackman-windowed sinc 系数、`pending` 输出队列） | 只建模有理位置调度（相位/整数中心/周期/单调）、总输出数代数与 `ceil` 延迟取整的次可加性；未建模系数生成与 `sin_pi` 浮点逼近、Q31 量化、`i128` 累加/舍入/饱和、环形缓冲/`pending` 索引、`process_into`/`flush_into` 状态机、跨块消费与 PDC 的逐样本精化、错误预检与 `u64`/`u128` 溢出；频响/混叠/群延迟/量化误差没有解析界 | **无** |
 | `Frame.splitFuel` / `splitFrames` / `nextIndex`（`List α`、`Nat`） | `yue_codec::frame::{PcmFrameEncoder, PcmFrameDecoder}`（`Vec<u8>`、小端 `u8`/`u16`/`u32`、CRC32、`samples_per_channel` 上限） | 只建模固定容量分块拼接与 32 位序号回绕；未建模 `YFR1` 字节头与字段偏移、长度/配置/保留字节校验、CRC32 多项式与检错性质、`Vec` 追加与截断、错误时不改输出缓冲/不推进序号、trait 对象或后端编码器 | **无** |
 | `Adpcm.packNibbles` / `unpackNibbles` / `nextStepIndex`（`List Nat`、`Nat`） | `yue_codec::adapter::{ImaAdpcmBackend, LossyEncoder, LossyDecoder}`（`Vec<u8>`、`i32` 预测器、`i16` 饱和、`YLA1` 头与 CRC32、错误阶段映射） | 只建模 nibble 打包往返与步长索引上下界；未建模预测器/步长表数值、饱和、`Vec` 实现与模型精化、`YLA1` 字节头、CRC32、错误预检无副作用、trait 适配器或 Opus 位流 | **无** |
-| `Voice.activeCount` / `pickVictim` / `start` / `stop` / `revive`（`Nat`、`List Voice`） | `yue_voice::Pool::{start, stop, revive, active_ids, active_ids_into}`（`u32`/`u8`/`u64`、`Vec`） | 只建模容量上限、严格更低优先级抢占、最小键 victim、虚拟化、`stop`/`revive` 状态机语义与 id 唯一/新鲜不变量；未建模 `Vec` 分配/容量、整数宽度与 `next_id` 回绕、`active_ids_into` 写入行为或 Rust 实现精化 | **无** |
+| `Voice.activeCount` / `pickVictim` / `start` / `stop` / `revive` / `activeIds` / `writeActiveAux` / `activeIdsInto`（`Nat`、`List Voice`、`List Nat`） | `yue_voice::Pool::{start, stop, revive, active_ids, active_ids_into}`（`u32`/`u8`/`u64`、`Vec`、`&mut [u32]`） | 只建模容量上限、严格更低优先级抢占、最小键 victim、虚拟化、`stop`/`revive` 状态机语义、id 唯一/新鲜不变量，以及 `active_ids_into` 的纯函数前缀写入/尾部保持/容量不足错误语义；未建模 `Vec` 分配/容量、整数宽度与 `next_id` 回绕、原地可变切片/别名、panic 边界或 Rust 实现精化 | **无** |
 | `Wire.leBytesAux` / `beBytesAux` / `fromLE` / `fromBE` / `takeN` / `dropN` / `decodeFieldsLE` / `decodeFieldsBE` / `abiV1Widths` / `fieldOffsets` / `parseWireHeader` / `validateHeader` / `checkPacketLen` / `validatePacket`（`Nat`、`List Nat`、`List (Nat × Nat)`、`Except WireError ...`） | `yue_codec::lossy_wire::{encode_prefix, encode_header, read_header, check_packet_len, ...}`；`yue_conformance/tests/wire_fields.rs` 与 `phys_abi.rs` 的独立字节模型；`yue_phys::{ABI_OFFSET_*, ABI_FIELD_WIDTHS, decode_abi_impulse_v1}` | 只建模小端/大端数值往返、字符串接编解码、字段流精确长度判定（长度等于宽度和才成功）、`YLA1` 字段宽度 22/26、前缀/头部累计偏移、26 字节头部解析、`YLA1` 校验短路顺序与八种错误变体（含长度溢出/截断/尾随与 CRC 相等判定），以及 C1 64 字节布局的宽度/累计偏移/保留零判定；未建模 Rust `to_le_bytes` / `from_le_bytes` 逐位精化、切片边界与错误返回、`f32` 位模式与有限性、CRC32 多项式数值与检错性质、Rust `parse_packet` 的无副作用精化、`FrameError`/`PhysError` 实际构造、外部后端工厂或 `yue-phys` JSON 解析器/比较器 | **无** |
 
-因此，README 里只说"232 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"242 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。
@@ -414,14 +424,14 @@ x >  ONE →  ONE
 - `Tempo::sample_at` 的完整 `beat`/`tick` 路径与 `i128` 缩放（Lean 只证 bar 边界模型）。
 - 图拓扑排序存在性、延迟传播、跨速率到达换算与执行器实现的精化（Rust 侧有随机 DAG 对拍与分块一致性测试；Lean 只证了 PDC 补齐与 `ceil` 分块望远镜恒等式，不含延迟线、重采样与缓冲区实现）。
 - 零阶保持重采样的频响、混叠与失真界；`yue-resample` 多相 FIR 的频响/阻带衰减/混叠/群延迟/量化误差界、跨平台系数确定性与流式实现精化（Lean 只证了相位/中心调度、总输出数代数与 `ceil` 延迟取整充足性，不证图执行器 `pending` 队列与 PDC 精化）。
-- 语音池 `Vec`/整数溢出、`next_id` 32 位回绕、`active_ids_into` 写入语义与 Rust 精化（容量、抢占、虚拟化、`stop`/`revive` 状态机与 id 不变量已由 `Yue.Voice` 覆盖；Rust 侧另有 100 组 × 500 次随机操作、`BTreeMap` 预言机对拍与跨边界性质测试）。
+- 语音池 `Vec`/整数溢出、`next_id` 32 位回绕、原地可切片写入/别名与 Rust 精化（容量、抢占、虚拟化、`stop`/`revive` 状态机、id 不变量与 `active_ids_into` 纯函数前缀/尾部/错误语义已由 `Yue.Voice` 覆盖；Rust 侧另有 100 组 × 500 次随机操作、`BTreeMap` 预言机对拍，以及 60 组 × 300 次随机 `active_ids_into` 尾部保持与短缓冲不变性测试）。
 - SHA-256 与 HMAC-SHA256 的密码学安全性（抗碰撞、PRF/不可伪造性）、Rust 实现与 FIPS 180-4 / RFC 2104 的逐位精化，以及常数时间执行（只有 NIST/RFC 4231 测试向量与流式对拍；Lean 只证比较函数返回值语义）。
 - 本地 CAS 的文件系统布局、原子改名、`fsync` 与并发行为（只有单进程测试，没有形式模型）。
 - 远端对象存储的 HTTP 报文解析、TCP 超时、响应体上限、Bearer 令牌、SHA-256 校验与后端冲突语义（Lean 只证 `casPull` 的键值存在性与不覆盖，不证网络实现或服务端行为）。
 
 ## 待证清单（按价值排序）
 
-已完成：bar 边界时间互逆见 `Yue.Time`，列表级 RLE 往返见 `Yue.Rle`，语音池容量/抢占/虚拟化/`stop`/`revive` 状态机/id 不变量见 `Yue.Voice`（66 条定理）；与 Rust 的差异见上表。剩余：
+已完成：bar 边界时间互逆见 `Yue.Time`，列表级 RLE 往返见 `Yue.Rle`，语音池容量/抢占/虚拟化/`stop`/`revive` 状态机/id 不变量与 `active_ids_into` 纯函数写入语义见 `Yue.Voice`（76 条定理）；与 Rust 的差异见上表。剩余：
 
 1. `mix` 输出有界（需要 `i64` 不溢出前提：路数 × `ONE^2 < 2^63`），以及 `mix_into` 的校验/写入细化。
 2. 图拓扑序存在性与延迟传播（DAG 上的归纳）；执行器精化与零阶保持重采样的误差模型（PDC 补齐与分块恒等式已由 `Yue.Graph` 覆盖）；多相 FIR 重采样的卷积/累加/环形缓冲精化与频响误差模型（位置调度与输出数已由 `Yue.Resample` 覆盖）。
@@ -429,7 +439,7 @@ x >  ONE →  ONE
 4. 本地 CAS 的字节层布局与文件系统操作细化；远端对象存储的 HTTP 传输与校验实现细化（键值层已由 `Yue.Remote` 覆盖）。
 5. 帧容器字节层与 CRC32 性质；`FrameEncoder`/`FrameDecoder` 的预检无副作用与参考实现的精化。
 6. 有损适配容器 `YLA1` 的完整字节数组精化、CRC32 多项式数值与检错性质、错误预检无副作用；IMA ADPCM 预测器/步长表数值误差界与 `i16` 饱和精化（nibble 打包与索引上下界已由 `Yue.Adpcm` 覆盖；小端数值往返、22/26 宽度算术、字段流精确长度判定、YLA1 前缀/头部累计偏移、26 字节头部解析及 magic → version → format → reserved → config → 长度 → CRC 校验顺序与八种错误变体模型已由 `Yue.Wire` 覆盖）；C1 64 字节 ABI 的字段宽度/累计偏移/字段级编解码/保留零已由 `Yue.Wire` 覆盖，剩余的是 Rust `f32` 解码与解码器错误优先级精化。
-7. 语音池 `active_ids_into` 写入语义与 Rust 整数宽度/溢出模型精化（容量、抢占、虚拟化、`stop`/`revive` 状态机与 id 不变量已由 `Yue.Voice` 覆盖）。
+7. 语音池 Rust 整数宽度/溢出模型精化与 `&mut [u32]` 原地写入精化（容量、抢占、虚拟化、`stop`/`revive` 状态机、id 不变量与 `active_ids_into` 纯函数前缀/尾部/错误语义已由 `Yue.Voice` 覆盖）。
 
 ## 为什么不用 Mathlib
 
