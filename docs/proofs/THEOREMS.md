@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **16 个模块、242 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **17 个模块、253 个定理**。
 
 ## 逐条清单
 
@@ -23,6 +23,29 @@ x < -ONE → -ONE
 x >  ONE →  ONE
 否则      → x
 ```
+
+### `Yue/Fixed.lean`（11 条）
+
+模型：在 `Yue.Mix.satAdd a b = clip (a + b)` 之上补 `Q31` 整数运算模型。
+`gainQ a g = clip ((a * g + HALF) / ONE)`，其中 `HALF = 2^29`、`ONE = 2^30`，`Int` 的 `/`
+向下取整，对应 Rust `Q31::gain` 的 `(a * g + (1 << 29)) >> 30` 与出口 `clamp`。
+
+| 定理 | 内容 |
+| --- | --- |
+| `clip_eq_self_of_absLe` | 值域内（`absLe x ONE`）的数经过 `clip` 不变 |
+| `satAdd_zero_of_absLe` | 值域内的样本加零等于自身 |
+| `satAdd_eq_one_of_ge` | `ONE ≤ a + b` 时 `satAdd a b = ONE`（上满幅饱和） |
+| `satAdd_eq_neg_one_of_le` | `a + b ≤ -ONE` 时 `satAdd a b = -ONE`（下满幅饱和） |
+| `satAdd_max_max` | `satAdd ONE ONE = ONE` |
+| `satAdd_min_min` | `satAdd (-ONE) (-ONE) = -ONE` |
+| `satAdd_min_max` | `satAdd (-ONE) ONE = 0` |
+| `satAdd_not_assoc` | 饱和加不满足结合律：`(ONE + ONE) + (-ONE) = 0 ≠ ONE = ONE + (ONE + (-ONE))` |
+| `gainQ_bounds` | 增益输出恒在 `[-ONE, ONE]` |
+| `gainQ_zero_gain` | 乘以零增益得到静音 |
+| `gainQ_one` | 值域内的样本乘以正满幅（单位增益）保持原样本 |
+
+该模块只覆盖 `Int` 上的整数运算语义；不建模 Rust `i32::saturating_add` 的溢出路径、
+`i64` 乘积溢出、`f32` 转换（`round`/`NaN`）或 `i16` 移位映射，也没有对 Rust 函数的精化证明。
 
 ### `Yue/Mix.lean`（6 条）
 
@@ -385,6 +408,7 @@ x >  ONE →  ONE
 | --- | --- | --- | --- |
 | `Basic.clip : Int → Int`（if 链） | `yue_core::clip : f32 → f32`（`clamp` + `NaN→0`） | 数域不同：`Int` vs `f32`；`NaN` 分支未建模 | **无** |
 | `Q31` 抽象为 `Int` + `ONE` | `Q31(i32)`，`from_f32` 有 `round`/饱和 | 舍入、饱和路径未建模 | **无** |
+| `Fixed.satAdd` / `gainQ`（`Int`） | `Q31::saturating_add` / `Q31::gain`（`i32`/`i64` 算术、`clamp`、算术右移） | 只建模值域内的 `clip(a+b)` 与 `clip((a*g+2^29)/2^30)`；未建模 `i32::saturating_add` 溢出、`i64` 溢出、`round`/`NaN` 或 Rust 函数精化 | **无** |
 | `Mix.satAdd`（逐路钳位） | `mix()`（全部 `i64` 累加，出口一次钳位） | **不是同一个函数**；只共享"输出有界"的弱不变量 | **无** |
 | `State.step` | `yue_event::step` | 12 种组合逐项一致（人工核对 + Rust 穷举测试），但无形式精化 | **无** |
 | `Doctor.diagnoseAux` | `yue_doctor::diagnose` | 非空链逻辑一致；原因码用 `Nat` 抽象，未逐码映射 | **无** |
@@ -401,7 +425,7 @@ x >  ONE →  ONE
 | `Voice.activeCount` / `pickVictim` / `start` / `stop` / `revive` / `activeIds` / `writeActiveAux` / `activeIdsInto`（`Nat`、`List Voice`、`List Nat`） | `yue_voice::Pool::{start, stop, revive, active_ids, active_ids_into}`（`u32`/`u8`/`u64`、`Vec`、`&mut [u32]`） | 只建模容量上限、严格更低优先级抢占、最小键 victim、虚拟化、`stop`/`revive` 状态机语义、id 唯一/新鲜不变量，以及 `active_ids_into` 的纯函数前缀写入/尾部保持/容量不足错误语义；未建模 `Vec` 分配/容量、整数宽度与 `next_id` 回绕、原地可变切片/别名、panic 边界或 Rust 实现精化 | **无** |
 | `Wire.leBytesAux` / `beBytesAux` / `fromLE` / `fromBE` / `takeN` / `dropN` / `decodeFieldsLE` / `decodeFieldsBE` / `abiV1Widths` / `fieldOffsets` / `parseWireHeader` / `validateHeader` / `checkPacketLen` / `validatePacket`（`Nat`、`List Nat`、`List (Nat × Nat)`、`Except WireError ...`） | `yue_codec::lossy_wire::{encode_prefix, encode_header, read_header, check_packet_len, ...}`；`yue_conformance/tests/wire_fields.rs` 与 `phys_abi.rs` 的独立字节模型；`yue_phys::{ABI_OFFSET_*, ABI_FIELD_WIDTHS, decode_abi_impulse_v1}` | 只建模小端/大端数值往返、字符串接编解码、字段流精确长度判定（长度等于宽度和才成功）、`YLA1` 字段宽度 22/26、前缀/头部累计偏移、26 字节头部解析、`YLA1` 校验短路顺序与八种错误变体（含长度溢出/截断/尾随与 CRC 相等判定），以及 C1 64 字节布局的宽度/累计偏移/保留零判定；未建模 Rust `to_le_bytes` / `from_le_bytes` 逐位精化、切片边界与错误返回、`f32` 位模式与有限性、CRC32 多项式数值与检错性质、Rust `parse_packet` 的无副作用精化、`FrameError`/`PhysError` 实际构造、外部后端工厂或 `yue-phys` JSON 解析器/比较器 | **无** |
 
-因此，README 里只说"242 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"253 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。
@@ -412,6 +436,7 @@ x >  ONE →  ONE
 
 ## 明确没有证明的部分
 
+- Q31 的 `from_f32`（`round`/`NaN`/饱和）、`to_f32` 与 `i16` 移位映射的逐位精化；Rust `i32::saturating_add` 与 `i64` 乘积溢出路径（整数值域内的 `satAdd`、`gainQ`、满幅饱和、非结合性见证与单位/零增益已由 `Yue.Fixed` 覆盖）。
 - 连续时间声波、房间声学、麦克风/扬声器物理。
 - 感知音质、掩蔽、响度、"好不好听"。
 - 真实浮点 DSP 与硬件的端到端时序。
@@ -431,7 +456,7 @@ x >  ONE →  ONE
 
 ## 待证清单（按价值排序）
 
-已完成：bar 边界时间互逆见 `Yue.Time`，列表级 RLE 往返见 `Yue.Rle`，语音池容量/抢占/虚拟化/`stop`/`revive` 状态机/id 不变量与 `active_ids_into` 纯函数写入语义见 `Yue.Voice`（76 条定理）；与 Rust 的差异见上表。剩余：
+已完成：bar 边界时间互逆见 `Yue.Time`，列表级 RLE 往返见 `Yue.Rle`，Q31 饱和加/增益整数模型见 `Yue.Fixed`（11 条），语音池容量/抢占/虚拟化/`stop`/`revive` 状态机/id 不变量与 `active_ids_into` 纯函数写入语义见 `Yue.Voice`（76 条定理）；与 Rust 的差异见上表。剩余：
 
 1. `mix` 输出有界（需要 `i64` 不溢出前提：路数 × `ONE^2 < 2^63`），以及 `mix_into` 的校验/写入细化。
 2. 图拓扑序存在性与延迟传播（DAG 上的归纳）；执行器精化与零阶保持重采样的误差模型（PDC 补齐与分块恒等式已由 `Yue.Graph` 覆盖）；多相 FIR 重采样的卷积/累加/环形缓冲精化与频响误差模型（位置调度与输出数已由 `Yue.Resample` 覆盖）。
