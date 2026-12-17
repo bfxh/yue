@@ -103,7 +103,9 @@ pos = floor(k * dst.den * src.num / (dst.num * src.den))
 ## 5. 预分配与执行
 
 - `Executor::prepare(nodes, master, max_base_block)` 等价于
-  `prepare_with_resampling(..., ZeroOrderHold)`；`prepare_with_resampling` 完成编译并一次性分配：
+  `prepare_with_resampling(..., ZeroOrderHold)`；`max_base_block` 必须满足
+  `1 <= max_base_block <= MAX_BASE_BLOCK`（`65_536`），否则返回 `ExecError::InvalidBlockSize`。
+  `prepare_with_resampling` 完成编译并一次性分配：
   - 每节点工作缓冲区（上界 `ceil(max_base_block * num / den) + 1`）；
   - 每节点延迟线（`latency` 个样本）；
   - 每条边的重采样暂存区与 PDC 延迟线（`pad` 个样本）；
@@ -111,6 +113,10 @@ pos = floor(k * dst.den * src.num / (dst.num * src.den))
     （上界 `ceil(src_max_block * up / down) + 2`）、`pending` 环形队列
     （容量 `fresh_cap + up + 16`）。容量推导依据：块结束时未消费输出 `< up/down + 2`
     （由 `outCount` 与其 `ceil` 上界得到），因此每块新产出叠加后不超过该容量。
+- 所有预分配样本数（每节点缓冲、节点延迟线、每条边 PDC 延迟线、边暂存与 FIR `fresh`/`pending`）
+  合计不得超过 `MAX_WORK_SAMPLES = 16_777_216`（64 MiB，i32）；超过时在分配对应缓冲前返回
+  `ExecError::ResourceLimit { node, samples }`。因此非法速率比、超大 `latency` 或高扇入图不会
+  让很小的图定义申请无界内存。
 - `Executor::process_block(base_len, sources, out) -> Result<usize, ExecError>`：
   - `base_len <= max_base_block`；`sources.len()` 等于 Source 节点数；`out.len()` 至少为本次主节点输出样本数；源样本必须在 `[-ONE, ONE]`（只校验切片内存在的部分）。
   - 超出源切片长度按静音处理。
@@ -121,11 +127,11 @@ pos = floor(k * dst.den * src.num / (dst.num * src.den))
 
 ## 6. 错误
 
-`ExecError` 覆盖：`Empty`、`Cycle`、`BadInput`、`BadOutput`、`BadArity`、`GainOutOfRange`、`TooManyInputs`、`BadRate`、`LatencyOverflow`、`InvalidBlockSize`、`BlockTooLarge`、`SourceCount`、`OutputTooSmall`、`BufferOverflow`、`PositionOverflow`、`SourceOutOfRange`、`Mix`、`Resample { node, input, error }`、`ResampleUnderrun { node }`。`compile`/`compile_exec` 都拒绝超过 64 路扇入。
+`ExecError` 覆盖：`Empty`、`Cycle`、`BadInput`、`BadOutput`、`BadArity`、`GainOutOfRange`、`TooManyInputs`、`BadRate`、`LatencyOverflow`、`InvalidBlockSize`、`ResourceLimit { node, samples }`、`BlockTooLarge`、`SourceCount`、`OutputTooSmall`、`BufferOverflow`、`PositionOverflow`、`SourceOutOfRange`、`Mix`、`Resample { node, input, error }`、`ResampleUnderrun { node }`。`compile`/`compile_exec` 都拒绝超过 64 路扇入。
 
 ## 7. 测试与证明边界
 
-- Rust：`crates/yue-graph/src/exec.rs` 单测覆盖 PDC 补齐、跨速率延迟取整、跨块重采样、分块一致性、增益/混音数值对拍、错误预检不推进状态、短源静音补齐；FIR 模式另覆盖延迟/PDC 补齐、单边结果与独立 `Resampler + delayDst` 逐样本对拍、整块与逐块执行一致、同速率边直通、比例超限拒绝、FIR 并行路径 PDC 对齐、最大 2048 相位上采样。
+- Rust：`crates/yue-graph/src/exec.rs` 单测覆盖 PDC 补齐、跨速率延迟取整、跨块重采样、分块一致性、增益/混音数值对拍、错误预检不推进状态、短源静音补齐、超大 `max_base_block`/速率/延迟/节点数触发 `InvalidBlockSize`/`ResourceLimit`；FIR 模式另覆盖延迟/PDC 补齐、单边结果与独立 `Resampler + delayDst` 逐样本对拍、整块与逐块执行一致、同速率边直通、比例超限拒绝、FIR 并行路径 PDC 对齐、最大 2048 相位上采样。
   `crates/yue-conformance/tests/graph_executor.rs` 用固定种子随机 DAG（单速率、多速率 ZOH、多速率 FIR 各 40 组）验证不同分块方式输出逐样本一致。
 - Lean：`proofs/Yue/Graph.lean` 证明 PDC 补齐与块划分望远镜恒等式（整数抽象）；`proofs/Yue/Resample.lean` 的 `ceilDivR_add_ge` 与 `outCount_latency_gap` 覆盖 FIR 边延迟取整的输出充足性代数。
 - **未证明**：拓扑排序存在性、延迟传播的 DAG 归纳；执行器实现的精化（延迟线、`pending` 环形缓冲容量界、跨块 `last` 采样、预分配边界、`u64`/`u128` 溢出、FIR 流式状态机）；零阶保持与多相 FIR 的频响/失真/混叠/群延迟/量化误差界；真实实时回调时序与性能。

@@ -20,6 +20,11 @@ use yue_core::ONE;
 use yue_mix::{mix_into, Contribution, MixError, MAX_VOICES};
 use yue_resample::{ResampleError, Resampler};
 
+/// `Executor::prepare*` 允许的最大基准块长（样本）。
+pub const MAX_BASE_BLOCK: usize = 65_536;
+/// 整张图预分配工作缓冲、延迟线与重采样暂存的总样本数上限（64 MiB，i32）。
+pub const MAX_WORK_SAMPLES: usize = 16_777_216;
+
 /// 相对图基准采样率的有理速率：`num / den` 个节点样本对应 1 个基准样本。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rate {
@@ -189,8 +194,15 @@ pub enum ExecError {
         /// 出错节点（原始下标）。
         node: usize,
     },
-    /// `prepare` 的 `max_base_block` 为 0 或过大。
+    /// `prepare` 的 `max_base_block` 为 0 或超过 [`MAX_BASE_BLOCK`]。
     InvalidBlockSize,
+    /// 预分配的工作缓冲、延迟线或重采样暂存超过 [`MAX_WORK_SAMPLES`]。
+    ResourceLimit {
+        /// 触发上限的原始节点下标。
+        node: usize,
+        /// 该次请求的样本数。
+        samples: usize,
+    },
     /// 请求的基准块长超过 `prepare` 时声明的上限。
     BlockTooLarge {
         /// 上限。
@@ -262,6 +274,12 @@ impl fmt::Display for ExecError {
             Self::BadRate { node } => write!(f, "node {node} has zero rate component"),
             Self::LatencyOverflow { node } => write!(f, "node {node} latency overflow"),
             Self::InvalidBlockSize => f.write_str("invalid max base block size"),
+            Self::ResourceLimit { node, samples } => {
+                write!(
+                    f,
+                    "node {node} preallocation of {samples} samples exceeds work limit"
+                )
+            }
             Self::BlockTooLarge { max, got } => {
                 write!(f, "base block {got} exceeds prepared max {max}")
             }
@@ -626,6 +644,17 @@ fn fir_fresh_capacity(max_src_len: usize, up: u32, down: u32) -> Option<usize> {
     cap.checked_add(2)
 }
 
+fn charge_work(total: &mut usize, samples: usize, node: usize) -> Result<(), ExecError> {
+    let next = total
+        .checked_add(samples)
+        .ok_or(ExecError::ResourceLimit { node, samples })?;
+    if next > MAX_WORK_SAMPLES {
+        return Err(ExecError::ResourceLimit { node, samples });
+    }
+    *total = next;
+    Ok(())
+}
+
 fn max_block_len(rate: Rate, max_base_block: usize) -> Option<usize> {
     let numer = u128::try_from(max_base_block)
         .ok()?
@@ -681,7 +710,7 @@ impl Executor {
         max_base_block: usize,
         mode: ResampleMode,
     ) -> Result<Self, ExecError> {
-        if max_base_block == 0 {
+        if max_base_block == 0 || max_base_block > MAX_BASE_BLOCK {
             return Err(ExecError::InvalidBlockSize);
         }
         let compiled = compile_exec_with_resampling(nodes, master, mode)?;
@@ -702,15 +731,18 @@ impl Executor {
         for (slot, &orig_i) in compiled.source_nodes.iter().enumerate() {
             source_slot[rank_of_node[orig_i]] = slot;
         }
+        let mut total_work = 0usize;
         let mut buffers = Vec::with_capacity(n);
-        for &r in &rates {
+        for (rank, &r) in rates.iter().enumerate() {
             let cap = max_block_len(r, max_base_block).ok_or(ExecError::InvalidBlockSize)?;
+            charge_work(&mut total_work, cap, orig[rank])?;
             buffers.push(vec![0i32; cap]);
         }
         let mut node_delay = Vec::with_capacity(n);
         for &orig_i in &order {
             let d = usize::try_from(nodes[orig_i].latency)
                 .map_err(|_| ExecError::LatencyOverflow { node: orig_i })?;
+            charge_work(&mut total_work, d, orig_i)?;
             node_delay.push(DelayLine::new(d));
         }
         let mut edges = Vec::with_capacity(n);
@@ -719,6 +751,7 @@ impl Executor {
             for (k, &src_rank) in inputs_rank[rank].iter().enumerate() {
                 let pad = usize::try_from(compiled.pad[orig_i][k])
                     .map_err(|_| ExecError::LatencyOverflow { node: orig_i })?;
+                charge_work(&mut total_work, pad, orig_i)?;
                 let mut fir = None;
                 if mode == ResampleMode::PolyphaseFir {
                     let plan = fir_edge_plan(rates[src_rank], rates[rank]).map_err(|error| {
@@ -743,6 +776,14 @@ impl Executor {
                             .checked_add(plan.up as usize)
                             .and_then(|x| x.checked_add(16))
                             .ok_or(ExecError::PositionOverflow)?;
+                        let fir_work =
+                            fresh_cap
+                                .checked_add(pending_cap)
+                                .ok_or(ExecError::ResourceLimit {
+                                    node: orig_i,
+                                    samples: fresh_cap,
+                                })?;
+                        charge_work(&mut total_work, fir_work, orig_i)?;
                         fir = Some(FirEdge {
                             resampler,
                             fresh: vec![0i32; fresh_cap],
@@ -751,6 +792,7 @@ impl Executor {
                         });
                     }
                 }
+                charge_work(&mut total_work, buffers[rank].len(), orig_i)?;
                 row.push(EdgeState {
                     scratch: vec![0i32; buffers[rank].len()],
                     delay: DelayLine::new(pad),
@@ -1269,6 +1311,37 @@ mod tests {
         let mut expect = vec![0; 4];
         mix_into(&[ca, cb], &mut expect).unwrap();
         assert_eq!(&out[..n], &expect[..]);
+    }
+
+    #[test]
+    fn executor_rejects_oversized_preallocation_requests() {
+        let base_rate = Rate::BASE;
+        let src = [ExecNode::source("s", base_rate)];
+        assert_eq!(
+            Executor::prepare(&src, 0, 0).err(),
+            Some(ExecError::InvalidBlockSize)
+        );
+        assert_eq!(
+            Executor::prepare(&src, 0, MAX_BASE_BLOCK + 1).err(),
+            Some(ExecError::InvalidBlockSize)
+        );
+        let huge_rate = [ExecNode::source("s", Rate::new(u32::MAX, 1).unwrap())];
+        assert!(matches!(
+            Executor::prepare(&huge_rate, 0, 1),
+            Err(ExecError::ResourceLimit { node: 0, .. })
+        ));
+        let huge_latency = [ExecNode::source("s", base_rate).with_latency(u32::MAX)];
+        assert!(matches!(
+            Executor::prepare(&huge_latency, 0, 4),
+            Err(ExecError::ResourceLimit { node: 0, .. })
+        ));
+        let many = (0..6)
+            .map(|i| ExecNode::source(format!("s{i}"), Rate::new(48, 1).unwrap()))
+            .collect::<Vec<_>>();
+        assert!(matches!(
+            Executor::prepare(&many, 0, MAX_BASE_BLOCK),
+            Err(ExecError::ResourceLimit { .. })
+        ));
     }
 
     #[test]

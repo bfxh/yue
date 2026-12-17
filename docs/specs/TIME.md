@@ -48,6 +48,14 @@ bar_of_sample(sample_at(b)) == b
 
 对非整拍速度也成立。若用四舍五入，20571.428… 会落到 20571，反而属于前一小节。
 
+## 退化输入与溢出边界
+
+- `Rational::new` 用 `i128` 做约分与符号归一，`i64::MIN` 作为分子不会被 `.abs()` 溢出；约分结果
+  无法用 `i64` 表示（如 `Rational::new(i64::MIN, -1)`、`Rational::new(1, i64::MIN)`）时明确 panic。
+- `sample_at` / `bar_of_sample` 对采样率为 0、拍号/分拍为 0、速度为 0 或负的退化 `Tempo`
+  返回 0；`sample_at` 的 `i128` 中间溢出饱和到 `u64::MAX`，`bar_of_sample` 用 `u128` 并约去
+  `ticks_per_beat` 避免中间溢出，结果超过 `u64::MAX` 时同样饱和。二者不再因极端参数 panic。
+
 ## 测试
 
 `yue-conformance/tests/time_exact.rs`：
@@ -55,6 +63,8 @@ bar_of_sample(sample_at(b)) == b
 - 10 种速度 × 3 种采样率 × 多个小节边界，验证 `bar_of_sample(sample_at(b)) == b`。
 - 分数速度（`127.5`、`140/3` 等）跑 2000 个小节，验证 `sample_at` 单调不减。
 - bar 0 的边界单独覆盖（从 `sample_at(0)` 起算，避免"prev = 0"假设）。
+- `yue-time` 单测与 `crates/yue-time/tests/test_panic_range.rs` 覆盖 `i64::MIN` 约分、零采样率、
+  零速度/拍号、`i64::MAX` 速度与 `u64::MAX` 样本位置的溢出边界。
 
 ## Lean 模型（已完成的部分）
 

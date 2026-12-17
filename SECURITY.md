@@ -2,7 +2,7 @@
 
 ## 范围
 
-`yue` 处理的是**不可信输入**：外部 WAV、清单文件、未来的物理事件 JSONL。它不处理网络、鉴权、加密（除了 SHA-256 内容哈希），也不执行第三方代码。
+`yue` 处理的是**不可信输入**：外部 WAV、清单文件、物理事件 JSONL、图定义/速率/延迟参数；`yue-bank` 另含面向可信内网的明文 HTTP/1.1 远端对象存储（无 TLS，不支持不可信网络）。除 SHA-256/HMAC-SHA256 外不做通用加密，也不执行第三方代码。
 
 ## 资产
 
@@ -17,8 +17,9 @@
 | --- | --- | --- |
 | 畸形 WAV（越界 chunk、超大帧数、头部溢出） | `read_wav` / `write_wav` | 严格边界检查，chunk 结束偏移与长度计算用 `checked_add`；`write_wav` 校验声道数/采样率并用 checked 算术限制 RIFF/u32 长度与 `byte_rate`（`Unsupported`/`TooLarge`），错误返回 `CodecError`，不 panic、不写部分文件。整文件读入内存，M0 未设大小上限（已知缺口） |
 | 清单注入（重复 hash、坏行、非十六进制、非 ASCII 边界） | `Manifest::parse` | 逐行校验 64 hex，`parse_hex` 按字节解析而非 UTF-8 字符串切片，非 ASCII 输入安全返回 `None`；未知关键字/坏行返回 `BadLine`/`BadHash`；不 panic。M0 未设行长上限（已知缺口） |
-| 资源耗尽（巨大 `len` 传给混音、超大 WAV） | `mix(contribs, len)` / `read_wav` | 调用方负责 `len` 合理性；M2 执行器加最大块长；M0 的 WAV 读取无大小上限 |
-| 整数溢出 | Q31/gain/混音 | `i64` 中间值 + 出口 clamp；`saturating_add`；测试覆盖极值 |
+| 资源耗尽（巨大 `len` 传给混音、超大 WAV、图预分配放大） | `mix(contribs, len)` / `read_wav` / `Executor::prepare*` | 图执行器限制 `max_base_block ≤ MAX_BASE_BLOCK = 65536`，并把全部工作缓冲/延迟线/FIR 暂存合计限制在 `MAX_WORK_SAMPLES = 16_777_216` 样本（超限返回 `InvalidBlockSize`/`ResourceLimit`）；调用方仍负责 `mix(contribs, len)` 的 `len` 合理性；M0 的 WAV 读取无大小上限（已知缺口） |
+| 整数溢出 | Q31/gain/混音/时间换算 | `i64` 中间值 + 出口 clamp；`saturating_add`；`Rational::new` 与 `Tempo` 换算改用 `i128`/`u128` 并显式处理可表示范围；测试覆盖极值 |
+| 本地 CAS 符号链接/非普通文件 | `LocalStore::contains/get/put` | 用 `symlink_metadata` 拒绝符号链接、目录、设备等非普通对象文件（`NotRegularFile`），不读取/覆盖链接目标；`verify_all` 仍拒绝对象目录中的符号链接条目。CAS 根目录本身视为本地受信任路径 |
 | SHA-256 实现错误 | `yue-bank` | NIST 三组向量 + 空串/长串测试 |
 | 供应链 | Cargo 依赖 | 零运行时依赖；`Cargo.lock` 只含本仓库成员 |
 | 恶意物理事件与深层 JSON | C0 manifest / JSONL | 契约要求拒绝 NaN/Inf、越界 frame、重复字段与非单位法线；手写 JSON 解析器限制嵌套深度 `MAX_JSON_DEPTH = 64`，超限返回 `JsonTooDeep`，防止递归栈溢出 |
@@ -37,6 +38,10 @@
 - 修复后在本文件加一条"已修复"记录（不含利用细节），必要时发 GitHub Security Advisory。
 
 ## 已修复记录
+
+- 2026-12-18：`yue-graph` 执行器 `prepare` 只检查整数转换溢出，未限制 `max_base_block`、节点速率比与 `latency`/PDC 延迟线分配，小图可请求数 GB 工作缓冲或延迟线；新增 `MAX_BASE_BLOCK = 65536`、`MAX_WORK_SAMPLES = 16_777_216` 与 `ExecError::ResourceLimit`，在分配前统一记账拒绝。
+- 2026-12-18：`yue-time` 在 `Rational::new(i64::MIN, ...)` 的 `.abs()`/符号翻转、`Tempo::bar_of_sample(0, ...)`、`sample_at` 零速度以及极端 `i128` 乘除会 panic；改用 `i128`/`u128` checked 运算并对不可表示有理数明确 panic、对退化/溢出换算返回 0/`u64::MAX`。
+- 2026-12-18：`yue-bank::LocalStore` 的 `contains/get/put` 会跟随对象路径上的符号链接（如指向 `/dev/zero` 或外部文件）；改为 `symlink_metadata` 只接受普通文件，新增 `StoreError::NotRegularFile`。
 
 - 2026-12-18：`yue-bank::parse_hex` 对字节长度为 64 的含多字节 UTF-8 字符串做非字符边界切片会 panic；改为按字节半字节解析，覆盖清单、PHYS checksum 与签名标签解析。
 - 2026-12-18：`yue-phys` 手写 JSON 解析器缺少递归深度限制，深层嵌套数组可触发栈溢出；新增 `MAX_JSON_DEPTH = 64` 与 `PhysError::JsonTooDeep`，manifest 与 JSONL 事件共用该限制。

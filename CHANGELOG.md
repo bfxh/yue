@@ -11,8 +11,12 @@
   - `yue-phys` 手写 JSON 解析器新增 `MAX_JSON_DEPTH = 64`（含最外层容器），超限返回新增的 `PhysError::JsonTooDeep`；manifest 未知字段与 JSONL 事件里的深层嵌套不再触发递归栈溢出。
   - `yue-codec::write_wav` 校验声道数（`1..=2`）与非零采样率，使用 checked 算术检查 RIFF/u32 长度、数据长度与 `byte_rate`，超限返回新增的 `CodecError::TooLarge`；`read_wav` 的 chunk 结束偏移与奇数字节对齐改用 checked 加法。
   - `yue-cli render` 拒绝 0 采样率、非有限或负时长，并把请求限制在 10,000,000 帧以内，避免 `--secs`/`--rate` 极端值触发超大分配或头部算术溢出。
-- 测试：新增 `parse_hex_rejects_non_ascii_without_slicing_panic`、`manifest_signature_validation_errors` 非 ASCII tag 分支、`json_nesting_depth_is_bounded_without_stack_overflow`、`wav_writer_rejects_invalid_or_overflowing_headers`、`render_rejects_oversized_or_invalid_inputs` 等回归测试；全仓共 **267 个 `#[test]`**（16 个一致性套件），本地 `make check` 全部通过。
-- 文档：同步 `SECURITY.md`（威胁表与已修复记录）、`docs/specs/PHYS.md`、`README.md` 与 `CHANGELOG.md`。
+- 安全审计第二批（2026-12-18）：
+  - `yue-graph` 执行器 `prepare*` 新增 `MAX_BASE_BLOCK = 65_536` 与全局预分配预算 `MAX_WORK_SAMPLES = 16_777_216`（覆盖节点缓冲、节点/边延迟线、边暂存、FIR `fresh`/`pending`），超限返回 `InvalidBlockSize` / 新增的 `ExecError::ResourceLimit`，防止恶意速率比、`latency` 或高扇入图把图定义放大成数 GB 分配。
+  - `yue-time` 的 `Rational::new` 改用 `i128` 约分并拒绝无法用 `i64` 表示的结果；`Tempo::sample_at` 改用 checked 运算并在退化输入返回 0、溢出时饱和到 `u64::MAX`；`bar_of_sample` 约去 `ticks_per_beat` 并用 `u128` 计算，消除零采样率除零与 `i128` 溢出 panic。
+  - `yue-bank::LocalStore` 的 `contains`/`get`/`put` 改用 `symlink_metadata`，只接受普通文件，遇到符号链接/目录/设备返回新增的 `StoreError::NotRegularFile`，不再跟随链接读取或写向外部路径。
+- 测试：新增 `parse_hex_rejects_non_ascii_without_slicing_panic`、`manifest_signature_validation_errors` 非 ASCII tag 分支、`json_nesting_depth_is_bounded_without_stack_overflow`、`wav_writer_rejects_invalid_or_overflowing_headers`、`render_rejects_oversized_or_invalid_inputs`、`extreme_rational_and_tempo_inputs_do_not_panic`、`test_panic_range.rs`、`executor_rejects_oversized_preallocation_requests`、`store_rejects_symlink_objects_without_following` 等回归测试；全仓共 **272 个 `#[test]`**（16 个一致性套件），本地 `make check` 全部通过。
+- 文档：同步 `SECURITY.md`（威胁表与已修复记录）、`docs/specs/PHYS.md`、`docs/specs/GRAPH.md`、`docs/specs/STORE.md`、`docs/specs/TIME.md`、`README.md` 与 `CHANGELOG.md`。
 
 ### 新增
 

@@ -17,6 +17,8 @@
 - 哈希是 64 位小写十六进制（SHA-256，32 字节）。
 - `objects/` 下只允许 `xx/<62 位>` 两层结构；其他条目（文件、符号链接、大写十六进制、
   长度不对的目录名/文件名）在 `verify_all` 中报 `StoreError::InvalidObjectName`。
+- `contains` / `get` / `put` 只接受对象文件本身是普通文件：符号链接、目录、设备等非普通
+  文件返回 `StoreError::NotRegularFile(path)`，不跟随链接读取或覆盖目标。
 - 空字节是合法对象，哈希为
   `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`。
 
@@ -50,8 +52,8 @@
 
 - 单进程多线程、以及同机进程间对同一内容的并发写入，依赖“完整暂存 + 原子改名”；
   不保证并发 `verify_all` 与 `put` 之间的目录快照一致。
-- 除 `StoreError` 中的 `NotFound` / `Corrupt` / `SizeMismatch` / `InvalidObjectName` 外，
-  文件系统错误统一包在 `StoreError::Io`。
+- 除 `StoreError` 中的 `NotFound` / `Corrupt` / `SizeMismatch` / `InvalidObjectName` /
+  `NotRegularFile` 外，文件系统错误统一包在 `StoreError::Io`。
 - 没有锁、没有引用计数、没有垃圾回收；删除对象只能直接操作文件系统（当前不提供 API）。
 
 ## 与其他组件的边界

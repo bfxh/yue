@@ -9,7 +9,7 @@
 
 use std::fmt;
 
-fn gcd(mut a: i64, mut b: i64) -> i64 {
+fn gcd(mut a: i128, mut b: i128) -> i128 {
     a = a.abs();
     b = b.abs();
     while b != 0 {
@@ -34,15 +34,30 @@ pub struct Rational {
 }
 
 impl Rational {
-    /// 构造并约分。`den` 为 0 时 panic（属于调用方错误）。
+    /// 构造并约分。
+    ///
+    /// # Panics
+    ///
+    /// `den` 为 0，或约分后的分子/分母无法用 `i64` 表示（例如
+    /// `Rational::new(i64::MIN, -1)`、`Rational::new(1, i64::MIN)`）时 panic。
+    /// 使用 `i128` 中间量，不会在 `i64::MIN.abs()` 或符号翻转时静默回绕。
     #[must_use]
     pub fn new(num: i64, den: i64) -> Self {
         assert!(den != 0, "denominator must be non-zero");
-        let g = gcd(num, den);
-        let sign = if den < 0 { -1 } else { 1 };
+        let g = gcd(i128::from(num), i128::from(den));
+        let sign = if den < 0 { -1i128 } else { 1i128 };
+        let reduced_num = sign * i128::from(num) / g;
+        let reduced_den = sign * i128::from(den) / g;
+        assert!(
+            reduced_num >= i128::from(i64::MIN)
+                && reduced_num <= i128::from(i64::MAX)
+                && reduced_den > 0
+                && reduced_den <= i128::from(i64::MAX),
+            "rational out of i64 range"
+        );
         Self {
-            num: sign * num / g,
-            den: sign * den / g,
+            num: reduced_num as i64,
+            den: reduced_den as i64,
         }
     }
 
@@ -123,25 +138,67 @@ impl Tempo {
 
     /// 给定的 (小节, 拍, 分拍) 换算成样本位置：**向上取整**，
     /// 即返回第一个不早于该边界的样本，保证 ``bar_of_sample(sample_at(b)) == b``。
+    ///
+    /// 退化输入（采样率/拍号/分拍/速度为 0 或非正）返回 0；`i128` 中间量溢出时
+    /// 饱和到 `u64::MAX`，不 panic。
     #[must_use]
     pub fn sample_at(&self, sample_rate: u32, bar: u64, beat: u32, tick: u32) -> u64 {
-        let units = (i128::from(bar) * i128::from(self.beats_per_bar) + i128::from(beat))
-            * i128::from(self.ticks_per_beat)
-            + i128::from(tick);
-        let num = units * 60 * i128::from(self.bpm.den) * i128::from(sample_rate);
-        let den = i128::from(self.bpm.num) * i128::from(self.ticks_per_beat);
-        let q = num / den;
-        let r = num % den;
-        let ceiled = if r > 0 { q + 1 } else { q };
-        ceiled.max(0) as u64
+        if sample_rate == 0
+            || self.beats_per_bar == 0
+            || self.ticks_per_beat == 0
+            || self.bpm.num <= 0
+            || self.bpm.den <= 0
+        {
+            return 0;
+        }
+        let compute = || -> Option<u64> {
+            let bars = i128::from(bar)
+                .checked_mul(i128::from(self.beats_per_bar))?
+                .checked_add(i128::from(beat))?;
+            let units = bars
+                .checked_mul(i128::from(self.ticks_per_beat))?
+                .checked_add(i128::from(tick))?;
+            let num = units
+                .checked_mul(60)?
+                .checked_mul(i128::from(self.bpm.den))?
+                .checked_mul(i128::from(sample_rate))?;
+            let den = i128::from(self.bpm.num).checked_mul(i128::from(self.ticks_per_beat))?;
+            if den <= 0 || num <= 0 {
+                return Some(0);
+            }
+            let q = num / den;
+            let r = num % den;
+            let ceiled = if r > 0 { q.checked_add(1)? } else { q };
+            Some(u64::try_from(ceiled.max(0)).unwrap_or(u64::MAX))
+        };
+        compute().unwrap_or(u64::MAX)
     }
 
     /// 样本位置落在第几小节（向下取整）。
+    ///
+    /// 等价于原公式中先算整拍再除以 `beats_per_bar * ticks_per_beat`；这里约去
+    /// `ticks_per_beat` 并用 `u128` 计算，避免极端参数下 `i128` 溢出 panic。
+    /// 退化输入返回 0；结果超过 `u64::MAX` 时饱和到 `u64::MAX`。
     #[must_use]
     pub fn bar_of_sample(&self, sample_rate: u32, sample: u64) -> u64 {
-        let beats = i128::from(sample) * i128::from(self.bpm.num) * i128::from(self.ticks_per_beat)
-            / (60 * i128::from(self.bpm.den) * i128::from(sample_rate));
-        (beats / (i128::from(self.beats_per_bar) * i128::from(self.ticks_per_beat))) as u64
+        if sample_rate == 0
+            || self.beats_per_bar == 0
+            || self.ticks_per_beat == 0
+            || self.bpm.num <= 0
+            || self.bpm.den <= 0
+        {
+            return 0;
+        }
+        let num = u128::from(sample) * u128::try_from(self.bpm.num).unwrap_or(0);
+        let den = 60u128
+            .checked_mul(u128::try_from(self.bpm.den).unwrap_or(0))
+            .and_then(|v| v.checked_mul(u128::from(sample_rate)))
+            .and_then(|v| v.checked_mul(u128::from(self.beats_per_bar)));
+        match den {
+            Some(0) => 0,
+            Some(d) => u64::try_from(num / d).unwrap_or(u64::MAX),
+            None => 0,
+        }
     }
 }
 
@@ -211,5 +268,46 @@ mod tests {
         let t = Tempo::default();
         assert_eq!(t.sample_at(48_000, 0, 0, 480), 12_000);
         assert_eq!(t.sample_at(48_000, 0, 1, 0), 24_000);
+    }
+
+    #[test]
+    fn extreme_rational_and_tempo_inputs_do_not_panic() {
+        assert_eq!(
+            Rational::new(i64::MIN, 1),
+            Rational {
+                num: i64::MIN,
+                den: 1
+            }
+        );
+        assert_eq!(
+            Rational::new(i64::MIN, 2),
+            Rational {
+                num: i64::MIN / 2,
+                den: 1
+            }
+        );
+        let default = Tempo::default();
+        assert_eq!(default.bar_of_sample(0, 100), 0);
+        let zero_bpm = Tempo {
+            bpm: Rational::integer(0),
+            beats_per_bar: 4,
+            ticks_per_beat: 960,
+        };
+        assert_eq!(zero_bpm.sample_at(48_000, 1, 0, 0), 0);
+        assert_eq!(zero_bpm.bar_of_sample(48_000, 100), 0);
+        let zero_fields = Tempo {
+            bpm: Rational::integer(120),
+            beats_per_bar: 0,
+            ticks_per_beat: 0,
+        };
+        assert_eq!(zero_fields.sample_at(48_000, 1, 0, 0), 0);
+        assert_eq!(zero_fields.bar_of_sample(48_000, 100), 0);
+        let huge = Tempo {
+            bpm: Rational::integer(i64::MAX),
+            beats_per_bar: u32::MAX,
+            ticks_per_beat: u32::MAX,
+        };
+        assert_eq!(huge.bar_of_sample(48_000, u64::MAX), u64::MAX);
+        let _ = huge.sample_at(48_000, u64::MAX, u32::MAX, u32::MAX);
     }
 }

@@ -42,6 +42,8 @@ pub enum StoreError {
     },
     /// 对象目录下出现不符合 `objects/xx/<62 位十六进制>` 命名规则的条目。
     InvalidObjectName(PathBuf),
+    /// 对象路径存在但不是普通文件（例如符号链接、目录或设备）。
+    NotRegularFile(PathBuf),
 }
 
 impl fmt::Display for StoreError {
@@ -66,6 +68,9 @@ impl fmt::Display for StoreError {
             ),
             Self::InvalidObjectName(p) => {
                 write!(f, "invalid object entry: {}", p.display())
+            }
+            Self::NotRegularFile(p) => {
+                write!(f, "object path is not a regular file: {}", p.display())
             }
         }
     }
@@ -119,13 +124,9 @@ impl LocalStore {
         self.root.join("objects").join(&id[..2]).join(&id[2..])
     }
 
-    /// 对象文件是否存在（只检查路径，不校验内容）。
+    /// 对象文件是否存在（只接受普通文件，不跟随符号链接，不校验内容）。
     pub fn contains(&self, hash: &[u8; 32]) -> Result<bool, StoreError> {
-        match fs::metadata(self.object_path(hash)) {
-            Ok(meta) => Ok(meta.is_file()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e.into()),
-        }
+        is_regular_file(&self.object_path(hash))
     }
 
     /// 写入字节并返回其哈希；同一内容重复写入只保留一个对象。
@@ -135,7 +136,7 @@ impl LocalStore {
     pub fn put(&self, bytes: &[u8]) -> Result<[u8; 32], StoreError> {
         let hash = sha256(bytes);
         let path = self.object_path(&hash);
-        if path.try_exists()? {
+        if is_regular_file(&path)? {
             let _ = self.read_verified(&hash)?;
             return Ok(hash);
         }
@@ -237,6 +238,9 @@ impl LocalStore {
 
     fn read_verified(&self, hash: &[u8; 32]) -> Result<(Vec<u8>, u64), StoreError> {
         let path = self.object_path(hash);
+        if !is_regular_file(&path)? {
+            return Err(StoreError::NotFound(*hash));
+        }
         match fs::read(&path) {
             Ok(bytes) => {
                 let actual = sha256(&bytes);
@@ -270,6 +274,15 @@ impl LocalStore {
             io::ErrorKind::AlreadyExists,
             "could not allocate temporary object file",
         )))
+    }
+}
+
+fn is_regular_file(path: &Path) -> Result<bool, StoreError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(true),
+        Ok(_) => Err(StoreError::NotRegularFile(path.to_path_buf())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -475,5 +488,37 @@ mod tests {
         store.put(b"staged").unwrap();
         let leftovers: Vec<_> = fs::read_dir(tmp.path.join("tmp")).unwrap().collect();
         assert!(leftovers.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn store_rejects_symlink_objects_without_following() {
+        use std::os::unix::fs::symlink;
+
+        let root = TempRoot::new("symlink");
+        let store = LocalStore::open(&root.path).unwrap();
+        let bytes = b"regular object bytes";
+        let hash = store.put(bytes).unwrap();
+        let path = store.object_path(&hash);
+        let outside = root.path.join("outside.bin");
+        fs::write(&outside, bytes).unwrap();
+        fs::remove_file(&path).unwrap();
+        symlink(&outside, &path).unwrap();
+        assert!(matches!(
+            store.get(&hash),
+            Err(StoreError::NotRegularFile(_))
+        ));
+        assert!(matches!(
+            store.contains(&hash),
+            Err(StoreError::NotRegularFile(_))
+        ));
+        assert!(matches!(
+            store.put(bytes),
+            Err(StoreError::NotRegularFile(_))
+        ));
+        assert!(matches!(
+            store.verify_all(),
+            Err(StoreError::InvalidObjectName(_))
+        ));
     }
 }
