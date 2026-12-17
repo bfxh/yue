@@ -157,6 +157,62 @@ fn pool_steal_rule_victim_min_and_active_ids_into_under_random_operations() {
 }
 
 #[test]
+fn pool_active_ids_into_prefix_tail_and_error_immutability_under_random_operations() {
+    let mut seed = 59u64;
+    for case in 0..60 {
+        let max = 1 + (lcg(&mut seed) % 8) as usize;
+        let mut pool = Pool::new(max);
+        let mut live: Vec<u32> = Vec::new();
+        for _ in 0..300 {
+            match lcg(&mut seed) % 10 {
+                0..=6 => {
+                    let out = pool.start((lcg(&mut seed) % 8) as u8, u64::from(lcg(&mut seed)));
+                    match out {
+                        StartOutcome::Started(id) | StartOutcome::Virtualized(id) => live.push(id),
+                        StartOutcome::Stolen { id, victim } => {
+                            live.retain(|&x| x != victim);
+                            live.push(id);
+                        }
+                    }
+                }
+                7..=8 => {
+                    if !live.is_empty() {
+                        let idx = (lcg(&mut seed) as usize) % live.len();
+                        let id = live.remove(idx);
+                        let _ = pool.stop(id);
+                    }
+                }
+                _ => {
+                    if !live.is_empty() {
+                        let idx = (lcg(&mut seed) as usize) % live.len();
+                        let _ = pool.revive(live[idx]);
+                    }
+                }
+            }
+
+            let expected = pool.active_ids();
+            let needed = expected.len();
+            let extra = (lcg(&mut seed) % 5) as usize;
+            let mut big = vec![0xDEAD_BEEFu32; needed + extra];
+            assert_eq!(pool.active_ids_into(&mut big), Ok(needed), "case {case}");
+            assert_eq!(&big[..needed], expected.as_slice(), "case {case}");
+            assert!(
+                big[needed..].iter().all(|&x| x == 0xDEAD_BEEF),
+                "tail overwritten in case {case}"
+            );
+            if needed > 0 {
+                for short_len in [0, needed / 2, needed - 1] {
+                    let mut small = vec![0xA5A5_5A5Au32; short_len];
+                    let before = small.clone();
+                    assert_eq!(pool.active_ids_into(&mut small), Err(needed), "case {case}");
+                    assert_eq!(small, before, "error mutated buffer in case {case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn pool_stop_revive_semantics_match_oracle_under_random_operations() {
     use std::collections::BTreeMap;
 

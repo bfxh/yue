@@ -294,6 +294,56 @@ mod tests {
     }
 
     #[test]
+    fn active_ids_into_writes_only_prefix_and_never_touches_buffer_on_error() {
+        let mut p = Pool::new(3);
+        let a = match p.start(1, 10) {
+            StartOutcome::Started(id) => id,
+            other => panic!("expected started, got {other:?}"),
+        };
+        let b = match p.start(2, 20) {
+            StartOutcome::Started(id) => id,
+            other => panic!("expected started, got {other:?}"),
+        };
+        let c = match p.start(3, 30) {
+            StartOutcome::Started(id) => id,
+            other => panic!("expected started, got {other:?}"),
+        };
+        assert!(p.stop(b));
+        let d = match p.start(4, 40) {
+            StartOutcome::Started(id) => id,
+            other => panic!("expected started, got {other:?}"),
+        };
+        let _ = match p.start(1, 50) {
+            StartOutcome::Virtualized(id) => id,
+            other => panic!("expected virtualized, got {other:?}"),
+        };
+
+        let mut big = [0xDEAD_BEEFu32; 8];
+        assert_eq!(p.active_ids_into(&mut big), Ok(3));
+        assert_eq!(&big[..3], &[a, c, d]);
+        assert!(big[3..].iter().all(|&x| x == 0xDEAD_BEEF));
+
+        let mut exact = [0u32; 3];
+        assert_eq!(p.active_ids_into(&mut exact), Ok(3));
+        assert_eq!(exact, [a, c, d]);
+
+        for short_len in 0..3 {
+            let mut small = vec![0xA5A5_5A5Au32; short_len];
+            let before = small.clone();
+            assert_eq!(p.active_ids_into(&mut small), Err(3));
+            assert_eq!(small, before);
+        }
+
+        assert!(p.stop(a));
+        assert!(p.stop(c));
+        assert!(p.stop(d));
+        assert_eq!(p.active_ids_into(&mut []), Ok(0));
+        let mut untouched = [0x1111_2222u32; 4];
+        assert_eq!(p.active_ids_into(&mut untouched), Ok(0));
+        assert_eq!(untouched, [0x1111_2222; 4]);
+    }
+
+    #[test]
     fn victim_is_lowest_priority_then_lowest_id() {
         let mut p = Pool::new(3);
         p.start(2, 0);
