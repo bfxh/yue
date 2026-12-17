@@ -78,13 +78,19 @@ pub enum FftError {
     Empty,
     /// 长度不是 2 的幂。
     NotPowerOfTwo,
+    /// 内部缓冲区分配失败。
+    AllocationFailed,
 }
 
-/// 朴素 DFT。
+/// 朴素 DFT。分配失败时返回空向量而不 panic。
 #[must_use]
 pub fn dft(x: &[Complex]) -> Vec<Complex> {
     let n = x.len();
-    let mut out = vec![Complex::default(); n];
+    let mut out = Vec::new();
+    if out.try_reserve_exact(n).is_err() {
+        return Vec::new();
+    }
+    out.resize(n, Complex::default());
     for (k, slot) in out.iter_mut().enumerate() {
         let mut acc = Complex::default();
         for (t, &v) in x.iter().enumerate() {
@@ -96,14 +102,18 @@ pub fn dft(x: &[Complex]) -> Vec<Complex> {
     out
 }
 
-/// 朴素逆 DFT（带 1/N）。
+/// 朴素逆 DFT（带 1/N）。分配失败时返回空向量而不 panic。
 #[must_use]
 pub fn idft(x: &[Complex]) -> Vec<Complex> {
     let n = x.len();
     if n == 0 {
         return Vec::new();
     }
-    let conj_in: Vec<Complex> = x.iter().map(|c| c.conj()).collect();
+    let mut conj_in = Vec::new();
+    if conj_in.try_reserve_exact(n).is_err() {
+        return Vec::new();
+    }
+    conj_in.extend(x.iter().map(|c| c.conj()));
     let mut out = dft(&conj_in);
     let scale = 1.0 / n as f64;
     for c in &mut out {
@@ -135,11 +145,14 @@ pub fn fft(x: &[Complex]) -> Result<Vec<Complex>, FftError> {
     }
     let n = x.len();
     let bits = n.trailing_zeros();
-    let mut a = vec![Complex::default(); n];
+    let mut a = Vec::new();
+    a.try_reserve_exact(n)
+        .map_err(|_| FftError::AllocationFailed)?;
+    a.resize(n, Complex::default());
     for (i, &v) in x.iter().enumerate() {
         a[bit_reverse(i, bits)] = v;
     }
-    let mut len = 2;
+    let mut len = 2usize;
     while len <= n {
         let angle = -2.0 * PI / len as f64;
         let wlen = Complex::new(angle.cos(), angle.sin());
@@ -153,6 +166,9 @@ pub fn fft(x: &[Complex]) -> Result<Vec<Complex>, FftError> {
                 w = w.mul(wlen);
             }
         }
+        if len == n {
+            break;
+        }
         len <<= 1;
     }
     Ok(a)
@@ -163,7 +179,11 @@ pub fn fft(x: &[Complex]) -> Result<Vec<Complex>, FftError> {
 /// 用共轭技巧：`ifft(X) = conj(fft(conj(X))) / N`。
 pub fn ifft(x: &[Complex]) -> Result<Vec<Complex>, FftError> {
     let n = x.len();
-    let conj_in: Vec<Complex> = x.iter().map(|c| c.conj()).collect();
+    let mut conj_in = Vec::new();
+    conj_in
+        .try_reserve_exact(n)
+        .map_err(|_| FftError::AllocationFailed)?;
+    conj_in.extend(x.iter().map(|c| c.conj()));
     let mut y = fft(&conj_in)?;
     let scale = 1.0 / n as f64;
     for c in &mut y {
@@ -172,62 +192,79 @@ pub fn ifft(x: &[Complex]) -> Result<Vec<Complex>, FftError> {
     Ok(y)
 }
 
-fn next_pow_two(n: usize) -> usize {
-    let mut p = 1;
-    while p < n {
-        p <<= 1;
+fn next_pow_two(n: usize) -> Option<usize> {
+    n.checked_next_power_of_two()
+}
+
+fn padded(input: &[f32], n: usize) -> Option<Vec<Complex>> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(n).ok()?;
+    out.resize(n, Complex::default());
+    for (slot, &v) in out.iter_mut().zip(input) {
+        *slot = Complex::new(f64::from(v), 0.0);
     }
-    p
+    Some(out)
 }
 
 /// 实数卷积（FFT 实现，线性卷积，非循环）。
+///
+/// 长度溢出或缓冲区无法分配时返回空向量而不 panic。
 #[must_use]
 pub fn convolve(a: &[f32], b: &[f32]) -> Vec<f32> {
     if a.is_empty() || b.is_empty() {
         return Vec::new();
     }
-    let out_len = a.len() + b.len() - 1;
-    let n = next_pow_two(out_len);
-    let mut x: Vec<Complex> = a
-        .iter()
-        .map(|&v| Complex::new(f64::from(v), 0.0))
-        .chain(std::iter::repeat(Complex::default()))
-        .take(n)
-        .collect();
-    let mut y: Vec<Complex> = b
-        .iter()
-        .map(|&v| Complex::new(f64::from(v), 0.0))
-        .chain(std::iter::repeat(Complex::default()))
-        .take(n)
-        .collect();
-    let fx = match fft(&x) {
-        Ok(v) => v,
-        Err(_) => return Vec::new(),
+    let Some(out_len) = a.len().checked_add(b.len()).and_then(|v| v.checked_sub(1)) else {
+        return Vec::new();
     };
-    let fy = match fft(&y) {
-        Ok(v) => v,
-        Err(_) => return Vec::new(),
+    let Some(n) = next_pow_two(out_len) else {
+        return Vec::new();
     };
-    let mut prod = vec![Complex::default(); n];
-    for i in 0..n {
-        prod[i] = fx[i].mul(fy[i]);
+    let Some(x) = padded(a, n) else {
+        return Vec::new();
+    };
+    let Some(y) = padded(b, n) else {
+        return Vec::new();
+    };
+    let Ok(fx) = fft(&x) else {
+        return Vec::new();
+    };
+    let Ok(fy) = fft(&y) else {
+        return Vec::new();
+    };
+    let mut prod = Vec::new();
+    if prod.try_reserve_exact(n).is_err() {
+        return Vec::new();
     }
-    let inv = match ifft(&prod) {
-        Ok(v) => v,
-        Err(_) => return Vec::new(),
+    prod.resize(n, Complex::default());
+    for (i, slot) in prod.iter_mut().enumerate() {
+        *slot = fx[i].mul(fy[i]);
+    }
+    let Ok(inv) = ifft(&prod) else {
+        return Vec::new();
     };
-    x.clear();
-    y.clear();
-    inv.iter().take(out_len).map(|c| c.re as f32).collect()
+    let mut out = Vec::new();
+    if out.try_reserve_exact(out_len).is_err() {
+        return Vec::new();
+    }
+    out.extend(inv.iter().take(out_len).map(|c| c.re as f32));
+    out
 }
 
-/// 直接卷积（对拍用）。
+/// 直接卷积（对拍用）。长度溢出或分配失败时返回空向量而不 panic。
 #[must_use]
 pub fn convolve_direct(a: &[f32], b: &[f32]) -> Vec<f32> {
     if a.is_empty() || b.is_empty() {
         return Vec::new();
     }
-    let mut out = vec![0.0f32; a.len() + b.len() - 1];
+    let Some(out_len) = a.len().checked_add(b.len()).and_then(|v| v.checked_sub(1)) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if out.try_reserve_exact(out_len).is_err() {
+        return Vec::new();
+    }
+    out.resize(out_len, 0.0f32);
     for (i, &x) in a.iter().enumerate() {
         for (j, &y) in b.iter().enumerate() {
             out[i + j] += x * y;
@@ -312,5 +349,20 @@ mod tests {
     fn convolution_handles_empty() {
         assert!(convolve(&[], &[1.0]).is_empty());
         assert!(convolve(&[1.0], &[]).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+
+    #[test]
+    fn checked_next_pow_two_rejects_overflow() {
+        assert_eq!(next_pow_two(0), Some(1));
+        assert_eq!(next_pow_two(5), Some(8));
+        assert_eq!(next_pow_two(usize::MAX), None);
+        if usize::BITS >= 64 {
+            assert_eq!(next_pow_two((1usize << 63) + 1), None);
+        }
     }
 }

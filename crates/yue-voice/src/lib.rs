@@ -33,6 +33,10 @@ pub struct Voice {
     pub frames: u64,
 }
 
+/// 除活跃语音外最多保留的 Stopped/Virtual 语音数（4096）；超过时淘汰最旧的
+/// Stopped（没有则最旧 Virtual）语音，避免无限 `start` 导致内存无界增长。
+pub const MAX_RETAINED_VOICES: usize = 4096;
+
 /// `start` 的结果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartOutcome {
@@ -129,10 +133,57 @@ impl Pool {
         Ok(written)
     }
 
+    fn evict_oldest_retained(&mut self) {
+        let pos = self
+            .voices
+            .iter()
+            .position(|v| v.state == VoiceState::Stopped)
+            .or_else(|| {
+                self.voices
+                    .iter()
+                    .position(|v| v.state == VoiceState::Virtual)
+            });
+        if let Some(index) = pos {
+            self.voices.remove(index);
+        }
+    }
+
+    fn allocate_voice_id(&mut self) -> u32 {
+        let start = if self.next_id == 0 { 1 } else { self.next_id };
+        let mut candidate = start;
+        loop {
+            if !self.voices.iter().any(|v| v.id == candidate) {
+                self.next_id = if candidate == u32::MAX {
+                    1
+                } else {
+                    candidate + 1
+                };
+                return candidate;
+            }
+            candidate = if candidate == u32::MAX {
+                1
+            } else {
+                candidate + 1
+            };
+            if candidate == start {
+                // 非零 id 空间耗尽在现实中不可达（受 MAX_RETAINED_VOICES 约束）；
+                // 回退到 0 保证不 panic，0 从未被分配过。
+                self.next_id = 1;
+                return 0;
+            }
+        }
+    }
+
     /// 申请一条语音。
+    ///
+    /// 保留的 Stopped/Virtual 语音超过 [`MAX_RETAINED_VOICES`] 时先淘汰最旧的
+    /// 非活跃语音；`next_id` 到达 `u32::MAX` 后从 1 回绕并跳过仍在使用的 id。
     pub fn start(&mut self, priority: u8, frames: u64) -> StartOutcome {
-        let id = self.next_id;
-        self.next_id += 1;
+        let retained_limit = self.max_active.saturating_add(MAX_RETAINED_VOICES);
+        if self.voices.len() >= retained_limit {
+            self.evict_oldest_retained();
+        }
+        let id = self.allocate_voice_id();
 
         if self.active() < self.max_active {
             self.voices.push(Voice {
@@ -408,5 +459,56 @@ mod tests {
         assert_eq!(p.get(c).unwrap().state, VoiceState::Active);
         assert_eq!(p.active(), 2);
         assert_eq!(p.virtualized(), 0);
+    }
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+
+    #[test]
+    fn pool_bounds_retained_voices_and_handles_id_wrap() {
+        let mut p = Pool::new(1);
+        let active = match p.start(1, 0) {
+            StartOutcome::Started(id) => id,
+            other => panic!("expected started, got {other:?}"),
+        };
+        let mut first_virtual = 0;
+        let mut last_virtual = 0;
+        for _ in 0..=MAX_RETAINED_VOICES {
+            let id = match p.start(0, 1) {
+                StartOutcome::Virtualized(id) => id,
+                other => panic!("expected virtualized, got {other:?}"),
+            };
+            if first_virtual == 0 {
+                first_virtual = id;
+            }
+            last_virtual = id;
+        }
+        assert_eq!(p.voices.len(), 1 + MAX_RETAINED_VOICES);
+        assert!(p.get(first_virtual).is_none());
+        assert!(p.get(active).is_some());
+        assert!(p.get(last_virtual).is_some());
+        assert_eq!(p.active(), 1);
+
+        let mut wrap = Pool::new(4);
+        wrap.next_id = u32::MAX;
+        let a = match wrap.start(1, 0) {
+            StartOutcome::Started(id) => id,
+            other => panic!("expected started, got {other:?}"),
+        };
+        let b = match wrap.start(1, 0) {
+            StartOutcome::Started(id) => id,
+            other => panic!("expected started, got {other:?}"),
+        };
+        assert_eq!(a, u32::MAX);
+        assert_eq!(b, 1);
+        wrap.next_id = 1;
+        let c = match wrap.start(1, 0) {
+            StartOutcome::Started(id) => id,
+            other => panic!("expected started, got {other:?}"),
+        };
+        assert_eq!(c, 2);
+        assert_ne!(a, c);
     }
 }

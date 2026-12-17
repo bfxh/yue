@@ -32,7 +32,13 @@ Contribution {
 
 设计上限是 **64 路**；超过 64 路时，先分组预混或改用 `i128`，不能直接堆到同一个 `acc`。
 
-这个数字是**契约**，不是建议。`mix`/`mix_slice` 不在运行时检查路数（调用方保证）；`mix_into`/`mix_slice_into` 会检查并把超限报告为 `MixError::TooManyVoices`。`yue-graph` 的 `compile`/`compile_exec` 在编译图时拒绝超过 64 路的扇入（`GraphError::TooManyInputs` / `ExecError::TooManyInputs`）。
+这个数字是**契约**，不是建议。`mix`/`mix_slice` 现在也通过 `try_mix`/`try_mix_slice`
+校验路数（≤64）、id 唯一（允许乱序，内部按 id 排序）、增益/样本在 `[-ONE, ONE]`，并限制
+离线输出长度 `len ≤ MAX_MIX_SAMPLES = 16_777_216`；非法输入、超长或分配失败时 `try_*` 返回
+对应 `MixError`（`TooLarge`/`AllocationFailed`/原有校验变体），`mix`/`mix_slice` 返回空向量
+而不 panic。`mix_into`/`mix_slice_into` 仍零堆分配并保持原校验与错误语义。`yue-graph` 的
+`compile`/`compile_exec` 在编译图时拒绝超过 64 路的扇入（`GraphError::TooManyInputs` /
+`ExecError::TooManyInputs`）。
 
 ## 确定性
 
@@ -50,7 +56,8 @@ Contribution {
 
 离线/分段 API：
 
-- `mix()` / `mix_slice()` 返回 `Vec<i32>`，内部还会为排序分配 `Vec<usize>`。它们**不是**硬实时接口，不能放在音频回调里。
+- `mix()` / `mix_slice()` 返回 `Vec<i32>`，内部还会为排序分配 `Vec<usize>`；输出长度受
+`MAX_MIX_SAMPLES` 限制，分配使用 `try_reserve_exact`。它们**不是**硬实时接口，不能放在音频回调里。
 
 零堆分配 API（当前已实现，位于 `yue-mix`）：
 

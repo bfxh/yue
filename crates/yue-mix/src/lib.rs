@@ -14,6 +14,9 @@ use yue_core::ONE;
 
 /// 单个总线允许的最大贡献路数：保证 `i64` 累加不溢出。
 pub const MAX_VOICES: usize = 64;
+/// 离线混音（`mix`/`mix_slice`/`try_mix`/`try_mix_slice`）允许的最大输出长度。
+/// 16M 个 `i32` 输出（64 MiB），避免攻击者传入超大 `len` 触发容量溢出或巨额分配。
+pub const MAX_MIX_SAMPLES: usize = 16_777_216;
 
 /// `mix_into` / `mix_slice_into` 的输入校验错误。
 ///
@@ -28,6 +31,15 @@ pub enum MixError {
     GainOutOfRange,
     /// 任一样本不在 `[-ONE, ONE]`。
     SampleOutOfRange,
+    /// 输出长度超过 [`MAX_MIX_SAMPLES`]。
+    TooLarge {
+        /// 长度上限。
+        limit: usize,
+        /// 请求的长度。
+        got: usize,
+    },
+    /// 输出或累加缓冲区分配失败。
+    AllocationFailed,
 }
 
 impl fmt::Display for MixError {
@@ -37,6 +49,8 @@ impl fmt::Display for MixError {
             Self::IdsNotStrictlyIncreasing => "contribution ids must be strictly increasing",
             Self::GainOutOfRange => "gain outside [-ONE, ONE]",
             Self::SampleOutOfRange => "sample outside [-ONE, ONE]",
+            Self::TooLarge { .. } => "mix output length exceeds limit",
+            Self::AllocationFailed => "mix allocation failed",
         };
         f.write_str(msg)
     }
@@ -66,6 +80,26 @@ fn validate(contribs: &[Contribution<'_>]) -> Result<(), MixError> {
     Ok(())
 }
 
+fn validate_unordered(contribs: &[Contribution<'_>]) -> Result<(), MixError> {
+    if contribs.len() > MAX_VOICES {
+        return Err(MixError::TooManyVoices);
+    }
+    for (i, c) in contribs.iter().enumerate() {
+        if !(-ONE..=ONE).contains(&c.gain) {
+            return Err(MixError::GainOutOfRange);
+        }
+        if c.samples.iter().any(|&x| !(-ONE..=ONE).contains(&x)) {
+            return Err(MixError::SampleOutOfRange);
+        }
+        for prev in &contribs[..i] {
+            if prev.id == c.id {
+                return Err(MixError::IdsNotStrictlyIncreasing);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 一条语音对总线的贡献。
 #[derive(Clone, Copy, Debug)]
 pub struct Contribution<'a> {
@@ -77,8 +111,15 @@ pub struct Contribution<'a> {
     pub samples: &'a [i32],
 }
 
-fn accumulate(contribs: &[Contribution<'_>], start: usize, len: usize) -> Vec<i64> {
-    let mut acc = vec![0i64; len];
+fn accumulate(
+    contribs: &[Contribution<'_>],
+    start: usize,
+    len: usize,
+) -> Result<Vec<i64>, MixError> {
+    let mut acc = Vec::new();
+    acc.try_reserve_exact(len)
+        .map_err(|_| MixError::AllocationFailed)?;
+    acc.resize(len, 0i64);
     let mut order: Vec<usize> = (0..contribs.len()).collect();
     order.sort_by_key(|&i| contribs[i].id);
     for idx in order {
@@ -90,25 +131,73 @@ fn accumulate(contribs: &[Contribution<'_>], start: usize, len: usize) -> Vec<i6
             acc[t] += (x * g + (1 << 29)) >> 30;
         }
     }
-    acc
+    Ok(acc)
 }
 
-fn saturate(acc: &[i64]) -> Vec<i32> {
-    acc.iter()
-        .map(|&v| v.clamp(-i64::from(ONE), i64::from(ONE)) as i32)
-        .collect()
+fn saturate(acc: &[i64]) -> Result<Vec<i32>, MixError> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(acc.len())
+        .map_err(|_| MixError::AllocationFailed)?;
+    for &v in acc {
+        out.push(v.clamp(-i64::from(ONE), i64::from(ONE)) as i32);
+    }
+    Ok(out)
+}
+
+/// 可失败版本的整段混音：校验输入（路数 ≤ [`MAX_VOICES`]、id 唯一、增益与
+/// 样本在 `[-ONE, ONE]`）、限制 `len ≤ MAX_MIX_SAMPLES`，分配失败返回错误。
+///
+/// # Errors
+///
+/// 输入非法、输出过长或分配失败时返回 [`MixError`]。
+pub fn try_mix(contribs: &[Contribution<'_>], len: usize) -> Result<Vec<i32>, MixError> {
+    if len > MAX_MIX_SAMPLES {
+        return Err(MixError::TooLarge {
+            limit: MAX_MIX_SAMPLES,
+            got: len,
+        });
+    }
+    validate_unordered(contribs)?;
+    let acc = accumulate(contribs, 0, len)?;
+    saturate(&acc)
+}
+
+/// 可失败版本的分段混音，语义同 [`mix_slice`]。
+///
+/// # Errors
+///
+/// 输入非法、输出过长或分配失败时返回 [`MixError`]。
+pub fn try_mix_slice(
+    contribs: &[Contribution<'_>],
+    start: usize,
+    len: usize,
+) -> Result<Vec<i32>, MixError> {
+    if len > MAX_MIX_SAMPLES {
+        return Err(MixError::TooLarge {
+            limit: MAX_MIX_SAMPLES,
+            got: len,
+        });
+    }
+    validate_unordered(contribs)?;
+    let acc = accumulate(contribs, start, len)?;
+    saturate(&acc)
 }
 
 /// 整段混音。`len` 是输出长度；样本不够的贡献按静音补齐。
+///
+/// 输入非法、`len > MAX_MIX_SAMPLES` 或分配失败时返回空向量而不 panic；需要
+/// 区分错误时使用 [`try_mix`]。
 #[must_use]
 pub fn mix(contribs: &[Contribution<'_>], len: usize) -> Vec<i32> {
-    saturate(&accumulate(contribs, 0, len))
+    try_mix(contribs, len).unwrap_or_default()
 }
 
 /// 只混 `[start, start+len)` 这一段，用于并行分段。
+///
+/// 错误处理同 [`mix`]；需要区分错误时使用 [`try_mix_slice`]。
 #[must_use]
 pub fn mix_slice(contribs: &[Contribution<'_>], start: usize, len: usize) -> Vec<i32> {
-    saturate(&accumulate(contribs, start, len))
+    try_mix_slice(contribs, start, len).unwrap_or_default()
 }
 
 /// 把整段混音写入调用方提供的缓冲区；零堆分配，可在音频回调里调用。
@@ -405,5 +494,32 @@ mod tests {
     fn short_contribution_is_padded_with_silence() {
         let out = mix(&[v(1, ONE, &[ONE])], 4);
         assert_eq!(out, vec![ONE, 0, 0, 0]);
+    }
+
+    #[test]
+    fn try_mix_bounds_length_and_rejects_invalid_inputs() {
+        assert_eq!(
+            try_mix(&[], MAX_MIX_SAMPLES + 1),
+            Err(MixError::TooLarge {
+                limit: MAX_MIX_SAMPLES,
+                got: MAX_MIX_SAMPLES + 1
+            })
+        );
+        assert!(mix(&[], usize::MAX).is_empty());
+        assert!(mix_slice(&[], 0, usize::MAX).is_empty());
+        let xs = [ONE];
+        assert_eq!(
+            try_mix(&[v(1, ONE + 1, &xs)], 1),
+            Err(MixError::GainOutOfRange)
+        );
+        assert_eq!(
+            try_mix(&[v(1, ONE, &[ONE + 1])], 1),
+            Err(MixError::SampleOutOfRange)
+        );
+        assert_eq!(
+            try_mix(&[v(1, ONE, &xs), v(1, ONE, &xs)], 1),
+            Err(MixError::IdsNotStrictlyIncreasing)
+        );
+        assert!(mix(&[v(1, ONE + 1, &xs)], 1).is_empty());
     }
 }

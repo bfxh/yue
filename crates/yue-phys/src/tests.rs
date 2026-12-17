@@ -333,3 +333,32 @@ fn compare_delay_and_thresholds_work() {
         Err(PhysError::WavFormatMismatch)
     );
 }
+
+#[test]
+fn events_reject_overlong_lines_and_excess_count() {
+    let long = format!(
+        "{{\"v\":1,\"frame\":0,\"position\":[0,0,0],\"normal\":[0,1,0],\"energy\":0.5,\"material\":\"{}\"}}",
+        "a".repeat(MAX_EVENT_LINE_BYTES)
+    );
+    assert_eq!(
+        parse_events(&long, 10),
+        Err(PhysError::EventLineTooLong {
+            line: 1,
+            bytes: long.len(),
+            limit: MAX_EVENT_LINE_BYTES
+        })
+    );
+    let mut many = String::new();
+    for _ in 0..=MAX_EVENTS {
+        many.push_str(
+            "{\"v\":1,\"frame\":0,\"position\":[0,0,0],\"normal\":[0,1,0],\"energy\":0.5,\"material\":\"m\"}\n",
+        );
+    }
+    assert_eq!(
+        parse_events(&many, 10),
+        Err(PhysError::TooManyEvents {
+            limit: MAX_EVENTS,
+            got: MAX_EVENTS + 1
+        })
+    );
+}

@@ -46,16 +46,16 @@
 | `yue-pcm` | i16 ↔ f32、量化、抖动、μ-law | 量化误差有界，μ-law 往返误差有界；`quantize`/`dither` 对 NaN/Inf 输入输出有限且落在 `[-1, 1]`（NaN 归零、Inf 饱和） |
 | `yue-time` | 分数速度、小节/拍/样本换算 | `bar_of_sample(sample_at(b)) == b`（ceil 语义）；`i64::MIN` 约分与零采样率/零速度/极端 `i128` 溢出边界不 panic（明确 panic、饱和或返回 `None`）；`samples_per_beat` 商超出 `u64` 返回 `None` 而非截断 |
 | `yue-filt` | Biquad、单极点、RBJ 低通 | 稳定三角形 `|a2| < 1 && |a1| < 1 + a2`；`impulse_response(n)` 对超大 `n` 用 `try_reserve_exact`，分配失败返回空向量而不 panic |
-| `yue-fft` | DFT、基 2 FFT、卷积 | `ifft(fft(x)) == x`（浮点容差内） |
+| `yue-fft` | DFT、基 2 FFT、卷积 | `ifft(fft(x)) == x`（浮点容差内）；`fft`/`ifft` 分配失败返回 `FftError::AllocationFailed`，`next_pow_two` 用 `checked_next_power_of_two`，卷积长度溢出或分配失败返回空向量不 panic |
 | `yue-resample` | 有理速率多相 FIR 重采样（Q31 定点、窗函数 sinc、流式零堆分配） | 每相位系数和恰为 `ONE`；分块与整块逐样本一致；`plan_default`/`default_work_samples` 可无分配预检比例/系数表并返回图侧记账所需样本数；相位/中心调度有 Lean 模型 |
-| `yue-codec` | 16-bit PCM WAV、RLE、固定帧长编码接口与 PCM16 参考帧容器（`YFR1`，CRC32/序号）、有损后端适配层（`LossyBackend`/`YLA1`）、`lossy_wire` 字节层纯函数、`external-backend` 工厂骨架与 IMA ADPCM 4-bit 整数后端 | `decode_rle(encode_rle(x)) == x`；RLE 每段游程 ≤65535，零游程/残尾/头部 count 超上限拒绝（分配前先校验并 try_reserve），展开样本超过 `MAX_RLE_SAMPLES = 16_777_216` 返回 `TooLarge`（防 65535 倍解压放大）；`write_wav` 校验声道/采样率并检查 RIFF/u32 长度与 `byte_rate` 溢出（`Unsupported`/`TooLarge`），输出缓冲与 `read_wav` 样本缓冲均用 `try_reserve_exact`（失败 `OutOfMemory`）；`read_wav` 在 `open` 前先用元数据拒绝目录/设备/FIFO（避免 FIFO 阻塞），只接受普通文件且上限 `MAX_WAV_BYTES = 256 MiB`（元数据超限或读取增长返回 `TooLarge`，分配失败 `OutOfMemory`），chunk 边界用 checked 加法；帧往返/补偿遇错不推进序号；IMA 码流与独立参考逐字节对拍；外部后端不链接第三方 |
+| `yue-codec` | 16-bit PCM WAV、RLE、固定帧长编码接口与 PCM16 参考帧容器（`YFR1`，CRC32/序号）、有损后端适配层（`LossyBackend`/`YLA1`）、`lossy_wire` 字节层纯函数、`external-backend` 工厂骨架与 IMA ADPCM 4-bit 整数后端 | `decode_rle(encode_rle(x)) == x`；RLE 每段游程 ≤65535，零游程/残尾/头部 count 超上限拒绝（分配前先校验并 try_reserve），展开样本超过 `MAX_RLE_SAMPLES = 16_777_216` 返回 `TooLarge`（防 65535 倍解压放大）；`write_wav` 校验声道/采样率并检查 RIFF/u32 长度与 `byte_rate` 溢出（`Unsupported`/`TooLarge`），先写同目录临时文件再 rename（失败尽量清理临时文件、不破坏原目标），输出缓冲与 `read_wav` 样本缓冲均用 `try_reserve_exact`（失败 `OutOfMemory`）；`read_wav` 在 `open` 前先用元数据拒绝目录/设备/FIFO（避免 FIFO 阻塞），只接受普通文件且上限 `MAX_WAV_BYTES = 256 MiB`（元数据超限或读取增长返回 `TooLarge`，零采样率拒绝为 `Unsupported`，分配失败 `OutOfMemory`），chunk 边界用 checked 加法；帧往返/补偿遇错不推进序号；IMA 码流与独立参考逐字节对拍；外部后端不链接第三方 |
 | `yue-graph` | 图编译、拓扑序、延迟传播、PDC、多速率块执行器（ZOH / 可选多相 FIR 边重采样） | 无环；扇入 ≤64；PDC 补齐与分块望远镜有整数模型；FIR 前瞻计入 PDC；执行器热路径零堆分配；`max_base_block ≤ 65536` 且节点缓冲、延迟线、FIR 暂存与每条 FIR 边的重采样器系数表/历史合计 ≤ `MAX_WORK_SAMPLES`（`16_777_216`），超限返回 `InvalidBlockSize`/`ResourceLimit` |
-| `yue-mix` | 总线求和、饱和、分段一致 | 结果与输入顺序无关；分段拼接与整段一致 |
-| `yue-voice` | 语音池、虚拟化、抢占、零分配活跃 id 查询（`active_ids_into`） | 只抢严格更低优先级；活动数不超过上限；容量/抢占/id 不变量有 Lean 模型 |
+| `yue-mix` | 总线求和、饱和、分段一致 | 结果与输入顺序无关；分段拼接与整段一致；`mix`/`mix_slice` 与 `try_mix`/`try_mix_slice` 校验路数 ≤64、id 唯一、增益/样本范围，输出长度 ≤ `MAX_MIX_SAMPLES = 16_777_216`，分配失败不 panic（`try_*` 返回 `MixError`） |
+| `yue-voice` | 语音池、虚拟化、抢占、零分配活跃 id 查询（`active_ids_into`） | 只抢严格更低优先级；活动数不超过上限；保留的非活跃语音超过 `MAX_RETAINED_VOICES = 4096` 时淘汰最旧 Stopped/Virtual，避免内存无界增长；`next_id` 到 `u32::MAX` 后回绕并跳过已用 id；容量/抢占/id 不变量有 Lean 模型 |
 | `yue-event` | 四状态三命令状态机 | 只有 `Start` 能进入 `Playing`；`Stop` 永不起播 |
-| `yue-bank` | SHA-256（流式/一次性）、HMAC-SHA256、清单签名、清单、本地 CAS、远端对象存储（`ObjectBackend` 抽象 + 校验推拉 + 纯 HTTP/1.1 后端）、内容身份 | 相同内容只有一个身份；对象读回必校验哈希，损坏不覆盖；本地 CAS 拒绝符号链接/非普通对象文件（`NotRegularFile`）及符号链接的 `objects`/分片/`tmp` 目录（`NotDirectory`）；`verify_object`/`verify_manifest`/`verify_all` 与 `put` 去重校验按 64 KiB 分块流式重算 SHA-256（不按对象大小分配），`get` 分配失败返回 `Io(OutOfMemory)`；清单可往返；签名绑定 key id 与规范清单文本；远端损坏字节不写入本地；HTTP 响应状态行/头部拒绝控制字符（防终端转义注入）；零超时返回 `Config` 不 panic；响应体用 `try_reserve_exact` 分配失败返回 `Io(OutOfMemory)`；清单解析限制单行 ≤4096 字节、Cue ≤100,000 并拒绝控制字符名 |
+| `yue-bank` | SHA-256（流式/一次性）、HMAC-SHA256、清单签名、清单、本地 CAS、远端对象存储（`ObjectBackend` 抽象 + 校验推拉 + 纯 HTTP/1.1 后端）、内容身份 | 相同内容只有一个身份；对象读回必校验哈希，损坏不覆盖；本地 CAS 拒绝符号链接/非普通对象文件（`NotRegularFile`）及符号链接的 `objects`/分片/`tmp` 目录（`NotDirectory`）；`verify_object`/`verify_manifest`/`verify_all` 与 `put` 去重校验按 64 KiB 分块流式重算 SHA-256（不按对象大小分配），`get` 分配失败返回 `Io(OutOfMemory)`；清单可往返；签名绑定 key id 与规范清单文本；`Manifest::try_to_text`/`ManifestSignature::try_to_text` 拒绝控制字符、空白、超长行与注入，`to_text` 对非法对象返回空串，签名/验证拒绝非法清单；远端损坏字节不写入本地；HTTP 状态行严格 3 位数字、`Content-Length` 仅 ASCII 数字，状态行/头部拒绝控制及 bidi/格式字符（防终端转义注入）；零超时返回 `Config` 不 panic；响应体用 `try_reserve_exact` 分配失败返回 `Io(OutOfMemory)`；清单解析限制单行 ≤4096 字节、Cue ≤100,000 并拒绝控制字符名 |
 | `yue-doctor` | 链路诊断与解释 | 返回第一处非 `Active` 跳，不吞原因 |
-| `yue-phys` | 与 PHYS-AUDIO 的 C0/C1 离线桥：manifest/JSONL 严格解析、参考脉冲渲染、64 字节 ABI 笔试解码、WAV 延迟对齐与误差/SNR 对拍（`docs/specs/PHYS.md`） | 非法字段/帧越界/校验和不符/非单位法线拒绝；参考渲染 48 kHz 单声道确定性；ABI 纯安全 Rust 解码；手写 JSON `\uXXXX` 仅接受四个 ASCII 十六进制数字 |
+| `yue-phys` | 与 PHYS-AUDIO 的 C0/C1 离线桥：manifest/JSONL 严格解析、参考脉冲渲染、64 字节 ABI 笔试解码、WAV 延迟对齐与误差/SNR 对拍（`docs/specs/PHYS.md`） | 非法字段/帧越界/校验和不符/非单位法线拒绝；事件单行 ≤ `MAX_EVENT_LINE_BYTES = 64 KiB`、总数 ≤ `MAX_EVENTS = 1_000_000`；参考渲染分配用 `try_reserve_exact`（失败 `OutOfMemory`）；参考渲染 48 kHz 单声道确定性；ABI 纯安全 Rust 解码；手写 JSON `\uXXXX` 仅接受四个 ASCII 十六进制数字 |
 | `yue-cli` | `hash` / `info` / `render` / `doctor` / `store` / `remote` / `sign` / `verify-signature` / `phys` | 真实进程端到端测试；`render` 拒绝 0 采样率、非有限/负时长与超过 10,000,000 帧的请求；`hash` 流式分块哈希，其余本地输入读取只接受普通文件并限制 256 MiB（拒绝 FIFO/设备/超大文件） |
 | `yue-conformance` | 随机化与 golden 一致性测试（只承载 `tests/`） | 固定种子、可复现 |
 
@@ -143,7 +143,7 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 
 当前是 **M1 内容库（本地 CAS + 清单签名 + 远端对象存储）+ M2 图执行器（含多相 FIR 边重采样接入）+ M3 帧编码接口层（PCM16 参考帧容器 + 有损后端适配层与 IMA ADPCM 后端 + 外部工厂骨架）+ M4 PHYS-AUDIO C1 离线桥（`yue` 侧）**。
 
-- [x] 16 个 crate，286 个测试（含 16 个一致性套件 + 16 个 CLI 端到端用例；`--all-features` 编译 `external-backend` 测试）
+- [x] 16 个 crate，293 个测试（含 16 个一致性套件 + 16 个 CLI 端到端用例；`--all-features` 编译 `external-backend` 测试）
 - [x] `forbid(unsafe_code)`、`missing_docs`、workspace 统一 lint
 - [x] Lean 4 证明工程可编译，332 个定理
 - [x] `yue-bank` 本地 CAS：内容寻址对象布局、原子写入、读回校验、清单核对、`yue store` 命令

@@ -886,6 +886,7 @@ impl Executor {
             .checked_add(u64::try_from(base_len).map_err(|_| ExecError::PositionOverflow)?)
             .ok_or(ExecError::PositionOverflow)?;
         let n = self.rates.len();
+        let mut master_len = 0usize;
         for r in 0..n {
             let start = samples_before(t0, self.rates[r]).ok_or(ExecError::PositionOverflow)?;
             let end = samples_before(t1, self.rates[r]).ok_or(ExecError::PositionOverflow)?;
@@ -893,10 +894,10 @@ impl Executor {
             if len > self.buffers[r].len() {
                 return Err(ExecError::BufferOverflow { node: self.orig[r] });
             }
-            self.starts[r] = start;
-            self.lens[r] = len;
+            if r == self.master_rank {
+                master_len = len;
+            }
         }
-        let master_len = self.lens[self.master_rank];
         if out.len() < master_len {
             return Err(ExecError::OutputTooSmall {
                 needed: master_len,
@@ -905,8 +906,9 @@ impl Executor {
         }
         for (slot, &orig_i) in self.compiled.source_nodes.iter().enumerate() {
             let r = self.rank_of_node[orig_i];
-            let start = self.starts[r];
-            let len = self.lens[r];
+            let start = samples_before(t0, self.rates[r]).ok_or(ExecError::PositionOverflow)?;
+            let end = samples_before(t1, self.rates[r]).ok_or(ExecError::PositionOverflow)?;
+            let len = usize::try_from(end - start).map_err(|_| ExecError::PositionOverflow)?;
             let src = sources[slot];
             let src_len = u64::try_from(src.len()).map_err(|_| ExecError::PositionOverflow)?;
             for t in 0..len {
@@ -918,6 +920,14 @@ impl Executor {
                     }
                 }
             }
+        }
+        // 所有可预检错误都已在修改执行器状态之前返回；现在才提交本次块范围。
+        for r in 0..n {
+            let start = samples_before(t0, self.rates[r]).ok_or(ExecError::PositionOverflow)?;
+            let end = samples_before(t1, self.rates[r]).ok_or(ExecError::PositionOverflow)?;
+            let len = usize::try_from(end - start).map_err(|_| ExecError::PositionOverflow)?;
+            self.starts[r] = start;
+            self.lens[r] = len;
         }
         for slot in self.pending.iter_mut() {
             *slot = None;
@@ -1413,6 +1423,9 @@ mod tests {
             Err(ExecError::OutputTooSmall { needed: 1, got: 0 })
         );
         assert_eq!(ex.base_pos(), 0);
+        assert!(ex.starts.iter().all(|&v| v == 0));
+        assert!(ex.lens.iter().all(|&v| v == 0));
+        assert!(ex.pending.iter().all(Option::is_none));
         let good = [10, 20, 30, 40];
         let n = ex.process_block(4, &[&good], &mut out).unwrap();
         assert_eq!(&out[..n], &good[..]);

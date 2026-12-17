@@ -24,6 +24,7 @@
 | `REFERENCE_PEAK = 0.25f32` | 参考脉冲在 Q31 域的峰值因子 |
 | `MAX_RENDER_FRAMES = 10_000_000`、`MAX_SAMPLE_RATE = 192_000` | 防畸形 manifest 触发超大分配 |
 | `MAX_JSON_DEPTH = 64` | JSON 对象/数组嵌套深度上限（含最外层容器），超限返回 `JsonTooDeep`，防递归栈溢出 |
+| `MAX_EVENT_LINE_BYTES = 64 * 1024`、`MAX_EVENTS = 1_000_000` | 事件 JSONL 单行与总条数上限，超限返回 `EventLineTooLong` / `TooManyEvents` |
 | `DEFAULT_MAX_RELATIVE_ERROR = 1e-4`、`DEFAULT_MIN_SNR_DB = 80.0` | 默认对拍容差 |
 | `PhysError` | 解析、校验、ABI、WAV 对拍错误（无 `unsafe`、无 panic 路径） |
 | `PhysManifest` | C0 `manifest.json` 解析结果 |
@@ -32,7 +33,7 @@
 | `CompareTolerance`、`CompareReport` | 对拍容差与报告 |
 | `parse_manifest(text)` | 解析并校验 manifest |
 | `verify_manifest_checksum(&manifest, events_bytes)` | 对事件 JSONL **原始字节**算 SHA-256 并比对 |
-| `parse_events(text, frame_count)` | 解析 JSONL 并逐条校验 |
+| `parse_events(text, frame_count)` | 解析 JSONL 并逐条校验（单行 ≤ `MAX_EVENT_LINE_BYTES`、条数 ≤ `MAX_EVENTS`） |
 | `parse_bundle(manifest_text, events_text)` | 先验 SHA-256，再解析事件 |
 | `decode_abi_impulse_v1(bytes, frame_count)` | 解码 64 字节小端结构体并校验 |
 | `render_impulses(&manifest, &events)` | 渲染参考脉冲为 PCM16 `Wav` |
@@ -172,7 +173,7 @@ cargo run -p yue-cli -- phys compare <ref.wav> <cand.wav> \
   [--delay-ref N] [--delay-cand N] [--rel 1e-4] [--snr-db 80]
 ```
 
-`phys render` 按 `parse_bundle`（先校验 SHA-256，再解析）→ `render_impulses` 渲染 → 写 16-bit PCM WAV；任何解析/校验/写文件错误都以非零退出码和错误消息返回。`phys compare` 使用 `CompareTolerance::default()`，可用 `--rel` / `--snr-db` 覆盖；`snr_db=inf` 表示零误差。
+`phys render` 按 `parse_bundle`（先校验 SHA-256，再解析；事件限制单行 ≤64 KiB、总数 ≤1,000,000）→ `render_impulses` 渲染（`try_reserve_exact`，失败返回 `PhysError::OutOfMemory`）→ 写 16-bit PCM WAV（临时文件 + rename 原子替换）；任何解析/校验/写文件错误都以非零退出码和错误消息返回。`phys compare` 使用 `CompareTolerance::default()`，可用 `--rel` / `--snr-db` 覆盖；`snr_db=inf` 表示零误差。
 
 ## 错误模型
 

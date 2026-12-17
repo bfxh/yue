@@ -42,9 +42,11 @@ yue-bank::remote
 请求头包含 `Host`、`User-Agent: yue-bank/0.1`、`Accept: application/octet-stream`；
 配置令牌后附带 `Authorization: Bearer <token>`。令牌非空且只能包含可见 ASCII。
 
-响应解析只接受 `HTTP/1.x` 状态行与带冒号的头部；头部总长上限 64 KiB；状态行与每个
-头部行拒绝任何 Unicode 控制字符（含 ESC、C0/C1、DEL、制表符与裸 CR/LF），错误文本不回显
-原始转义序列；重复且冲突的 `Content-Length`、非 UTF-8 头部、未知版本、缺少
+响应解析只接受 `HTTP/1.0`/`HTTP/1.1` 状态行与带冒号的头部；头部总长上限 64 KiB；状态行与每个
+头部行拒绝 Unicode 控制字符（含 ESC、C0/C1、DEL、制表符与裸 CR/LF）以及 bidi/格式字符
+（U+200B–U+200F、U+2028–U+202E、U+2060–U+2069、U+FEFF），错误文本不回显原始转义序列；
+状态码必须是恰好 3 位 ASCII 数字，`Content-Length` 只接受非空 ASCII 数字串（拒绝 `+5`/`-5`/
+尾随字符等宽松解析）；重复且冲突的 `Content-Length`、非 UTF-8 头部、未知版本、缺少
 `Content-Length` 的 `200 GET` 均报 `RemoteError::Protocol`。**不支持** `Transfer-Encoding: chunked`、重定向、压缩编码或
 `multipart`。非预期状态码报 `RemoteError::Backend`（含方法、路径、状态码与原因短语）。
 

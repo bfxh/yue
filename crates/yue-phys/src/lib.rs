@@ -61,6 +61,10 @@ pub const MAX_RENDER_FRAMES: u64 = 10_000_000;
 pub const MAX_JSON_DEPTH: usize = 64;
 /// 最大采样率（与编解码层保持一致）。
 pub const MAX_SAMPLE_RATE: u32 = 192_000;
+/// 事件 JSONL 允许的最大事件条数（1,000,000）。
+pub const MAX_EVENTS: usize = 1_000_000;
+/// 事件 JSONL 单行允许的最大字节数（64 KiB）。
+pub const MAX_EVENT_LINE_BYTES: usize = 64 * 1024;
 /// 默认逐样本相对误差上限。
 pub const DEFAULT_MAX_RELATIVE_ERROR: f64 = 1e-4;
 /// 默认整段 SNR 下限（dB）。
@@ -134,8 +138,26 @@ pub enum PhysError {
         /// WAV 总帧数。
         frames: u64,
     },
-    /// 对拍容差参数非法（负数或 NaN）。
+    /// 对拍容差参数非法（负数、非有限）。
     InvalidTolerance,
+    /// 事件单行超过 [`MAX_EVENT_LINE_BYTES`]。
+    EventLineTooLong {
+        /// 行号（从 1 开始）。
+        line: usize,
+        /// 实际字节数。
+        bytes: usize,
+        /// 上限。
+        limit: usize,
+    },
+    /// 事件条数超过 [`MAX_EVENTS`]。
+    TooManyEvents {
+        /// 上限。
+        limit: usize,
+        /// 当前尝试写入的条数。
+        got: usize,
+    },
+    /// 渲染缓冲区无法分配。
+    OutOfMemory,
 }
 
 impl fmt::Display for PhysError {
@@ -179,6 +201,13 @@ impl fmt::Display for PhysError {
             Self::InvalidTolerance => {
                 f.write_str("compare tolerance must be finite and non-negative")
             }
+            Self::EventLineTooLong { line, bytes, limit } => {
+                write!(f, "event line {line} has {bytes} bytes, limit is {limit}")
+            }
+            Self::TooManyEvents { limit, got } => {
+                write!(f, "too many events: {got} exceeds limit {limit}")
+            }
+            Self::OutOfMemory => f.write_str("render allocation failed"),
         }
     }
 }
@@ -420,7 +449,15 @@ fn validate_impulse(event: &Impulse, frame_count: u64) -> Result<(), PhysError> 
 pub fn parse_events(text: &str, frame_count: u64) -> Result<Vec<Impulse>, PhysError> {
     let mut events = Vec::new();
     let mut prev: Option<u64> = None;
-    for line in text.lines() {
+    for (i, line) in text.lines().enumerate() {
+        let line_no = i + 1;
+        if line.len() > MAX_EVENT_LINE_BYTES {
+            return Err(PhysError::EventLineTooLong {
+                line: line_no,
+                bytes: line.len(),
+                limit: MAX_EVENT_LINE_BYTES,
+            });
+        }
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -437,6 +474,12 @@ pub fn parse_events(text: &str, frame_count: u64) -> Result<Vec<Impulse>, PhysEr
             }
         }
         prev = Some(event.frame);
+        if events.len() >= MAX_EVENTS {
+            return Err(PhysError::TooManyEvents {
+                limit: MAX_EVENTS,
+                got: events.len() + 1,
+            });
+        }
         events.push(event);
     }
     Ok(events)
@@ -563,12 +606,15 @@ pub fn decode_abi_impulse_v1(bytes: &[u8], frame_count: u64) -> Result<AbiImpuls
 ///
 /// # Errors
 ///
-/// manifest 配置非法、事件字段非法、帧越界或事件未按帧非降序排列。
+/// manifest 配置非法、事件字段非法、帧越界、事件未按帧非降序排列或渲染缓冲区分配失败。
 pub fn render_impulses(manifest: &PhysManifest, events: &[Impulse]) -> Result<Wav, PhysError> {
     validate_manifest_config(manifest)?;
     let len = usize::try_from(manifest.frame_count)
         .map_err(|_| PhysError::InvalidConfig("frame_count"))?;
-    let mut acc = vec![0i64; len];
+    let mut acc = Vec::new();
+    acc.try_reserve_exact(len)
+        .map_err(|_| PhysError::OutOfMemory)?;
+    acc.resize(len, 0i64);
     let mut prev: Option<u64> = None;
     for event in events {
         validate_impulse(event, manifest.frame_count)?;
@@ -584,13 +630,14 @@ pub fn render_impulses(manifest: &PhysManifest, events: &[Impulse]) -> Result<Wa
         let gain = Q31::from_f32(event.energy * REFERENCE_PEAK);
         acc[event.frame as usize] += i64::from(gain.0);
     }
-    let samples = acc
-        .into_iter()
-        .map(|value| {
-            let q = Q31(value.clamp(-i64::from(ONE), i64::from(ONE)) as i32);
-            i16::from(q)
-        })
-        .collect();
+    let mut samples = Vec::new();
+    samples
+        .try_reserve_exact(len)
+        .map_err(|_| PhysError::OutOfMemory)?;
+    for value in acc {
+        let q = Q31(value.clamp(-i64::from(ONE), i64::from(ONE)) as i32);
+        samples.push(i16::from(q));
+    }
     Ok(Wav {
         sample_rate: manifest.sample_rate,
         channels: manifest.channels,

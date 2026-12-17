@@ -9,6 +9,9 @@
 - `Voice { id: u32, priority: u8, state: VoiceState, frames: u64 }`：`priority` 越大越重要，
   `id` 由 `Pool` 单调分配（`next_id` 从 1 开始）。
 - `Pool { max_active, voices, next_id }`：`Pool::new(max_active)` 把 0 钳到 1。
+  Rust 实现额外限制非活跃保留量：总语音数超过 `max_active + MAX_RETAINED_VOICES`
+  （`MAX_RETAINED_VOICES = 4096`）时，在 `start` 前淘汰最旧的 `Stopped`（没有则最旧
+  `Virtual`）语音；`next_id` 到达 `u32::MAX` 后从 1 回绕并跳过仍在使用的 id。
 
 ## 2. 操作语义
 
@@ -71,14 +74,15 @@
 保持需要 id 唯一）；`active_ids_into` 在容量不足时返回错误且没有任何输出缓冲区，容量足够时
 恰好改写前 `activeCount` 个位置为按存储顺序的活跃 id，其余尾部与长度保持不变。
 
-**没有证明**：`Vec` 分配/容量与 Rust `u8`/`u32`/`u64` 溢出、`next_id` 的 32 位回绕、
-原地可变切片写入与 Rust 实现精化（Lean `activeIdsInto` 是纯函数返回新列表，不建模 `&mut [u32]`
+**没有证明**：`Vec` 分配/容量与 Rust `u8`/`u32`/`u64` 溢出、`next_id` 的 32 位回绕与
+`MAX_RETAINED_VOICES` 淘汰策略（Rust 侧已分别用跳过冲突 id 与淘汰最旧非活跃语音加固，
+并加回归测试）、原地可变切片写入与 Rust 实现精化（Lean `activeIdsInto` 是纯函数返回新列表，不建模 `&mut [u32]`
 的别名/原地修改或 panic 边界）、线程安全、渲染行为、优先级调度公平性或音频听感；Rust 实现与
 Lean 模型之间没有精化证明。
 
 ## 5. 测试覆盖
 
-- `crates/yue-voice/src/lib.rs` 单测（9 个）：`active_ids_into` 与 `active_ids` 一致性、容量不足不改缓冲、只改写前缀并保留尾部哨兵、恰好容量与全停止后空缓冲区 `Ok(0)`；以及
+- `crates/yue-voice/src/lib.rs` 单测（11 个，含 `pool_bounds_retained_voices_and_handles_id_wrap` 验证保留上限淘汰与 `u32` id 回绕）：`active_ids_into` 与 `active_ids` 一致性、容量不足不改缓冲、只改写前缀并保留尾部哨兵、恰好容量与全停止后空缓冲区 `Ok(0)`；以及
   `stop`/`revive` 状态、容量、幂等和重复停止边界。
 - `crates/yue-conformance/tests/voice_event.rs`（5 个）：100 组 × 500 次随机操作检查活跃上限、
   抢占只在严格更低优先级且 victim 为 `(priority, id)` 最小者、虚拟化时无低优先级可抢占、

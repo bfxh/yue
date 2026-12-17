@@ -340,6 +340,8 @@ pub enum SignatureError {
     MissingLine,
     /// 末行之后还有多余内容。
     ExtraLine,
+    /// 待签名/验证的清单包含无法安全序列化的 Cue（空名、空白、控制字符、超长行或 Cue 超限）。
+    BadManifest,
 }
 
 impl fmt::Display for SignatureError {
@@ -352,6 +354,7 @@ impl fmt::Display for SignatureError {
             Self::BadTag => f.write_str("bad manifest signature tag"),
             Self::MissingLine => f.write_str("manifest signature is truncated"),
             Self::ExtraLine => f.write_str("manifest signature has trailing content"),
+            Self::BadManifest => f.write_str("manifest cannot be serialized safely"),
         }
     }
 }
@@ -366,8 +369,7 @@ fn valid_key_id(key_id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'/'))
 }
 
-fn signature_message(key_id: &str, manifest: &Manifest) -> Vec<u8> {
-    let canonical = manifest.to_text();
+fn signature_message(key_id: &str, canonical: &str) -> Vec<u8> {
     let mut message =
         Vec::with_capacity(MANIFEST_SIG_DOMAIN.len() + key_id.len() + 1 + canonical.len());
     message.extend_from_slice(MANIFEST_SIG_DOMAIN);
@@ -407,7 +409,10 @@ impl ManifestSignature {
         if !valid_key_id(&key_id) {
             return Err(SignatureError::BadKeyId);
         }
-        let message = signature_message(&key_id, manifest);
+        let canonical = manifest
+            .try_to_text()
+            .map_err(|_| SignatureError::BadManifest)?;
+        let message = signature_message(&key_id, &canonical);
         Ok(Self {
             key_id,
             tag: hmac_sha256(key, &message),
@@ -420,18 +425,36 @@ impl ManifestSignature {
         if key.is_empty() || !valid_key_id(&self.key_id) {
             return false;
         }
-        let message = signature_message(&self.key_id, manifest);
+        let Ok(canonical) = manifest.try_to_text() else {
+            return false;
+        };
+        let message = signature_message(&self.key_id, &canonical);
         verify_hmac_sha256(key, &message, &self.tag)
     }
 
     /// 序列化为三行文本（末尾带换行）。
+    ///
+    /// `key_id` 非法（为空、超长或含空白/控制字符）时返回空串，避免向日志或
+    /// 清单文本注入额外行；需要区分错误时用 [`Self::try_to_text`]。
     #[must_use]
     pub fn to_text(&self) -> String {
-        format!(
+        self.try_to_text().unwrap_or_default()
+    }
+
+    /// 校验 `key_id` 后序列化为三行文本（末尾带换行）。
+    ///
+    /// # Errors
+    ///
+    /// `key_id` 非法时返回 [`SignatureError::BadKeyId`]。
+    pub fn try_to_text(&self) -> Result<String, SignatureError> {
+        if !valid_key_id(&self.key_id) {
+            return Err(SignatureError::BadKeyId);
+        }
+        Ok(format!(
             "{MANIFEST_SIG_HEADER}\nkey-id {}\ntag {}\n",
             self.key_id,
             hex(&self.tag)
-        )
+        ))
     }
 
     /// 解析三行签名文本；未知版本、非法字段与多余内容都拒绝。
@@ -554,13 +577,44 @@ impl Manifest {
     }
 
     /// 序列化成文本。
+    ///
+    /// 先按 [`Self::try_to_text`] 校验；程序化构造的清单若含非法 Cue 名
+    ///（空名、空白、控制字符、超长行）或 Cue 超限，返回空串以避免注入
+    /// 额外行；需要区分错误时用 [`Self::try_to_text`]。
     #[must_use]
     pub fn to_text(&self) -> String {
-        let mut out = String::from("# yue bank v1\n");
-        for c in &self.cues {
-            out.push_str(&format!("cue {} {} {}\n", c.name, hex(&c.hash), c.bytes));
+        self.try_to_text().unwrap_or_default()
+    }
+
+    /// 校验并能安全往返解析地序列化成文本。
+    ///
+    /// # Errors
+    ///
+    /// Cue 数量超过 [`MAX_MANIFEST_CUES`]、Cue 名为空/含空白或控制字符、
+    /// 或单行超过 [`MAX_MANIFEST_LINE_BYTES`] 时返回对应行号的
+    /// [`ManifestError::BadLine`]。
+    pub fn try_to_text(&self) -> Result<String, ManifestError> {
+        if self.cues.len() > MAX_MANIFEST_CUES {
+            return Err(ManifestError::BadLine(MAX_MANIFEST_CUES + 1));
         }
-        out
+        let mut out = String::from("# yue bank v1\n");
+        for (i, c) in self.cues.iter().enumerate() {
+            let line_no = i + 1;
+            if c.name.is_empty()
+                || c.name
+                    .chars()
+                    .any(|ch| ch.is_whitespace() || ch.is_control())
+                || c.name.len() > MAX_MANIFEST_LINE_BYTES
+            {
+                return Err(ManifestError::BadLine(line_no));
+            }
+            let line = format!("cue {} {} {}\n", c.name, hex(&c.hash), c.bytes);
+            if line.len() > MAX_MANIFEST_LINE_BYTES {
+                return Err(ManifestError::BadLine(line_no));
+            }
+            out.push_str(&line);
+        }
+        Ok(out)
     }
 
     /// 不同哈希的数量。
@@ -889,5 +943,44 @@ mod tests {
             SignatureError::ExtraLine
         );
         assert!(!sig.verify(b"", &manifest));
+    }
+
+    #[test]
+    fn manifest_and_signature_serialization_reject_injection() {
+        let h = sha256(b"x");
+        let bad = Manifest {
+            cues: vec![Cue {
+                name: "evil\n# injected".into(),
+                hash: h,
+                bytes: 1,
+            }],
+        };
+        assert_eq!(bad.to_text(), "");
+        assert_eq!(bad.try_to_text(), Err(ManifestError::BadLine(1)));
+        assert_eq!(
+            ManifestSignature::sign("key-1", b"secret", &bad),
+            Err(SignatureError::BadManifest)
+        );
+        let bad_sig = ManifestSignature {
+            key_id: "bad\nkey-id injected".into(),
+            tag: [7u8; HMAC_TAG_LEN],
+        };
+        assert_eq!(bad_sig.to_text(), "");
+        assert_eq!(bad_sig.try_to_text(), Err(SignatureError::BadKeyId));
+        assert!(!bad_sig.verify(b"secret", &Manifest::default()));
+
+        let good = Manifest {
+            cues: vec![Cue {
+                name: "ui/click".into(),
+                hash: h,
+                bytes: 1,
+            }],
+        };
+        let text = good.to_text();
+        assert_eq!(Manifest::parse(&text), Ok(good.clone()));
+        let sig = ManifestSignature::sign("key-1", b"secret", &good).unwrap();
+        assert_eq!(ManifestSignature::parse(&sig.to_text()), Ok(sig.clone()));
+        assert_eq!(sig.try_to_text(), Ok(sig.to_text()));
+        assert!(sig.verify(b"secret", &good));
     }
 }

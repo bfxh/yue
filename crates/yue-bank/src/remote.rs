@@ -598,6 +598,24 @@ struct HttpResponse {
     body: Vec<u8>,
 }
 
+fn is_unsafe_log_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
+fn strict_decimal(text: &str) -> Option<usize> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<usize>().ok()
+}
+
 fn read_head(reader: &mut impl BufRead) -> Result<ResponseHead, RemoteError> {
     let mut buf = Vec::with_capacity(256);
     let mut byte = [0u8; 1];
@@ -622,10 +640,10 @@ fn read_head(reader: &mut impl BufRead) -> Result<ResponseHead, RemoteError> {
         .map_err(|_| RemoteError::Protocol("response headers are not valid UTF-8".into()))?;
     if text
         .split("\r\n")
-        .any(|line| line.chars().any(char::is_control))
+        .any(|line| line.chars().any(is_unsafe_log_char))
     {
         return Err(RemoteError::Protocol(
-            "response headers contain control characters".into(),
+            "response headers contain control/format characters".into(),
         ));
     }
     let mut lines = text.split("\r\n");
@@ -637,10 +655,16 @@ fn read_head(reader: &mut impl BufRead) -> Result<ResponseHead, RemoteError> {
             "unsupported HTTP version: {version}"
         )));
     }
-    let status: u16 = parts
-        .next()
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| RemoteError::Protocol(format!("bad status line: {status_line}")))?;
+    let status_text = parts.next().unwrap_or("");
+    let status: u16 = if status_text.len() == 3 && status_text.bytes().all(|b| b.is_ascii_digit()) {
+        status_text
+            .parse()
+            .map_err(|_| RemoteError::Protocol(format!("bad status line: {status_line}")))?
+    } else {
+        return Err(RemoteError::Protocol(format!(
+            "bad status line: {status_line}"
+        )));
+    };
     let reason = parts.next().unwrap_or("").trim().to_string();
     let mut content_length = None;
     let mut chunked = false;
@@ -653,9 +677,8 @@ fn read_head(reader: &mut impl BufRead) -> Result<ResponseHead, RemoteError> {
             .ok_or_else(|| RemoteError::Protocol(format!("bad header line: {line}")))?;
         let value = value.trim();
         if name.eq_ignore_ascii_case("content-length") {
-            let parsed = value
-                .parse::<usize>()
-                .map_err(|_| RemoteError::Protocol(format!("bad Content-Length: {value}")))?;
+            let parsed = strict_decimal(value)
+                .ok_or_else(|| RemoteError::Protocol(format!("bad Content-Length: {value}")))?;
             if let Some(prev) = content_length {
                 if prev != parsed {
                     return Err(RemoteError::Protocol(
@@ -1291,6 +1314,29 @@ mod tests {
         match err {
             RemoteError::Backend(msg) => assert!(msg.contains("409"), "{msg}"),
             other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn read_head_rejects_lenient_numbers_bidi_and_bad_status() {
+        let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+        assert!(read_head(&mut std::io::Cursor::new(ok.as_slice())).is_ok());
+        let bad_cases: &[&[u8]] = &[
+            b"HTTP/1.1 +200 OK\r\nContent-Length: 0\r\n\r\n",
+            b"HTTP/1.1 20 OK\r\nContent-Length: 0\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: +5\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: -5\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5x\r\n\r\n",
+            b"HTTP/1.1 200 O\xe2\x80\xaeK\r\nContent-Length: 0\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nX-Test: a\xe2\x80\xaeb\r\nContent-Length: 0\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nX-Test: a\xe2\x80\xa8b\r\nContent-Length: 0\r\n\r\n",
+        ];
+        for raw in bad_cases {
+            let result = read_head(&mut std::io::Cursor::new(*raw));
+            assert!(
+                matches!(result, Err(RemoteError::Protocol(_))),
+                "must reject malformed header: {raw:?}"
+            );
         }
     }
 }

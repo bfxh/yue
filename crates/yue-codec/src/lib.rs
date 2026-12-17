@@ -31,9 +31,12 @@ pub use frame::{
 };
 
 use std::fmt;
-use std::fs;
-use std::io::Read;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static WAV_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// WAV 读取允许的最大文件字节数（256 MiB）。
 ///
@@ -75,7 +78,7 @@ impl fmt::Display for CodecError {
             Self::RaggedData => write!(f, "ragged data chunk"),
             Self::BadMagic => write!(f, "bad RLE magic"),
             Self::BadLength => write!(f, "bad RLE length"),
-            Self::OutOfMemory => write!(f, "RLE output allocation failed"),
+            Self::OutOfMemory => write!(f, "output allocation failed"),
             Self::TooLarge => write!(f, "data exceeds size limits"),
             Self::Io(e) => write!(f, "io error: {e}"),
         }
@@ -186,7 +189,7 @@ pub fn read_wav(path: impl AsRef<Path>) -> Result<Wav, CodecError> {
                 bytes[body + 7],
             ]);
             let bits = u16::from_le_bytes([bytes[body + 14], bytes[body + 15]]);
-            if tag != 1 || bits != 16 || !(1..=2).contains(&channels) {
+            if tag != 1 || bits != 16 || !(1..=2).contains(&channels) || rate == 0 {
                 return Err(CodecError::Unsupported);
             }
             fmt = Some((channels, bits, rate));
@@ -258,7 +261,65 @@ pub fn write_wav(path: impl AsRef<Path>, wav: &Wav) -> Result<(), CodecError> {
     for &s in &wav.samples {
         out.extend_from_slice(&s.to_le_bytes());
     }
-    fs::write(path, out).map_err(|e| CodecError::Io(e.to_string()))
+    write_atomic(path.as_ref(), &out).map_err(|e| CodecError::Io(e.to_string()))
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let mut tmp = None;
+    let mut file = None;
+    for _ in 0..8 {
+        let mut name = std::ffi::OsString::from(".");
+        name.push(file_name);
+        name.push(format!(
+            ".yue-{}-{}.tmp",
+            std::process::id(),
+            WAV_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let candidate = parent.join(name);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(handle) => {
+                tmp = Some(candidate);
+                file = Some(handle);
+                break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    let tmp = tmp.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate temporary WAV file",
+        )
+    })?;
+    let mut file = file.ok_or_else(|| io::Error::other("could not allocate temporary WAV file"))?;
+    let result = file
+        .write_all(bytes)
+        .and_then(|_| file.flush())
+        .and_then(|_| {
+            #[cfg(windows)]
+            {
+                if path.exists() {
+                    let _ = fs::remove_file(path);
+                }
+            }
+            fs::rename(&tmp, path)
+        });
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// RLE 编码：`YRL1 | count(u32) | (run(u16), value(i16))*`。
@@ -547,5 +608,32 @@ mod tests {
             xs,
             "two legal 65535 runs must decode"
         );
+    }
+
+    #[test]
+    fn wav_writer_replaces_target_and_rejects_zero_sample_rate_on_read() {
+        let dir = std::env::temp_dir().join(format!("yue-test-{}-wav-atomic", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.wav");
+        fs::write(&path, b"old-content").unwrap();
+        let wav = Wav {
+            sample_rate: 48_000,
+            channels: 1,
+            samples: vec![0, 1, -1],
+        };
+        write_wav(&path, &wav).unwrap();
+        assert_eq!(read_wav(&path).unwrap(), wav);
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries.len(), 1);
+
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[24..28].copy_from_slice(&0u32.to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(read_wav(&path), Err(CodecError::Unsupported));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
