@@ -4,9 +4,10 @@
 
 use yue_codec::lossy_wire::{
     check_packet_len, encode_header, encode_prefix, read_header, LossyHeader, LOSSY_HEADER_BYTES,
-    LOSSY_MAGIC, LOSSY_OFFSET_CRC, LOSSY_OFFSET_FORMAT, LOSSY_OFFSET_FRAME_INDEX,
-    LOSSY_OFFSET_MAGIC, LOSSY_OFFSET_PAYLOAD_LEN, LOSSY_OFFSET_RESERVED, LOSSY_OFFSET_SAMPLES,
-    LOSSY_OFFSET_SAMPLE_RATE, LOSSY_OFFSET_VERSION, LOSSY_PREFIX_BYTES, LOSSY_VERSION,
+    LOSSY_MAGIC, LOSSY_OFFSET_CHANNELS, LOSSY_OFFSET_CRC, LOSSY_OFFSET_FORMAT,
+    LOSSY_OFFSET_FRAME_INDEX, LOSSY_OFFSET_MAGIC, LOSSY_OFFSET_PAYLOAD_LEN, LOSSY_OFFSET_RESERVED,
+    LOSSY_OFFSET_SAMPLES, LOSSY_OFFSET_SAMPLE_RATE, LOSSY_OFFSET_VERSION, LOSSY_PREFIX_BYTES,
+    LOSSY_VERSION,
 };
 use yue_codec::{
     FrameConfig, FrameDecoder, FrameEncoder, FrameError, ImaAdpcmBackend, LossyDecoder,
@@ -270,4 +271,149 @@ fn wire_check_packet_len_pure_table() {
             got: usize::MAX
         })
     );
+}
+
+fn decode_error(cfg: FrameConfig, packet: &[u8]) -> FrameError {
+    let mut dec = LossyDecoder::new(cfg, ImaAdpcmBackend::new(cfg).unwrap()).unwrap();
+    let mut out = vec![0x05A5i16; 32];
+    let err = dec.decode_into(packet, &mut out).unwrap_err();
+    assert!(out.iter().all(|&x| x == 0x05A5));
+    assert_eq!(dec.expected_index(), 0);
+    err
+}
+
+#[test]
+fn wire_read_header_length_precheck_precedes_every_field() {
+    for len in 0..LOSSY_HEADER_BYTES {
+        for fill in [0x00u8, 0xFF, 0x59] {
+            let bytes = vec![fill; len];
+            assert_eq!(
+                read_header(&bytes),
+                Err(FrameError::Truncated {
+                    expected: LOSSY_HEADER_BYTES,
+                    got: len
+                })
+            );
+        }
+    }
+
+    let mut nearly = vec![0xFFu8; LOSSY_HEADER_BYTES - 1];
+    nearly[..4].copy_from_slice(b"NOPE");
+    assert_eq!(
+        read_header(&nearly),
+        Err(FrameError::Truncated {
+            expected: LOSSY_HEADER_BYTES,
+            got: LOSSY_HEADER_BYTES - 1
+        })
+    );
+
+    let raw = [0xFFu8; LOSSY_HEADER_BYTES];
+    let header = read_header(&raw).unwrap();
+    assert_eq!(header.magic, [0xFF; 4]);
+    assert_eq!(header.version, 0xFF);
+    assert_eq!(header.format, 0xFF);
+    assert_eq!(header.channels, 0xFF);
+    assert_eq!(header.reserved, 0xFF);
+    assert_eq!(header.sample_rate, u32::MAX);
+    assert_eq!(header.samples_per_channel, u16::MAX);
+    assert_eq!(header.frame_index, u32::MAX);
+    assert_eq!(header.payload_len, u32::MAX);
+    assert_eq!(header.crc32, u32::MAX);
+}
+
+#[test]
+fn wire_validation_full_order_short_circuits_first_error() {
+    let cfg = cfg_stereo();
+    let base = make_packet();
+    let total = base.len();
+
+    let mut magic_first = base.clone();
+    magic_first[LOSSY_OFFSET_MAGIC] ^= 0xFF;
+    magic_first[LOSSY_OFFSET_VERSION] = 9;
+    magic_first[LOSSY_OFFSET_FORMAT] = 7;
+    magic_first[LOSSY_OFFSET_RESERVED] = 3;
+    magic_first[LOSSY_OFFSET_CHANNELS] = 1;
+    magic_first[LOSSY_OFFSET_CRC] ^= 0xFF;
+    assert_eq!(decode_error(cfg, &magic_first), FrameError::BadMagic);
+
+    let mut version_first = base.clone();
+    version_first[LOSSY_OFFSET_VERSION] = 9;
+    version_first[LOSSY_OFFSET_FORMAT] = 7;
+    version_first[LOSSY_OFFSET_RESERVED] = 3;
+    version_first[LOSSY_OFFSET_CHANNELS] = 1;
+    version_first[LOSSY_OFFSET_CRC] ^= 0xFF;
+    assert_eq!(decode_error(cfg, &version_first), FrameError::BadVersion(9));
+
+    let mut format_first = base.clone();
+    format_first[LOSSY_OFFSET_FORMAT] = 7;
+    format_first[LOSSY_OFFSET_RESERVED] = 3;
+    format_first[LOSSY_OFFSET_CHANNELS] = 1;
+    format_first[LOSSY_OFFSET_CRC] ^= 0xFF;
+    assert_eq!(decode_error(cfg, &format_first), FrameError::BadFormat(7));
+
+    let mut reserved_first = base.clone();
+    reserved_first[LOSSY_OFFSET_RESERVED] = 3;
+    reserved_first[LOSSY_OFFSET_CHANNELS] = 1;
+    reserved_first[LOSSY_OFFSET_CRC] ^= 0xFF;
+    assert_eq!(
+        decode_error(cfg, &reserved_first),
+        FrameError::BadReserved(3)
+    );
+
+    let mut config_first = base.clone();
+    config_first[LOSSY_OFFSET_CHANNELS] = 1;
+    config_first[LOSSY_OFFSET_CRC] ^= 0xFF;
+    config_first.truncate(LOSSY_HEADER_BYTES);
+    assert_eq!(decode_error(cfg, &config_first), FrameError::ConfigMismatch);
+
+    let mut truncated_first = base.clone();
+    truncated_first[LOSSY_OFFSET_CRC] ^= 0xFF;
+    truncated_first.truncate(total - 1);
+    assert_eq!(
+        decode_error(cfg, &truncated_first),
+        FrameError::Truncated {
+            expected: total,
+            got: total - 1
+        }
+    );
+
+    let mut trailing_first = base.clone();
+    trailing_first[LOSSY_OFFSET_CRC] ^= 0xFF;
+    trailing_first.push(0);
+    assert_eq!(
+        decode_error(cfg, &trailing_first),
+        FrameError::TrailingBytes {
+            expected: total,
+            got: total + 1
+        }
+    );
+
+    let mut bad_crc = base;
+    bad_crc[LOSSY_OFFSET_CRC] ^= 0xFF;
+    let expected_crc = read_header(&bad_crc).unwrap().crc32;
+    match decode_error(cfg, &bad_crc) {
+        FrameError::BadCrc { expected, got } => {
+            assert_eq!(expected, expected_crc);
+            assert_ne!(got, expected);
+        }
+        other => panic!("expected BadCrc, got {other:?}"),
+    }
+}
+
+#[test]
+fn wire_config_mismatch_covers_all_three_components() {
+    let cfg = cfg_stereo();
+    let packet = make_packet();
+    let alternatives = [
+        FrameConfig::new(48_000, 1, 8).unwrap(),
+        FrameConfig::new(24_000, 2, 8).unwrap(),
+        FrameConfig::new(48_000, 2, 16).unwrap(),
+    ];
+    for alt in alternatives {
+        assert_eq!(
+            decode_error(alt, &packet),
+            FrameError::ConfigMismatch,
+            "config {alt:?} must mismatch packet {cfg:?}"
+        );
+    }
 }
