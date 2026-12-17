@@ -114,15 +114,17 @@ Lean 模块 `proofs/Yue/Adpcm.lean`（5 条定理）：
 - `nextStepIndex_le_max`：当前步长索引 `≤ 88` 时，下一索引仍 `≤ 88`（下界由 `Nat` 保证）。
 - `nextStepIndex_zero_low` / `nextStepIndex_max_high`：索引 0 遇负增量钳在 0、索引 88 遇正增量钳在 88。
 
-Lean 模块 `proofs/Yue/Wire.lean`（28 条定理）：
+Lean 模块 `proofs/Yue/Wire.lean`（54 条定理）：
 
 - `fromLE_leBytesAux_lt`、`fromLE_leBytesAux_two` / `fromLE_leBytesAux_four`：任意 `x < 256^n` 的 `n` 字节小端往返，以及 16/32 位特例。
 - `leBytesAux_length` / `beBytesAux_length`：小端与大端字节表长度恰为 `n`。
 - `fromLE_append` / `fromBE_append` / `fromBE_reverse` / `fromBE_beBytesAux_lt`：小端/大端拼接权重与高低位反转恒等式，以及大端往返。
-- `takeN_append_length` / `dropN_append_length` / `takeFieldLE_leBytes_concat` / `takeFieldBE_beBytes_concat`：切下字段后剩余字节还原，切回小端/大端字段值。
+- `takeN_append_length` / `dropN_append_length` / `takeN_length_of_le` / `dropN_length`：切片与原表长度关系。
+- `takeFieldLE_leBytes_concat` / `takeFieldBE_beBytes_concat` / `takeFieldLE_none_iff` / `takeFieldBE_none_iff` / `takeFieldLE_some_of_le` / `takeFieldBE_some_of_le` / `takeFieldLE_some_length` / `takeFieldBE_some_length`：切字段成功/失败条件与剩余长度精化。
 - `decodeFieldsLE_encode` / `decodeFieldsBE_encode`：所有值小于 `256^宽度` 时字段串编解码逐字段还原。
-- `yla1_prefix_widths_sum` / `yla1_prefix_bytes_eq` / `yla1_header_bytes_eq`：字段宽度和 22、前缀 22、固定头部总长 26。
-- `encodeFieldsLE_length`：字段串编码长度等于各字段宽度之和。
+- `decodeFieldsLE_isSome_iff` / `decodeFieldsBE_isSome_iff` / `decodeFieldsLE_none_of_length_ne` / `decodeFieldsBE_none_of_length_ne` / `decodeFieldsLE_none_of_short` / `decodeFieldsLE_none_of_long` / `decodeFieldsBE_none_of_short` / `decodeFieldsBE_none_of_long` / `decodeFieldsLE_some_spec` / `decodeFieldsBE_some_spec`：字段流解码成功当且仅当字节数恰等于宽度和（截断与尾随字节均拒绝），成功时输出值个数等于字段个数。
+- `yla1_prefix_widths_sum` / `yla1_prefix_bytes_eq` / `yla1_header_bytes_eq` / `yla1_header_widths_sum` / `yla1_header_bytes_eq_widths_sum`：字段宽度和 22、前缀 22、固定头部总长 26 及字段宽度和一致。
+- `encodeFieldsLE_length` / `fieldOffsets_length` / `yla1_prefix_offsets_eq` / `yla1_header_offsets_eq` / `parseYla1Header_none_of_short` / `parseYla1Header_isSome_iff` / `parseYla1Header_encode`：字段串编码长度、偏移列表长度与 YLA1 前缀/头部累计偏移，以及 26 字节长度预检与头部逐字段还原。
 - `abiV1_widths_sum` / `abiV1_bytes_eq` / `abiV1_offsets_eq`：C1 64 字节结构体字段宽度和 64、累计偏移 `[0,4,8,16,28,40,44,48,52,64]`。
 - `abiV1_decode_encode` / `abiV1_encode_length`：9 个 C1 字段按宽度小端串接后逐字段还原，合法字段串长度恰为 64。
 - `leBytesAux_zero` / `fromLE_replicate_zero` / `fromLE_eq_zero_iff` / `leBytesAux_eq_zero_iff`：零值字节编码为全零、全零字节还原为零、每字节 `< 256` 时小端还原为零当且仅当全零（模型 `reserved0`/`reserved1` 全零校验）。
@@ -137,5 +139,5 @@ Lean 模块 `proofs/Yue/Wire.lean`（28 条定理）：
 - `crates/yue-codec/src/{adapter_tests.rs,lossy_wire.rs,external.rs}` 合计 20 个单测 + 1 个 doctest。
 - `crates/yue-conformance/tests/frame_adapter.rs`（5 个）：4 组独立 Python 参考实现生成的 golden 码流与解码 PCM 逐字节对拍；全部 60 组 Opus 类配置三帧正弦往返（含压缩比与 SNR 下限）；跨帧状态连续性；丢包+字节篡改隔离；后端错误码/输出长度/`UnsupportedConfig` 映射与无副作用。
 - `crates/yue-conformance/tests/frame_adapter_wire.rs`（6 个）：硬编码 26 字节头布局对拍、边界字段组合往返、头部每个字节 × 3 种掩码篡改全部拒绝且不改输出、所有截断长度与尾随字节精确错误、校验顺序优先级与 `u32::MAX` 载荷长度拒绝、`check_packet_len` 纯函数边界表。
-- `crates/yue-conformance/tests/wire_fields.rs`（3 个）：1..=4 字节宽度大端/小端与反转往返；200 组随机字段串 LE/BE 编解码往返及截断/尾随拒绝；`encode_header` 26 字节与手写 `YLA1` 字段 LE 拼接逐字节一致并解析复核。
+- `crates/yue-conformance/tests/wire_fields.rs`（5 个）：1..=4 字节宽度大端/小端与反转往返；200 组随机字段串 LE/BE 编解码往返及截断/尾随拒绝；`encode_header` 26 字节与手写 `YLA1` 字段 LE 拼接逐字节一致并解析复核；300 组随机宽度/字节下小端与大端字段流仅当字节数等于宽度和时接受（截断/尾随均拒绝）；100 组随机 26 字节头逐长度 0..25 返回 `Truncated`、逐字段按文档偏移读取且尾随字节不影响头部解析。
 - `crates/yue-conformance/tests/external_backend.rs`（2 个，仅测试用 `Raw16LeBackend` 示例，不引第三方）：格式号 200 多帧往返与 `YLA1` 字段/序号/载荷检查；不支持配置拒绝与工厂返回不匹配 format/config 时 `ConfigMismatch`。
