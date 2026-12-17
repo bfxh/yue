@@ -73,6 +73,6 @@ fn mix_slice_into(contribs: &[Contribution<'_>], start: usize, out: &mut [i32]) 
 - `satAdd_comm`：饱和加法可交换。
 - `busSum_bounds`：任意长度列表经 `satAdd` 折叠后仍在范围内。
 
-`proofs/Yue/Acc.lean` 补实际 `i64` 累加器的安全模型（8 条）：`rawGain_bounds` 与 `gainQ_eq_raw` 说明合法输入范围内 `gainQ` 等于未削波商 `(a*g + 2^29) / 2^30`（对应 Rust 算术右移）；`sumQ_bounds`/`sumQ_fits_64`/`sumQ_in_i64`/`mix_i64_headroom` 说明最多 64 路贡献时累加器绝对值不超过 `64 * ONE = 2^36`，严格落在 `i64` 两端范围内。它不建模 Rust `i64` 溢出语义、`Vec` 实现或 `mix_into` 校验精化。
+`proofs/Yue/Acc.lean` 补实际 `i64` 累加器、出口输出界与 `mix_into` 的纯函数校验/写入模型（34 条）：`rawGain_bounds` 与 `gainQ_eq_raw` 说明合法输入范围内 `gainQ` 等于未削波商 `(a*g + 2^29) / 2^30`（对应 Rust 算术右移）；`sumQ_bounds`/`sumQ_fits_64`/`sumQ_in_i64`/`mix_i64_headroom` 说明最多 64 路贡献时累加器绝对值不超过 `64 * ONE = 2^36`，严格落在 `i64` 两端范围内；`gainTermAt_bounds`/`mixAccAt_fits_64`/`mixAccAt_in_i64`/`mixOutAt_bounds` 把同一界落到逐槽位置并证明出口一次 `clip` 后输出恒在 `[-ONE, ONE]`；`Contrib`/`MixError`/`validateFrom`/`validateM` 与 `validateFrom_none_iff`/`validateM_none_iff`/`validateM_too_many`/`validateFrom_*_error` 建模路数上限优先与逐条 `id → gain → samples` 短路；`writeSlots`/`mixIntoModel` 与 `writeSlots_*`/`mixIntoModel_*` 建模校验失败时不产生输出、成功时输出长度保持且第 `t` 槽等于 `mixOutAt cs t`。
 
-Lean 模型是"逐路饱和相加"（每加一路就钳一次），Rust 实现是"全部 `i64` 累加后钳一次"。两者**不是**同一个函数：前者用于证明"最终输出有界"的弱不变量，后者用于保真。`Yue.Acc` 只补后者 `i64` 累加不溢出的整数界，不改变"未做逐位精化"的结论。这个差异在 [`../proofs/THEOREMS.md`](../proofs/THEOREMS.md) 的"模型与实现差异"一节明确列出，不假装是精化关系。
+Lean 的 `Yue.Mix` 模型是"逐路饱和相加"（每加一路就钳一次），Rust 实现是"全部 `i64` 累加后钳一次"。两者**不是**同一个函数：前者用于证明"最终输出有界"的弱不变量，后者用于保真。`Yue.Acc` 的 `mixOutAt`/`mixIntoModel` 已在整数列表模型上补"先累加、出口一次 `clip`"与校验/写入语义，但仍不建模 Rust `i64` 溢出语义、`Vec`/切片/`usize`/`u32`、排序分配、原地别名或逐位精化。这个差异在 [`../proofs/THEOREMS.md`](../proofs/THEOREMS.md) 的"模型与实现差异"一节明确列出，不假装是精化关系。
