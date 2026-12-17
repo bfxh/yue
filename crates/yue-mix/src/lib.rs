@@ -372,6 +372,36 @@ mod tests {
     }
 
     #[test]
+    fn gain_terms_and_accumulator_fit_i64_at_max_voices() {
+        let mut state: u32 = 0x9E37_79B9;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let span = 2 * ONE as u32 + 1;
+        for _ in 0..500 {
+            let x = (next() % span) as i32 - ONE;
+            let g = (next() % span) as i32 - ONE;
+            let raw = i64::from(x) * i64::from(g) + (1 << 29);
+            let term = raw >> 30;
+            assert!((-i64::from(ONE)..=i64::from(ONE)).contains(&term));
+            assert_eq!(term, raw.div_euclid(1 << 30));
+        }
+        // 64 路满幅同号：累加器为 64 * ONE = 2^36，远小于 i64 上限，出口饱和到 ONE。
+        let xs = [ONE];
+        let cs: Vec<Contribution<'_>> = (0..MAX_VOICES as u32).map(|i| v(i, ONE, &xs)).collect();
+        let mut out = [0];
+        assert_eq!(mix_into(&cs, &mut out), Ok(()));
+        assert_eq!(out, [ONE]);
+        let worst = MAX_VOICES as i64 * i64::from(ONE);
+        assert_eq!(worst, 1i64 << 36);
+        assert!(worst < i64::MAX / 2);
+        assert!(-worst > i64::MIN / 2);
+    }
+
+    #[test]
     fn short_contribution_is_padded_with_silence() {
         let out = mix(&[v(1, ONE, &[ONE])], 4);
         assert_eq!(out, vec![ONE, 0, 0, 0]);
