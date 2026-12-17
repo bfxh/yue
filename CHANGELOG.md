@@ -6,6 +6,10 @@
 
 ### 新增
 
+- Lean：新增 `Yue/Voice.lean`（29 条定理）——语音池容量上限、严格更低优先级抢占、`pickVictim` 选键 `(priority, id)` 最小且不抢占同/更高优先级、被抢占者标为停止、虚拟化时无低优先级可抢占、`markStopped` 计数与 id 保持，以及 `start` 同时保持容量、id 唯一、id 新鲜三个不变量（`start_invariants`）；全工程 **16 个模块、141 条定理**（`proofs/README.md` 补第 20 条踩坑记录）。
+- `yue-voice`：新增 `Pool::active_ids_into(&mut [u32]) -> Result<usize, usize>` 零堆分配活跃 id 查询：先检查容量，不足时返回 `Err(needed)` 且不修改缓冲区；成功时按存储顺序写入并返回写入数量。
+- 测试：`yue-voice` 新增 1 个单测（`active_ids_into` 成功/容量不足不改缓冲，共 7 个），`yue-conformance/tests/voice_event.rs` 新增 1 个随机性质测试（100 组 × 500 次操作检查抢占仅在严格更低优先级、victim 为 `(priority, id)` 最小者、虚拟化时无低优先级、`active_ids_into` 与 `active_ids` 一致及容量不足不改写，共 3 个）；全仓共 **243 个 `#[test]`**（16 个一致性套件）。
+- 规范：新增 `docs/specs/VOICE.md`（语音池状态、操作、6 条不变量、Lean 模型 29 条定理与边界、测试覆盖）；同步 `docs/proofs/THEOREMS.md`、`proofs/README.md`、`docs/positioning/SCOPE.md` 与 `README.md`。
 - Lean：`Yue/Wire.lean` 扩展至 28 条定理——新增 C1 64 字节 ABI 布局模型：`encodeFieldsLE_length`、`abiV1Widths = [4,4,8,12,12,4,4,4,12]` 宽度和 64、`abiV1Bytes`、`fieldOffsets abiV1Widths = [0,4,8,16,28,40,44,48,52,64]`、`abiV1_decode_encode`（逐字段还原）、`abiV1_encode_length`、`leBytesAux_zero`、`fromLE_replicate_zero`、`fromLE_eq_zero_iff`、`leBytesAux_eq_zero_iff`（`reserved0`/`reserved1` 全零判定）；全工程 15 个模块、112 条定理（`proofs/README.md` 补第 19 条踩坑记录）。
 - `yue-phys`：公开 `ABI_OFFSET_VERSION`/`ABI_OFFSET_FLAGS`/`ABI_OFFSET_FRAME`/`ABI_OFFSET_POSITION`/`ABI_OFFSET_NORMAL`/`ABI_OFFSET_ENERGY`/`ABI_OFFSET_MATERIAL_ID`/`ABI_OFFSET_RESERVED0`/`ABI_OFFSET_RESERVED1` 与 `ABI_FIELD_WIDTHS: [usize; 9] = [4,4,8,12,12,4,4,4,12]`，`decode_abi_impulse_v1` 改用常量定位各字段与保留区（错误变体与优先级不变）。
 - 测试：`yue-conformance` 新增 `tests/phys_abi.rs`（4 个性质测试：偏移常量与 Lean 模型 `fieldOffsets` 一致、逐字段在其文档偏移处解码、拒绝分支覆盖全部畸形类别、拒绝优先级符合文档顺序）；全仓共 241 个 `#[test]`（16 个一致性套件）。
