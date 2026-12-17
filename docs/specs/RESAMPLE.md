@@ -31,6 +31,9 @@
   `sin_pi(x)`（只使用 IEEE-754 基本四则运算与 `floor`/`round`）。这样系数生成不依赖平台数学库；
   但跨平台的 IEEE-754 严格一致性没有 Lean 证明，只作为实现约定记录在此。
 - 构造阶段会分配系数表 `Vec<i32>` 和环形历史 `Vec<i32>`；`process_into` / `flush_into` 不分配。
+- 公开预检接口：`Resampler::plan_default(up, down)` 校验并返回约分后的 `(up, down, half_len)`，
+  `Resampler::default_work_samples(up, down)` 返回默认配置下系数表与环形历史合计占用的 `i32`
+  样本数；两者都不分配系数表，供图执行器在分配前做资源记账。
 
 ## 3. 流式执行与缓冲语义
 
@@ -60,7 +63,7 @@
 
 ## 5. 测试覆盖
 
-`crates/yue-resample/src/lib.rs` 12 个单元测试：
+`crates/yue-resample/src/lib.rs` 13 个单元测试：
 
 - 比例校验/约分、`48000/44100 -> 160/147`、默认抽头与前瞻；
 - 各相位 Q31 系数和恰好为 `ONE`，零相位系数关于中心对称；
@@ -72,7 +75,8 @@
 - 输入短于前瞻时不产出，达到前瞻后立即产出；
 - 1/2 下采样对输入 Nyquist 交替音（0.5 cycle/input）的峰值抑制到 `< ONE/100`；
 - 2x 上采样低频正弦的峰值/RMS 保持在合理范围；
-- 脉冲响应有限且不越界。
+- 脉冲响应有限且不越界；
+- `plan_default` / `default_work_samples` 与 `new` 的约分比例、默认抽头数和分配合计一致。
 
 `crates/yue-conformance/tests/resample_stream.rs`：固定种子随机化测试，遍历 `up,down ∈ 1..=6`
 全部 36 组比例，随机抽头数、随机 Q31 输入和随机分块，验证分块输出与整块输出逐样本一致，
@@ -111,5 +115,8 @@
    一次分配，`process_block` 不堆分配。
 4. 预检错误仍不推进执行器状态；FIR 配置错误在 `compile_exec_with_resampling` /
    `prepare_with_resampling` 阶段返回。
+5. 每条 FIR 边的 `Resampler` 系数表与环形历史都计入 `Executor` 的 `MAX_WORK_SAMPLES` 预算；
+   编译期使用 `plan_default` 不分配系数表，`prepare_with_resampling` 在构造前用
+   `default_work_samples` 记账，超限返回 `ExecError::ResourceLimit`。
 
 未改变默认 `compile_exec` / `Executor::prepare` 的零阶保持输出。

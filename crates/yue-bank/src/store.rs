@@ -44,6 +44,8 @@ pub enum StoreError {
     InvalidObjectName(PathBuf),
     /// 对象路径存在但不是普通文件（例如符号链接、目录或设备）。
     NotRegularFile(PathBuf),
+    /// 应为真实目录的路径是符号链接或非目录。
+    NotDirectory(PathBuf),
 }
 
 impl fmt::Display for StoreError {
@@ -71,6 +73,9 @@ impl fmt::Display for StoreError {
             }
             Self::NotRegularFile(p) => {
                 write!(f, "object path is not a regular file: {}", p.display())
+            }
+            Self::NotDirectory(p) => {
+                write!(f, "path is not a real directory: {}", p.display())
             }
         }
     }
@@ -108,6 +113,8 @@ impl LocalStore {
         let root = root.as_ref().to_path_buf();
         fs::create_dir_all(root.join("objects"))?;
         fs::create_dir_all(root.join("tmp"))?;
+        require_real_dir(&root.join("objects"))?;
+        require_real_dir(&root.join("tmp"))?;
         Ok(Self { root })
     }
 
@@ -126,7 +133,11 @@ impl LocalStore {
 
     /// 对象文件是否存在（只接受普通文件，不跟随符号链接，不校验内容）。
     pub fn contains(&self, hash: &[u8; 32]) -> Result<bool, StoreError> {
-        is_regular_file(&self.object_path(hash))
+        let path = self.object_path(hash);
+        if !self.check_object_dirs(&path)? {
+            return Ok(false);
+        }
+        is_regular_file(&path)
     }
 
     /// 写入字节并返回其哈希；同一内容重复写入只保留一个对象。
@@ -136,7 +147,7 @@ impl LocalStore {
     pub fn put(&self, bytes: &[u8]) -> Result<[u8; 32], StoreError> {
         let hash = sha256(bytes);
         let path = self.object_path(&hash);
-        if is_regular_file(&path)? {
+        if self.check_object_dirs(&path)? && is_regular_file(&path)? {
             let _ = self.read_verified(&hash)?;
             return Ok(hash);
         }
@@ -144,7 +155,9 @@ impl LocalStore {
         let parent = path.parent().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "object path has no parent")
         })?;
+        require_real_dir(&self.root.join("objects"))?;
         fs::create_dir_all(parent)?;
+        require_real_dir(parent)?;
 
         let id = hex(&hash);
         let (tmp, mut file) = self.create_temp(&id)?;
@@ -198,8 +211,10 @@ impl LocalStore {
     /// 任何不符合 `objects/xx/<62 位小写十六进制>` 的条目（例如遗留临时文件、
     /// 错层文件、符号链接）都会返回 `StoreError::InvalidObjectName`。
     pub fn verify_all(&self) -> Result<Vec<StoredObject>, StoreError> {
+        let objects = self.root.join("objects");
+        require_real_dir(&objects)?;
         let mut out = Vec::new();
-        for shard in fs::read_dir(self.root.join("objects"))? {
+        for shard in fs::read_dir(&objects)? {
             let shard = shard?;
             let shard_path = shard.path();
             let shard_name = shard.file_name();
@@ -238,7 +253,7 @@ impl LocalStore {
 
     fn read_verified(&self, hash: &[u8; 32]) -> Result<(Vec<u8>, u64), StoreError> {
         let path = self.object_path(hash);
-        if !is_regular_file(&path)? {
+        if !self.check_object_dirs(&path)? || !is_regular_file(&path)? {
             return Err(StoreError::NotFound(*hash));
         }
         match fs::read(&path) {
@@ -258,8 +273,27 @@ impl LocalStore {
         }
     }
 
+    fn check_object_dirs(&self, path: &Path) -> Result<bool, StoreError> {
+        match fs::symlink_metadata(self.root.join("objects")) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Err(StoreError::NotDirectory(self.root.join("objects"))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.into()),
+        }
+        let Some(parent) = path.parent() else {
+            return Ok(false);
+        };
+        match fs::symlink_metadata(parent) {
+            Ok(meta) if meta.is_dir() => Ok(true),
+            Ok(_) => Err(StoreError::NotDirectory(parent.to_path_buf())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     fn create_temp(&self, id: &str) -> Result<(PathBuf, File), StoreError> {
         let tmp_dir = self.root.join("tmp");
+        require_real_dir(&tmp_dir)?;
         let pid = std::process::id();
         for _ in 0..64 {
             let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -274,6 +308,14 @@ impl LocalStore {
             io::ErrorKind::AlreadyExists,
             "could not allocate temporary object file",
         )))
+    }
+}
+
+fn require_real_dir(path: &Path) -> Result<(), StoreError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(StoreError::NotDirectory(path.to_path_buf())),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -519,6 +561,60 @@ mod tests {
         assert!(matches!(
             store.verify_all(),
             Err(StoreError::InvalidObjectName(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn store_rejects_symlink_directories() {
+        use std::os::unix::fs::symlink;
+
+        let root = TempRoot::new("dirsymlink");
+        let outside = root.path.join("outside");
+        fs::create_dir(&outside).unwrap();
+        symlink(&outside, root.path.join("objects")).unwrap();
+        assert!(matches!(
+            LocalStore::open(&root.path),
+            Err(StoreError::NotDirectory(_))
+        ));
+
+        let root2 = TempRoot::new("shardsymlink");
+        let store = LocalStore::open(&root2.path).unwrap();
+        let outside2 = root2.path.join("outside2");
+        fs::create_dir(&outside2).unwrap();
+        let bytes = b"shard escape payload";
+        let hash = sha256(bytes);
+        let id = hex(&hash);
+        let shard = root2.path.join("objects").join(&id[..2]);
+        symlink(&outside2, &shard).unwrap();
+        assert!(matches!(store.put(bytes), Err(StoreError::NotDirectory(_))));
+        assert!(!outside2.join(&id[2..]).exists());
+
+        let root3 = TempRoot::new("tmpsymlink");
+        let store3 = LocalStore::open(&root3.path).unwrap();
+        let outside3 = root3.path.join("outside3");
+        fs::create_dir(&outside3).unwrap();
+        fs::remove_dir(root3.path.join("tmp")).unwrap();
+        symlink(&outside3, root3.path.join("tmp")).unwrap();
+        assert!(matches!(
+            store3.put(b"tmp escape payload"),
+            Err(StoreError::NotDirectory(_))
+        ));
+        assert_eq!(fs::read_dir(&outside3).unwrap().count(), 0);
+
+        let root4 = TempRoot::new("verifyobjsymlink");
+        let store4 = LocalStore::open(&root4.path).unwrap();
+        let outside4 = root4.path.join("outside4");
+        fs::create_dir(&outside4).unwrap();
+        fs::remove_dir(root4.path.join("objects")).unwrap();
+        symlink(&outside4, root4.path.join("objects")).unwrap();
+        assert!(matches!(
+            store4.verify_all(),
+            Err(StoreError::NotDirectory(_))
+        ));
+        assert!(matches!(
+            store4.contains(&[0u8; 32]),
+            Err(StoreError::NotDirectory(_))
         ));
     }
 }

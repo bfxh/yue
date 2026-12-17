@@ -172,23 +172,68 @@ pub struct Resampler {
     flushed: bool,
 }
 
+fn validate_default_plan(up: u32, down: u32) -> Result<(u32, u32, usize), ResampleError> {
+    if up == 0 || down == 0 {
+        return Err(ResampleError::ZeroRatio);
+    }
+    let g = gcd(up, down);
+    let u = up / g;
+    let d = down / g;
+    if u > MAX_PHASES {
+        return Err(ResampleError::RatioTooLarge { up: u, down: d });
+    }
+    let half = default_half(u, d);
+    let taps = half
+        .checked_mul(2)
+        .and_then(|x| x.checked_add(1))
+        .ok_or(ResampleError::PositionOverflow)?;
+    let count = (u as usize)
+        .checked_mul(taps)
+        .ok_or(ResampleError::PositionOverflow)?;
+    if count > MAX_COEFFICIENTS {
+        return Err(ResampleError::CoefficientsTooLarge { count });
+    }
+    Ok((u, d, half))
+}
+
 impl Resampler {
+    /// 校验默认抽头配置并返回约分后的 `(up, down, half_len)`，不分配系数表。
+    ///
+    /// # Errors
+    ///
+    /// 比例为 0、约分后 `up > MAX_PHASES` 或默认系数表超过
+    /// [`MAX_COEFFICIENTS`] 时返回 [`ResampleError`]。
+    pub fn plan_default(up: u32, down: u32) -> Result<(u32, u32, usize), ResampleError> {
+        validate_default_plan(up, down)
+    }
+
+    /// 默认配置下系数表与环形历史缓冲合计占用的 `i32` 样本数（不分配）。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Resampler::plan_default`]。
+    pub fn default_work_samples(up: u32, down: u32) -> Result<usize, ResampleError> {
+        let (u, _, half) = validate_default_plan(up, down)?;
+        let taps = half
+            .checked_mul(2)
+            .and_then(|x| x.checked_add(1))
+            .ok_or(ResampleError::PositionOverflow)?;
+        let coeffs = (u as usize)
+            .checked_mul(taps)
+            .ok_or(ResampleError::PositionOverflow)?;
+        coeffs
+            .checked_add(taps)
+            .ok_or(ResampleError::PositionOverflow)
+    }
+
     /// 用默认单边抽头数构造：`half_len = min(128, 16 * max(1, ceil(down/up)))`。
     ///
     /// # Errors
     ///
     /// 比例为 0、约分后 `up > MAX_PHASES`、系数表过大时返回 [`ResampleError`]。
     pub fn new(up: u32, down: u32) -> Result<Self, ResampleError> {
-        if up == 0 || down == 0 {
-            return Err(ResampleError::ZeroRatio);
-        }
-        let g = gcd(up, down);
-        let u = up / g;
-        let d = down / g;
-        if u > MAX_PHASES {
-            return Err(ResampleError::RatioTooLarge { up: u, down: d });
-        }
-        Self::with_half_len_reduced(u, d, default_half(u, d))
+        let (u, d, half) = validate_default_plan(up, down)?;
+        Self::with_half_len_reduced(u, d, half)
     }
 
     /// 指定单边抽头数构造（总抽头 `2*half_len+1`）。
@@ -593,6 +638,25 @@ mod tests {
             got.extend_from_slice(&tail[..n]);
             assert_eq!(got, whole_out, "ratio {up}/{down}");
         }
+    }
+
+    #[test]
+    fn default_plan_and_work_samples_match_constructor() {
+        assert_eq!(Resampler::plan_default(0, 1), Err(ResampleError::ZeroRatio));
+        let (up, down, half) = Resampler::plan_default(4096, 2).unwrap();
+        assert_eq!((up, down, half), (2048, 1, 16));
+        let work = Resampler::default_work_samples(4096, 2).unwrap();
+        assert_eq!(work, 2048 * 33 + 33);
+        let (up, down, half) = Resampler::plan_default(2047, 1_000_000).unwrap();
+        assert_eq!((up, down, half), (2047, 1_000_000, 128));
+        assert_eq!(
+            Resampler::default_work_samples(2047, 1_000_000).unwrap(),
+            2047 * 257 + 257
+        );
+        let rs = Resampler::new(2047, 1_000_000).unwrap();
+        assert_eq!(rs.up(), up);
+        assert_eq!(rs.down(), down);
+        assert_eq!(rs.half_len(), half);
     }
 
     #[test]

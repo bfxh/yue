@@ -17,9 +17,9 @@
 | --- | --- | --- |
 | 畸形 WAV（越界 chunk、超大帧数、头部溢出） | `read_wav` / `write_wav` | 严格边界检查，chunk 结束偏移与长度计算用 `checked_add`；`write_wav` 校验声道数/采样率并用 checked 算术限制 RIFF/u32 长度与 `byte_rate`（`Unsupported`/`TooLarge`），错误返回 `CodecError`，不 panic、不写部分文件。整文件读入内存，M0 未设大小上限（已知缺口） |
 | 清单注入（重复 hash、坏行、非十六进制、非 ASCII 边界） | `Manifest::parse` | 逐行校验 64 hex，`parse_hex` 按字节解析而非 UTF-8 字符串切片，非 ASCII 输入安全返回 `None`；未知关键字/坏行返回 `BadLine`/`BadHash`；不 panic。M0 未设行长上限（已知缺口） |
-| 资源耗尽（巨大 `len` 传给混音、超大 WAV、图预分配放大） | `mix(contribs, len)` / `read_wav` / `Executor::prepare*` | 图执行器限制 `max_base_block ≤ MAX_BASE_BLOCK = 65536`，并把全部工作缓冲/延迟线/FIR 暂存合计限制在 `MAX_WORK_SAMPLES = 16_777_216` 样本（超限返回 `InvalidBlockSize`/`ResourceLimit`）；调用方仍负责 `mix(contribs, len)` 的 `len` 合理性；M0 的 WAV 读取无大小上限（已知缺口） |
+| 资源耗尽（巨大 `len` 传给混音、超大 WAV、图预分配放大、多条 FIR 边重采样器系数表叠加） | `mix(contribs, len)` / `read_wav` / `Executor::prepare*` / `compile_exec_with_resampling` | 图执行器限制 `max_base_block ≤ MAX_BASE_BLOCK = 65536`，并把节点缓冲、延迟线、边暂存、FIR `fresh`/`pending` 以及每条 FIR 边的 `Resampler` 系数表与环形历史合计限制在 `MAX_WORK_SAMPLES = 16_777_216` 样本（分配前记账；超限返回 `InvalidBlockSize`/`ResourceLimit`）；图编译计划用不分配系数表的 `Resampler::plan_default`；调用方仍负责 `mix(contribs, len)` 的 `len` 合理性；M0 的 WAV 读取无大小上限（已知缺口） |
 | 整数溢出 | Q31/gain/混音/时间换算 | `i64` 中间值 + 出口 clamp；`saturating_add`；`Rational::new` 与 `Tempo` 换算改用 `i128`/`u128` 并显式处理可表示范围；测试覆盖极值 |
-| 本地 CAS 符号链接/非普通文件 | `LocalStore::contains/get/put` | 用 `symlink_metadata` 拒绝符号链接、目录、设备等非普通对象文件（`NotRegularFile`），不读取/覆盖链接目标；`verify_all` 仍拒绝对象目录中的符号链接条目。CAS 根目录本身视为本地受信任路径 |
+| 本地 CAS 符号链接/非普通文件 | `LocalStore::open/contains/get/put/verify_all` | 用 `symlink_metadata` 拒绝符号链接、目录、设备等非普通对象文件（`NotRegularFile`）；`objects/`、`objects/<xx>/` 与 `tmp/` 必须是真实目录（`NotDirectory`），不跟随目录符号链接在根目录外读写；`verify_all` 仍拒绝对象目录中的符号链接条目。CAS 根目录本身视为本地受信任路径 |
 | SHA-256 实现错误 | `yue-bank` | NIST 三组向量 + 空串/长串测试 |
 | 供应链 | Cargo 依赖 | 零运行时依赖；`Cargo.lock` 只含本仓库成员 |
 | 恶意物理事件与深层 JSON | C0 manifest / JSONL | 契约要求拒绝 NaN/Inf、越界 frame、重复字段与非单位法线；手写 JSON 解析器限制嵌套深度 `MAX_JSON_DEPTH = 64`，超限返回 `JsonTooDeep`，防止递归栈溢出 |
@@ -39,6 +39,8 @@
 
 ## 已修复记录
 
+- 2026-12-18：`yue-graph` FIR 执行器在 `prepare_with_resampling` 中为每条异速率边分配的 `Resampler` 系数表与环形历史未计入 `MAX_WORK_SAMPLES`，多条边可叠出数 GB 内存；现于构造前精确记账（`Resampler::default_work_samples`），超限返回 `ExecError::ResourceLimit`，并让编译期 `fir_edge_plan` 使用不分配系数表的 `Resampler::plan_default`。
+- 2026-12-18：`yue-bank::LocalStore` 只拒绝对象文件本身的符号链接，`objects/`、`objects/<xx>/`、`tmp/` 被替换为符号链接时仍可把读写引到根目录外；现用 `symlink_metadata` 校验目录为真实目录，违反时返回 `StoreError::NotDirectory`。
 - 2026-12-18：`yue-graph` 执行器 `prepare` 只检查整数转换溢出，未限制 `max_base_block`、节点速率比与 `latency`/PDC 延迟线分配，小图可请求数 GB 工作缓冲或延迟线；新增 `MAX_BASE_BLOCK = 65536`、`MAX_WORK_SAMPLES = 16_777_216` 与 `ExecError::ResourceLimit`，在分配前统一记账拒绝。
 - 2026-12-18：`yue-time` 在 `Rational::new(i64::MIN, ...)` 的 `.abs()`/符号翻转、`Tempo::bar_of_sample(0, ...)`、`sample_at` 零速度以及极端 `i128` 乘除会 panic；改用 `i128`/`u128` checked 运算并对不可表示有理数明确 panic、对退化/溢出换算返回 0/`u64::MAX`。
 - 2026-12-18：`yue-bank::LocalStore` 的 `contains/get/put` 会跟随对象路径上的符号链接（如指向 `/dev/zero` 或外部文件）；改为 `symlink_metadata` 只接受普通文件，新增 `StoreError::NotRegularFile`。

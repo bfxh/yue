@@ -363,16 +363,12 @@ fn fir_edge_plan(src: Rate, dst: Rate) -> Result<Option<FirEdgePlan>, ResampleEr
             down: u32::try_from(down64).unwrap_or(u32::MAX),
         });
     }
-    let resampler = Resampler::new(up64 as u32, down64 as u32)?;
-    let half = resampler.latency_input_samples();
-    let delay_dst = ceil_ratio(
-        (half as u128) * u128::from(resampler.up()),
-        u128::from(resampler.down()),
-    )
-    .ok_or(ResampleError::PositionOverflow)?;
+    let (up, down, half) = Resampler::plan_default(up64 as u32, down64 as u32)?;
+    let delay_dst = ceil_ratio((half as u128) * u128::from(up), u128::from(down))
+        .ok_or(ResampleError::PositionOverflow)?;
     Ok(Some(FirEdgePlan {
-        up: resampler.up(),
-        down: resampler.down(),
+        up,
+        down,
         delay_dst,
     }))
 }
@@ -762,6 +758,13 @@ impl Executor {
                         }
                     })?;
                     if let Some(plan) = plan {
+                        let resampler_work = Resampler::default_work_samples(plan.up, plan.down)
+                            .map_err(|error| ExecError::Resample {
+                                node: orig_i,
+                                input: orig[src_rank],
+                                error,
+                            })?;
+                        charge_work(&mut total_work, resampler_work, orig_i)?;
                         let resampler = Resampler::new(plan.up, plan.down).map_err(|error| {
                             ExecError::Resample {
                                 node: orig_i,
@@ -1342,6 +1345,41 @@ mod tests {
             Executor::prepare(&many, 0, MAX_BASE_BLOCK),
             Err(ExecError::ResourceLimit { .. })
         ));
+    }
+
+    #[test]
+    fn fir_resampler_coefficients_are_charged_to_work_budget() {
+        let mut nodes = vec![ExecNode::source("s", Rate::BASE)];
+        for i in 0..125 {
+            nodes.push(ExecNode::mix(format!("bus{i}"), Rate::BASE, vec![0]));
+        }
+        nodes.push(ExecNode::mix(
+            "fir",
+            Rate::new(2047, 1_000_000).unwrap(),
+            vec![0],
+        ));
+        let master = nodes.len() - 1;
+        assert!(matches!(
+            Executor::prepare_with_resampling(
+                &nodes,
+                master,
+                MAX_BASE_BLOCK,
+                ResampleMode::PolyphaseFir
+            ),
+            Err(ExecError::ResourceLimit { .. })
+        ));
+        // 单个重采样器仍在预算内，且编译期计划不再分配系数表。
+        let pair = [
+            ExecNode::source("s", Rate::BASE),
+            ExecNode::mix("fir", Rate::new(2047, 1_000_000).unwrap(), vec![0]),
+        ];
+        assert!(Executor::prepare_with_resampling(
+            &pair,
+            1,
+            MAX_BASE_BLOCK,
+            ResampleMode::PolyphaseFir
+        )
+        .is_ok());
     }
 
     #[test]

@@ -19,6 +19,9 @@
   长度不对的目录名/文件名）在 `verify_all` 中报 `StoreError::InvalidObjectName`。
 - `contains` / `get` / `put` 只接受对象文件本身是普通文件：符号链接、目录、设备等非普通
   文件返回 `StoreError::NotRegularFile(path)`，不跟随链接读取或覆盖目标。
+- `objects/`、`objects/<xx>/` 与 `tmp/` 必须是真实目录：`open`、`contains`/`get`/`put`、
+  临时文件创建与 `verify_all` 都会用 `symlink_metadata` 检查，遇到目录符号链接或非目录条目
+  返回 `StoreError::NotDirectory(path)`，避免把读写引到 CAS 根目录外。
 - 空字节是合法对象，哈希为
   `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`。
 
@@ -53,7 +56,7 @@
 - 单进程多线程、以及同机进程间对同一内容的并发写入，依赖“完整暂存 + 原子改名”；
   不保证并发 `verify_all` 与 `put` 之间的目录快照一致。
 - 除 `StoreError` 中的 `NotFound` / `Corrupt` / `SizeMismatch` / `InvalidObjectName` /
-  `NotRegularFile` 外，文件系统错误统一包在 `StoreError::Io`。
+  `NotRegularFile` / `NotDirectory` 外，文件系统错误统一包在 `StoreError::Io`。
 - 没有锁、没有引用计数、没有垃圾回收；删除对象只能直接操作文件系统（当前不提供 API）。
 
 ## 与其他组件的边界
