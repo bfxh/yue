@@ -62,10 +62,15 @@ impl Biquad {
     }
 
     /// 冲激响应前 `n` 个样本。
+    ///
+    /// 分配 `n` 个 `f64` 失败（含 `n` 过大导致容量溢出）时返回空向量而不 panic。
     #[must_use]
     pub fn impulse_response(&self, n: usize) -> Vec<f64> {
+        let mut out = Vec::new();
+        if out.try_reserve_exact(n).is_err() {
+            return out;
+        }
         let mut state = State::default();
-        let mut out = Vec::with_capacity(n);
         for i in 0..n {
             let x = if i == 0 { 1.0 } else { 0.0 };
             out.push(self.process(&mut state, x));
@@ -183,6 +188,12 @@ mod tests {
             f.process(1.0);
         }
         assert!((f.y - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn impulse_response_handles_unallocatable_length_without_panicking() {
+        assert!(Biquad::identity().impulse_response(usize::MAX).is_empty());
+        assert_eq!(Biquad::identity().impulse_response(3), vec![1.0, 0.0, 0.0]);
     }
 
     #[test]

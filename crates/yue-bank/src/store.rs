@@ -9,11 +9,11 @@
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::{hex, parse_hex, sha256, Manifest};
+use crate::{hex, parse_hex, sha256, Manifest, Sha256};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -148,7 +148,7 @@ impl LocalStore {
         let hash = sha256(bytes);
         let path = self.object_path(&hash);
         if self.check_object_dirs(&path)? && is_regular_file(&path)? {
-            let _ = self.read_verified(&hash)?;
+            let _ = self.verify_path_stream(&path, &hash)?;
             return Ok(hash);
         }
 
@@ -184,17 +184,21 @@ impl LocalStore {
         Ok(bytes)
     }
 
-    /// 校验对象并返回其字节数。
+    /// 校验对象并返回其字节数（流式计算 SHA-256，不把整个对象读入内存）。
     pub fn verify_object(&self, hash: &[u8; 32]) -> Result<u64, StoreError> {
-        let (_, bytes) = self.read_verified(hash)?;
-        Ok(bytes)
+        let path = self.object_path(hash);
+        if !self.check_object_dirs(&path)? || !is_regular_file(&path)? {
+            return Err(StoreError::NotFound(*hash));
+        }
+        self.verify_path_stream(&path, hash)
     }
 
     /// 校验清单里的每个 Cue：对象存在、内容哈希正确、字节数与清单一致。
+    ///
+    /// 逐个对象流式校验，不分配与对象等大的缓冲区。
     pub fn verify_manifest(&self, manifest: &Manifest) -> Result<(), StoreError> {
         for cue in &manifest.cues {
-            let bytes = self.get(&cue.hash)?;
-            let actual = bytes.len() as u64;
+            let actual = self.verify_object(&cue.hash)?;
             if actual != cue.bytes {
                 return Err(StoreError::SizeMismatch {
                     hash: cue.hash,
@@ -240,15 +244,47 @@ impl LocalStore {
                 full.push_str(name_str);
                 let hash =
                     parse_hex(&full).ok_or_else(|| StoreError::InvalidObjectName(path.clone()))?;
-                let bytes = self.get(&hash)?;
-                out.push(StoredObject {
-                    hash,
-                    bytes: bytes.len() as u64,
-                });
+                let bytes = self.verify_object(&hash)?;
+                out.push(StoredObject { hash, bytes });
             }
         }
         out.sort_by_key(|o| o.hash);
         Ok(out)
+    }
+
+    fn verify_path_stream(&self, path: &Path, hash: &[u8; 32]) -> Result<u64, StoreError> {
+        let mut file = match File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(StoreError::NotFound(*hash))
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(StoreError::NotRegularFile(path.to_path_buf()));
+        }
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        let mut len = 0u64;
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            len = len.checked_add(n as u64).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "object length overflow")
+            })?;
+        }
+        let actual = hasher.finalize();
+        if actual != *hash {
+            return Err(StoreError::Corrupt {
+                expected: *hash,
+                actual,
+            });
+        }
+        Ok(len)
     }
 
     fn read_verified(&self, hash: &[u8; 32]) -> Result<(Vec<u8>, u64), StoreError> {
@@ -256,21 +292,37 @@ impl LocalStore {
         if !self.check_object_dirs(&path)? || !is_regular_file(&path)? {
             return Err(StoreError::NotFound(*hash));
         }
-        match fs::read(&path) {
-            Ok(bytes) => {
-                let actual = sha256(&bytes);
-                if actual != *hash {
-                    return Err(StoreError::Corrupt {
-                        expected: *hash,
-                        actual,
-                    });
-                }
-                let len = bytes.len() as u64;
-                Ok((bytes, len))
+        let mut file = match File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(StoreError::NotFound(*hash))
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(StoreError::NotFound(*hash)),
-            Err(e) => Err(e.into()),
+            Err(e) => return Err(e.into()),
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(StoreError::NotRegularFile(path));
         }
+        let initial = usize::try_from(meta.len()).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, "object does not fit in memory")
+        })?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(initial)
+            .map_err(|_| io::Error::new(io::ErrorKind::OutOfMemory, "object allocation failed"))?;
+        file.read_to_end(&mut bytes).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => StoreError::NotFound(*hash),
+            _ => StoreError::Io(e),
+        })?;
+        let actual = sha256(&bytes);
+        if actual != *hash {
+            return Err(StoreError::Corrupt {
+                expected: *hash,
+                actual,
+            });
+        }
+        let len = bytes.len() as u64;
+        Ok((bytes, len))
     }
 
     fn check_object_dirs(&self, path: &Path) -> Result<bool, StoreError> {
@@ -508,6 +560,37 @@ mod tests {
             store.verify_all(),
             Err(StoreError::InvalidObjectName(p)) if p == stray
         ));
+    }
+
+    #[test]
+    fn store_verify_streams_sparse_objects_and_checks_manifest_and_all() {
+        use crate::Cue;
+        let dir = TempRoot::new("verify-stream");
+        let store = LocalStore::open(&dir.path).unwrap();
+        let len = 8 * 1024 * 1024u64;
+        let mut hasher = Sha256::new();
+        let chunk = vec![0u8; 64 * 1024];
+        for _ in 0..(len as usize / chunk.len()) {
+            hasher.update(&chunk);
+        }
+        let hash = hasher.finalize();
+        let path = store.object_path(&hash);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = File::create(&path).unwrap();
+        file.set_len(len).unwrap();
+        assert_eq!(store.verify_object(&hash).unwrap(), len);
+        assert_eq!(
+            store.verify_all().unwrap(),
+            vec![StoredObject { hash, bytes: len }]
+        );
+        let manifest = Manifest {
+            cues: vec![Cue {
+                name: "sparse".into(),
+                hash,
+                bytes: len,
+            }],
+        };
+        store.verify_manifest(&manifest).unwrap();
     }
 
     #[test]

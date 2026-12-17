@@ -203,10 +203,14 @@ pub fn read_wav(path: impl AsRef<Path>) -> Result<Wav, CodecError> {
     if raw.len() % (usize::from(channels) * 2) != 0 {
         return Err(CodecError::RaggedData);
     }
-    let samples = raw
-        .chunks_exact(2)
-        .map(|c| i16::from_le_bytes([c[0], c[1]]))
-        .collect();
+    let sample_count = raw.len() / 2;
+    let mut samples = Vec::new();
+    samples
+        .try_reserve_exact(sample_count)
+        .map_err(|_| CodecError::OutOfMemory)?;
+    for c in raw.chunks_exact(2) {
+        samples.push(i16::from_le_bytes([c[0], c[1]]));
+    }
     Ok(Wav {
         sample_rate,
         channels,
@@ -235,7 +239,9 @@ pub fn write_wav(path: impl AsRef<Path>, wav: &Wav) -> Result<(), CodecError> {
         .and_then(|v| u32::try_from(v).ok())
         .ok_or(CodecError::TooLarge)?;
     let block_align = wav.channels.checked_mul(2).ok_or(CodecError::TooLarge)?;
-    let mut out = Vec::with_capacity(capacity);
+    let mut out = Vec::new();
+    out.try_reserve_exact(capacity)
+        .map_err(|_| CodecError::OutOfMemory)?;
     out.extend_from_slice(b"RIFF");
     out.extend_from_slice(&riff_len_u32.to_le_bytes());
     out.extend_from_slice(b"WAVE");

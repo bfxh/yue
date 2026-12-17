@@ -42,8 +42,8 @@
 
 - `get(hash)`：读取对象并重新计算 SHA-256；不信任文件名。缺文件返回 `NotFound(hash)`，
   字节不符返回 `Corrupt { expected: hash, actual }`。
-- `verify_object(hash)`：同上，返回字节数。
-- `verify_manifest(manifest)`：对清单每条 Cue 调用 `get`，再核对 `Cue::bytes`；
+- `verify_object(hash)`：流式读取文件并重算 SHA-256，返回字节数，不把整个对象读入内存。
+- `verify_manifest(manifest)`：对清单每条 Cue 调用 `verify_object`（流式校验），再核对 `Cue::bytes`；
   哈希错报 `Corrupt`，缺失报 `NotFound`，字节数不符报 `SizeMismatch`。
 - `verify_all()`：扫描 `objects/`，校验每一个对象，按哈希升序返回 `StoredObject { hash, bytes }`。
 
