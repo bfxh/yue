@@ -114,7 +114,7 @@ Lean 模块 `proofs/Yue/Adpcm.lean`（5 条定理）：
 - `nextStepIndex_le_max`：当前步长索引 `≤ 88` 时，下一索引仍 `≤ 88`（下界由 `Nat` 保证）。
 - `nextStepIndex_zero_low` / `nextStepIndex_max_high`：索引 0 遇负增量钳在 0、索引 88 遇正增量钳在 88。
 
-Lean 模块 `proofs/Yue/Wire.lean`（54 条定理）：
+Lean 模块 `proofs/Yue/Wire.lean`（82 条定理）：
 
 - `fromLE_leBytesAux_lt`、`fromLE_leBytesAux_two` / `fromLE_leBytesAux_four`：任意 `x < 256^n` 的 `n` 字节小端往返，以及 16/32 位特例。
 - `leBytesAux_length` / `beBytesAux_length`：小端与大端字节表长度恰为 `n`。
@@ -128,8 +128,14 @@ Lean 模块 `proofs/Yue/Wire.lean`（54 条定理）：
 - `abiV1_widths_sum` / `abiV1_bytes_eq` / `abiV1_offsets_eq`：C1 64 字节结构体字段宽度和 64、累计偏移 `[0,4,8,16,28,40,44,48,52,64]`。
 - `abiV1_decode_encode` / `abiV1_encode_length`：9 个 C1 字段按宽度小端串接后逐字段还原，合法字段串长度恰为 64。
 - `leBytesAux_zero` / `fromLE_replicate_zero` / `fromLE_eq_zero_iff` / `leBytesAux_eq_zero_iff`：零值字节编码为全零、全零字节还原为零、每字节 `< 256` 时小端还原为零当且仅当全零（模型 `reserved0`/`reserved1` 全零校验）。
+- `parseWireHeader_error_of_short` / `parseWireHeader_ok_of_ge` / `parseWireHeader_isOk_iff`：`read_header` 的模型——输入短于 26 字节时精确返回 `Truncated 26 len`，至少 26 字节必成功解析出 `WireHeader`。
+- `validateHeader_bad_magic` / `validateHeader_bad_version` / `validateHeader_bad_format` / `validateHeader_bad_reserved` / `validateHeader_bad_config` / `validateHeader_none_iff`：头部字段按 magic → version → format → reserved → config 短路，各自返回带实际值的错误变体；通过当且仅当魔数、版本、格式、保留字节与三项配置全部合法。
+- `checkCrc_none_iff` / `checkCrc_some_of_ne`：CRC 相等判定模型（相等返回 `none`，不等返回 `BadCrc expected actual`；不计算 CRC32）。
+- `checkPacketLen_overflow_truncated` / `checkPacketLen_short_truncated` / `checkPacketLen_long_trailing` / `checkPacketLen_ok` / `checkPacketLen_ok_iff`：`check_packet_len` 的模型——`maxWord` 抽象平台 `usize` 上限，溢出/偏短返回精确 `Truncated`、偏长返回精确 `TrailingBytes`、恰等返回 `26 + payload_len`。
+- `validatePacket_*_priority`（magic/version/format/reserved/config/truncated/trailing）、`validatePacket_bad_crc`、`validatePacket_ok_of_all`、`validatePacket_ok_iff`：完整校验顺序模型——头部字段 → 长度（溢出/截断/尾随）→ CRC，以及成功充要条件。
+- `parseAndValidate_short_truncated` / `parseAndValidate_isOk_iff`：`read_header` 长度预检先于所有字段校验；串联校验成功当且仅当头部解析与完整校验都成功。
 
-**没有证明**：完整 `u8` 数组布局与 Rust `Vec`/切片实现精化、`to_le_bytes`/`from_le_bytes` 逐位精化、CRC32 多项式与检错性质、错误预检无副作用与错误优先级、外部工厂实现、IMA 预测器/步长表的数值误差界、音频失真或 SNR、`i16` 饱和路径，以及任何 Opus 位流性质。
+**没有证明**：完整 `u8` 数组布局与 Rust `Vec`/切片实现精化、`to_le_bytes`/`from_le_bytes` 逐位精化、CRC32 多项式与检错性质、Rust `parse_packet`/`decode_into` 的无副作用精化（校验顺序与错误变体已有上述整数模型）、外部工厂实现、IMA 预测器/步长表的数值误差界、音频失真或 SNR、`i16` 饱和路径，以及任何 Opus 位流性质。
 
 ## 7. 测试覆盖
 
@@ -138,6 +144,6 @@ Lean 模块 `proofs/Yue/Wire.lean`（54 条定理）：
 - `crates/yue-codec/src/external.rs` 单测（5 个，仅 `--all-features`）：外部格式区间边界、工厂打开编解码端并用格式号 200 往返、工厂不支持/非法配置预检、返回实例格式不符拒绝、`Box` 后端逐方法委托；另有一个 `# Example` doctest（最小 `ByteBackend` + 工厂，验证输出包头的格式号）。
 - `crates/yue-codec/src/{adapter_tests.rs,lossy_wire.rs,external.rs}` 合计 20 个单测 + 1 个 doctest。
 - `crates/yue-conformance/tests/frame_adapter.rs`（5 个）：4 组独立 Python 参考实现生成的 golden 码流与解码 PCM 逐字节对拍；全部 60 组 Opus 类配置三帧正弦往返（含压缩比与 SNR 下限）；跨帧状态连续性；丢包+字节篡改隔离；后端错误码/输出长度/`UnsupportedConfig` 映射与无副作用。
-- `crates/yue-conformance/tests/frame_adapter_wire.rs`（6 个）：硬编码 26 字节头布局对拍、边界字段组合往返、头部每个字节 × 3 种掩码篡改全部拒绝且不改输出、所有截断长度与尾随字节精确错误、校验顺序优先级与 `u32::MAX` 载荷长度拒绝、`check_packet_len` 纯函数边界表。
+- `crates/yue-conformance/tests/frame_adapter_wire.rs`（9 个）：硬编码 26 字节头布局对拍、边界字段组合往返、头部每个字节 × 3 种掩码篡改全部拒绝且不改输出、所有截断长度与尾随字节精确错误、校验顺序优先级与 `u32::MAX` 载荷长度拒绝、`check_packet_len` 纯函数边界表、`read_header` 逐长度 0..25 先于字段校验返回精确 `Truncated` 且 26 字节畸形头可读出原始字段、`magic → version → format → reserved → config → 长度 → CRC` 完整逐级短路（含 `BadCrc` 期望/实际值）、三类配置字段不一致均返回 `ConfigMismatch`。
 - `crates/yue-conformance/tests/wire_fields.rs`（5 个）：1..=4 字节宽度大端/小端与反转往返；200 组随机字段串 LE/BE 编解码往返及截断/尾随拒绝；`encode_header` 26 字节与手写 `YLA1` 字段 LE 拼接逐字节一致并解析复核；300 组随机宽度/字节下小端与大端字段流仅当字节数等于宽度和时接受（截断/尾随均拒绝）；100 组随机 26 字节头逐长度 0..25 返回 `Truncated`、逐字段按文档偏移读取且尾随字节不影响头部解析。
 - `crates/yue-conformance/tests/external_backend.rs`（2 个，仅测试用 `Raw16LeBackend` 示例，不引第三方）：格式号 200 多帧往返与 `YLA1` 字段/序号/载荷检查；不支持配置拒绝与工厂返回不匹配 format/config 时 `ConfigMismatch`。
