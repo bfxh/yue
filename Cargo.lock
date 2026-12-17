@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "yue-abi"
+version = "0.1.0"
+dependencies = [
+ "yue-phys",
+]
+
+[[package]]
 name = "yue-bank"
 version = "0.1.0"
 
@@ -14,7 +21,12 @@ dependencies = [
  "yue-codec",
  "yue-core",
  "yue-doctor",
+ "yue-fft",
+ "yue-graph",
+ "yue-mix",
  "yue-phys",
+ "yue-resample",
+ "yue-voice",
 ]
 
 [[package]]

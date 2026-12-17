@@ -18,6 +18,8 @@ pub mod adapter;
 pub mod external;
 pub mod frame;
 pub mod lossy_wire;
+#[cfg(feature = "external-backend")]
+pub mod opus;
 
 pub use adapter::{
     BackendError, ImaAdpcmBackend, LossyBackend, LossyDecoder, LossyEncoder,

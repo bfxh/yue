@@ -1,0 +1,25 @@
+[package]
+name = "yue-abi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "乐（yue）C1 脉冲字节 ABI 的安全 C 导出（仅 FFI 边界允许 no_mangle 属性，无 unsafe 块）"
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+correctness = "deny"
+suspicious = "deny"
+perf = "warn"
+style = "warn"
+
+[dependencies]
+yue-phys = { path = "../yue-phys" }

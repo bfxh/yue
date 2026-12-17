@@ -1,4 +1,4 @@
-.PHONY: check fmt clippy test doc policy proofs clean
+.PHONY: check fmt clippy test doc policy proofs bench clean
 
 check: fmt clippy test doc policy proofs
 
@@ -20,6 +20,10 @@ policy:
 proofs:
 	cd proofs && lake build
 
+bench:
+	cargo run --release -p yue-cli --bin yue-bench > bench.json
+	python3 scripts/check_bench.py bench.json
+
 clean:
 	cargo clean
-	rm -rf proofs/.lake
+	rm -rf proofs/.lake bench.json

@@ -1365,4 +1365,113 @@ theorem activeIdsInto_zero (vs : List Voice) (buf : List Nat) (hzero : activeCou
   rw [hdrop] at hres
   simpa [hzero] using hres
 
+
+/-! ## Rust 保留上限淘汰与 id 回绕的离散模型 -/
+
+/-- 非活跃（`Virtual`/`Stopped`）语音计数。 -/
+def retainedCount : List Voice → Nat
+  | [] => 0
+  | v :: vs =>
+      (match v.state with | .active => 0 | _ => 1) + retainedCount vs
+
+/-- 删除列表中第一条非活跃语音（对应 Rust 淘汰最旧保留语音的前半段）。 -/
+def dropFirstRetained : List Voice → Option (List Voice)
+  | [] => none
+  | v :: vs =>
+      if v.state = .active then
+        match dropFirstRetained vs with
+        | none => none
+        | some rest => some (v :: rest)
+      else some vs
+
+/-- 删除一条非活跃语音不改变活跃计数。 -/
+theorem activeCount_dropFirstRetained (vs rest : List Voice)
+    (h : dropFirstRetained vs = some rest) : activeCount rest = activeCount vs := by
+  induction vs generalizing rest with
+  | nil => simp [dropFirstRetained] at h
+  | cons v vs ih =>
+      by_cases hv : v.state = .active
+      · simp only [dropFirstRetained, hv, ite_true] at h
+        cases hd : dropFirstRetained vs with
+        | none => simp [hd] at h
+        | some tail =>
+            simp [hd] at h
+            subst h
+            have ht := ih tail hd
+            simp [activeCount, hv, voiceActive, ht]
+      · simp only [dropFirstRetained, hv, ite_false] at h
+        simp only [Option.some.injEq] at h
+        subst h
+        simp [activeCount, voiceActive]
+
+/-- 删除一条非活跃语音使非活跃计数恰好减一。 -/
+theorem retainedCount_dropFirstRetained (vs rest : List Voice)
+    (h : dropFirstRetained vs = some rest) : retainedCount rest + 1 = retainedCount vs := by
+  induction vs generalizing rest with
+  | nil => simp [dropFirstRetained] at h
+  | cons v vs ih =>
+      by_cases hv : v.state = .active
+      · simp only [dropFirstRetained, hv, ite_true] at h
+        cases hd : dropFirstRetained vs with
+        | none => simp [hd] at h
+        | some tail =>
+            simp [hd] at h
+            subst h
+            have ht := ih tail hd
+            simp only [retainedCount, hv]
+            omega
+      · simp only [dropFirstRetained, hv, ite_false] at h
+        simp only [Option.some.injEq] at h
+        subst h
+        simp only [retainedCount]
+        omega
+
+/-- 存在保留语音时，`dropFirstRetained` 必定返回某个更短的列表。 -/
+theorem dropFirstRetained_exists (vs : List Voice) (h : 0 < retainedCount vs) :
+    ∃ rest, dropFirstRetained vs = some rest := by
+  induction vs with
+  | nil => simp [retainedCount] at h
+  | cons v vs ih =>
+      by_cases hv : v.state = .active
+      · simp only [retainedCount, hv, ite_true, Nat.zero_add] at h
+        obtain ⟨rest, hr⟩ := ih h
+        simp only [dropFirstRetained, hv, ite_true, hr]
+        exact ⟨v :: rest, rfl⟩
+      · simp only [dropFirstRetained, hv, ite_false]
+        exact ⟨vs, rfl⟩
+
+/-- 从 `candidate` 起在 `fuel` 个候选内扫描未被占用的 id。 -/
+def scanUnused (candidate : Nat) (used : List Nat) : Nat → Option Nat
+  | 0 => none
+  | fuel + 1 =>
+      if candidate ∈ used then scanUnused (candidate + 1) used fuel
+      else some candidate
+
+/-- 扫描返回的 id 一定不在已用列表中。 -/
+theorem scanUnused_some_not_mem (candidate fuel id : Nat) (used : List Nat)
+    (h : scanUnused candidate used fuel = some id) : id ∉ used := by
+  induction fuel generalizing candidate with
+  | zero => simp [scanUnused] at h
+  | succ fuel ih =>
+      simp only [scanUnused] at h
+      split at h
+      · rename_i hmem
+        exact ih (candidate + 1) h
+      · rename_i hnot
+        simp at h
+        subst h
+        exact hnot
+
+/-- 候选空闲时一次扫描直接返回该候选（对应 id 跳过已用后的命中）。 -/
+theorem scanUnused_some_head (candidate fuel : Nat) (used : List Nat)
+    (h : candidate ∉ used) :
+    scanUnused candidate used (fuel + 1) = some candidate := by
+  simp [scanUnused, h]
+
+/-- 候选被占用时扫描前进到下一个候选。 -/
+theorem scanUnused_step (candidate fuel : Nat) (used : List Nat)
+    (h : candidate ∈ used) :
+    scanUnused candidate used (fuel + 1) = scanUnused (candidate + 1) used fuel := by
+  simp [scanUnused, h]
+
 end Yue

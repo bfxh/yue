@@ -1,0 +1,44 @@
+[package]
+name = "yue-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+yue-bank = { path = "../crates/yue-bank" }
+yue-codec = { path = "../crates/yue-codec", features = ["external-backend"] }
+yue-phys = { path = "../crates/yue-phys" }
+
+[[bin]]
+name = "rle"
+path = "fuzz_targets/rle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "manifest"
+path = "fuzz_targets/manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "phys"
+path = "fuzz_targets/phys.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lossy_wire"
+path = "fuzz_targets/lossy_wire.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

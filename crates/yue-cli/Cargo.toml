@@ -14,6 +14,11 @@ workspace = true
 yue-bank = { path = "../yue-bank" }
 yue-codec = { path = "../yue-codec" }
 yue-doctor = { path = "../yue-doctor" }
+yue-fft = { path = "../yue-fft" }
+yue-graph = { path = "../yue-graph" }
+yue-mix = { path = "../yue-mix" }
+yue-resample = { path = "../yue-resample" }
+yue-voice = { path = "../yue-voice" }
 yue-core = { path = "../yue-core" }
 yue-phys = { path = "../yue-phys" }
 

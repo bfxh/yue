@@ -31,6 +31,47 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --workspace --all-features --no-deps
+      - name: C ABI smoke (Linux)
+        if: runner.os == 'Linux'
+        run: bash scripts/check_c_abi.sh
+
+  bench:
+    name: Benchmark smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run benchmark
+        run: cargo run --release -p yue-cli --bin yue-bench > bench.json
+      - name: Check benchmark
+        run: python3 scripts/check_bench.py bench.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yue-bench
+          path: bench.json
+
+  fuzz-build:
+    name: cargo-fuzz build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: Build fuzz targets
+        working-directory: fuzz
+        run: cargo fuzz build
+
+  sanitizer:
+    name: AddressSanitizer smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: ASan parser smoke
+        env:
+          RUSTFLAGS: -Zsanitizer=address
+        run: cargo test -p yue-conformance --test parser_fuzz_smoke --target x86_64-unknown-linux-gnu
 
   msrv:
     name: MSRV 1.85.0

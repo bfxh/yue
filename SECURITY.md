@@ -42,6 +42,8 @@
 
 ## 已修复记录
 
+- 2026-12-18（工程加固）：新增 `fuzz/` 四个 cargo-fuzz 目标与零依赖确定性 `parser_fuzz_smoke`；新增 `yue-abi` 安全 C ABI 导出、`interop/phys-c1/yue_phys_abi.h` 与 `scripts/check_c_abi.sh`；新增 `yue-codec::opus` 配置约束与 fail-closed 骨架；新增 `yue-bench` 基准与 CI 回归冒烟；Lean 补 Voice 保留上限/id 回绕、mix 长度上限与 PHYS 事件上限模型（346 条定理）。
+
 - 2026-12-18：`yue-phys::parse_events` 对事件 JSONL 无行长度/条数上限，256 MiB 输入可放大成大量事件对象；新增 `MAX_EVENT_LINE_BYTES = 64 KiB` 与 `MAX_EVENTS = 1_000_000` 及对应错误 `EventLineTooLong`/`TooManyEvents`。`render_impulses` 的 `vec![0i64; len]` 与 `collect` 改为 `try_reserve_exact`，失败返回 `PhysError::OutOfMemory`。
 - 2026-12-18：`yue-graph::Executor::process_block` 在检查 `out` 容量和源样本范围之前就改写 `starts`/`lens`，违反“可预检错误返回前不修改状态”；改为所有预检通过后再提交块范围并加断言测试。
 - 2026-12-18：`Manifest::to_text` / `ManifestSignature::to_text` 对程序化构造的换行/空白/控制字符名与非法 `key_id` 没有校验，可生成额外行注入；新增 `try_to_text`（`ManifestError::BadLine` / `SignatureError::BadKeyId`），`to_text` 非法时返回空串；`sign`/`verify` 改为拒绝/不验证无法安全序列化的清单（`SignatureError::BadManifest`）。
@@ -76,11 +78,11 @@
 
 ## 支持版本
 
-只有最新 tag 受支持；0.x 不做 backport。CI 在 Ubuntu/macOS/Windows 上跑测试，但**未做** sanitizer/fuzz；这是已知缺口（见 `docs/results/NEGATIVE.md`）。
+只有最新 tag 受支持；0.x 不做 backport。CI 在 Ubuntu/macOS/Windows 上跑测试，并新增 Ubuntu nightly ASan 解析器冒烟与 `cargo-fuzz` 四目标构建；fuzz 仍非长时间持续运行，属持续加固项（见 `docs/results/NEGATIVE.md`）。
 
 ## 安全相关设计约束
 
-1. 所有 crate `#![forbid(unsafe_code)]`。
+1. 除 `yue-abi` 为 C 导出使用 `#![deny(unsafe_code)]` 且仅允许两个导出函数上的 `#[unsafe(no_mangle)]` 属性外，所有 crate `#![forbid(unsafe_code)]`；`yue-abi` 无任何 `unsafe` 块或函数，仓库治理脚本强制检查。
 2. 解析器只返回 `Result`，不 `panic`、不 `unwrap` 外部输入。
 3. 所有长度/索引转换用 `checked_*` 或显式范围检查。
 4. 混音热路径不分配（M2 目标；M0 的 `Vec` API 标注离线）。

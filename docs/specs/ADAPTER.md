@@ -12,6 +12,7 @@
 - `ImaAdpcmBackend`：内置 IMA ADPCM 4-bit 有损后端，每声道独立预测器与步长索引、跨帧保持、纯整数运算、确定性输出。
 - 独立参考实现生成的 golden 码流向量，用于逐字节对拍。
 - `external-backend` feature 下的 `external` 模块：外部后端格式号保留区间（`64..=255`）、`ExternalBackendFactory` 与 `open_encoder` / `open_decoder` 骨架，仅定义接口，不链接任何第三方编解码器。
+- 同 feature 下的 `opus` 模块：`OpusConfig` 固化 Opus 类采样率/帧时长，`OpusSkeletonFactory` 提供 fail-closed 骨架（格式 `240`，调用返回 `OPUS_ERR_NOT_LINKED = 0xFF01`）。
 
 **不做：**
 
@@ -87,6 +88,12 @@ pub trait LossyBackend {
 - `ExternalBackendFactory`：`format() -> ExternalFormat`、`supports(config) -> bool`、`create_encoder(config)`、`create_decoder(config)`；后两者返回 `Result<Box<dyn LossyBackend>, FrameError>`，编码端与解码端实例必须相互独立。
 - `open_encoder(factory, config)` / `open_decoder(factory, config)`：先校验配置合法，再检查 `supports`，创建实例并核对 `backend.config() == config` 且 `backend.format() == factory.format().get()`；不符返回 `ConfigMismatch`，工厂自身错误原样上抛。返回类型是 `LossyEncoder<Box<dyn LossyBackend>>` / `LossyDecoder<Box<dyn LossyBackend>>`，容器头、CRC32、序号与错误映射沿用适配层。
 - `external` 不实现任何具体外部格式；`64..=255` 的载荷语义、码流校验、专利/许可证与质量指标由接入方负责。
+
+### 3.2 Opus 外部适配器骨架（feature `external-backend`）
+
+- `OpusConfig::new(sample_rate, channels, duration_us)` 只接受 `OPUS_CLASS_SAMPLE_RATES`（8/12/16/24/48 kHz）与 `OPUS_CLASS_FRAME_US`（2.5/5/10/20/40/60 ms）组合，并复算 `FrameConfig::opus_class`；`from_config` 反推标准时长。
+- `OpusSkeletonFactory::new(config)` 占用保留格式号 `OPUS_SKELETON_FORMAT = 240`，只支持该配置；`create_encoder`/`create_decoder` 返回 fail-closed 后端，任何 `encode_payload`/`decode_payload`/`conceal_payload` 都返回 `BackendError::Failed(OPUS_ERR_NOT_LINKED = 0xFF01)`，适配层映射为对应阶段的 `FrameError::Backend` 且不改写输出/不推进序号。
+- 真实 Opus 后端只需实现 `ExternalBackendFactory`（可复用格式号 `240` 或另行约定）并替换工厂；本模块不链接 libopus、不读取/写入 Ogg、不实现 Opus 位流。
 
 ## 4. IMA ADPCM 后端
 

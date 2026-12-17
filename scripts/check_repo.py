@@ -30,7 +30,7 @@ HOT_CRATES = {
 EXPECTED_CRATES = {
     "yue-core", "yue-pcm", "yue-time", "yue-filt", "yue-fft", "yue-codec",
     "yue-graph", "yue-mix", "yue-voice", "yue-event", "yue-bank", "yue-doctor",
-    "yue-cli", "yue-conformance", "yue-resample", "yue-phys",
+    "yue-cli", "yue-conformance", "yue-resample", "yue-phys", "yue-abi",
 }
 
 errors: list[str] = []
@@ -89,7 +89,12 @@ def check_crates() -> None:
         src = crates_dir / name / "src"
         for rs in src.rglob("*.rs"):
             text = rs.read_text(encoding="utf-8")
-            if "#![forbid(unsafe_code)]" not in text:
+            if name == "yue-abi":
+                if "#![deny(unsafe_code)]" not in text:
+                    fail(f"{name}: {rs.relative_to(ROOT)} 缺少 #![deny(unsafe_code)]")
+                if re.search(r"\bunsafe\s*(\{|fn\b|impl\b|trait\b)", text):
+                    fail(f"{name}: {rs.relative_to(ROOT)} 出现 unsafe 块/函数/impl")
+            elif "#![forbid(unsafe_code)]" not in text:
                 fail(f"{name}: {rs.relative_to(ROOT)} 缺少 #![forbid(unsafe_code)]")
             if name in HOT_CRATES and re.search(r"\bdyn\s+[A-Za-z_&]", text):
                 fail(f"{name}: 热路径出现 dyn: {rs.relative_to(ROOT)}")

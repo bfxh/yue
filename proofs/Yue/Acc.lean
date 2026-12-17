@@ -514,4 +514,54 @@ theorem mixIntoModel_ok_get (cs : List Contrib) (buf out : List Int) (t : Nat)
       rw [hv] at h
       simp at h
 
+
+/-! ## 离线 `mix` 输出长度上限模型 -/
+
+/-- 离线混音最大输出样本数（与 Rust `MAX_MIX_SAMPLES` 一致）。 -/
+def maxMixSamples : Nat := 16_777_216
+
+/-- 对应 `try_mix`：长度超限或输入校验失败返回 `none`，否则写入 `len` 个槽位。 -/
+def tryMixModel (cs : List Contrib) (len : Nat) : Option (List Int) :=
+  if len ≤ maxMixSamples then
+    match validateM cs with
+    | none => some (writeSlots cs 0 len)
+    | some _ => none
+  else none
+
+/-- 输出长度超限时 `tryMixModel` 必定拒绝。 -/
+theorem tryMixModel_none_of_too_large (cs : List Contrib) (len : Nat)
+    (h : maxMixSamples < len) : tryMixModel cs len = none := by
+  unfold tryMixModel
+  have hnot : ¬ len ≤ maxMixSamples := by omega
+  simp [hnot]
+
+/-- `tryMixModel` 成功时输出长度恰为请求长度且不超过上限。 -/
+theorem tryMixModel_ok_length (cs : List Contrib) (len : Nat) (out : List Int)
+    (h : tryMixModel cs len = some out) : len ≤ maxMixSamples ∧ out.length = len := by
+  unfold tryMixModel at h
+  split at h
+  · rename_i hlen
+    cases hv : validateM cs with
+    | none =>
+        simp only [hv] at h
+        simp only [Option.some.injEq] at h
+        subst h
+        exact ⟨hlen, writeSlots_length cs 0 len⟩
+    | some e => simp [hv] at h
+  · simp at h
+
+/-- 成功输出逐槽落在 `[-ONE, ONE]`，且错误/超限时包装函数返回空列表。 -/
+theorem tryMixModel_ok_bounds (cs : List Contrib) (len : Nat) (out : List Int)
+    (h : tryMixModel cs len = some out) : ∀ x ∈ out, absLe x ONE := by
+  unfold tryMixModel at h
+  split at h
+  · cases hv : validateM cs with
+    | none =>
+        simp only [hv] at h
+        simp only [Option.some.injEq] at h
+        subst h
+        exact writeSlots_bounds cs 0 len
+    | some e => simp [hv] at h
+  · simp at h
+
 end Yue

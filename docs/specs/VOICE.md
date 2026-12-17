@@ -40,7 +40,7 @@
 模型把 `pool.voices` 抽象为 `List Voice`，用 `activeCount`（逐项 `Active` 计 1）表示活跃数，
 用 `List.Nodup (vs.map Voice.id)` 表示 id 唯一、`∀ v ∈ vs, v.id < nextId` 表示 id 新鲜；
 `pickVictim`、`start`、`stop`、`revive` 按与 Rust 相同的分支与键比较递归定义
-（`hasVoiceBool`/`hasVirtualBool` 判定目标是否存在或为虚拟语音）。`active_ids_into` 用 `activeIds`（按存储顺序列出活跃 id）、`writeActiveAux`（把活跃 id 写入缓冲区前缀、保留尾部）与 `activeIdsInto`（先检查容量，失败返回 `Except.error activeCount`）建模。共 76 条定理：
+（`hasVoiceBool`/`hasVirtualBool` 判定目标是否存在或为虚拟语音）。`active_ids_into` 用 `activeIds`（按存储顺序列出活跃 id）、`writeActiveAux`（把活跃 id 写入缓冲区前缀、保留尾部）与 `activeIdsInto`（先检查容量，失败返回 `Except.error activeCount`）建模。共 82 条定理：
 
 - 计数与标记：`activeCount_append_active`、`activeCount_append_virtual`、
   `activeCount_markStopped_le`、`activeCount_markStopped_of_mem_active`；
@@ -67,6 +67,7 @@
   `revive_idsUnique`、`revive_idsFresh`、`revive_full`、`revive_no_virtual`、
   `revive_after_stop`、`revive_invariants`；
 - `active_ids_into` 写入模型：`activeCount_eq_length_activeIds`（活跃数等于按存储顺序列出的活跃 id 长度）、`writeActiveAux_none_iff`（缓冲区长度小于活跃数时失败）、`writeActiveAux_spec`（成功时写入数等于活跃数、缓冲区长度不变、前缀恰为 `activeIds`、尾部不变）、`writeActiveAux_some_of_ge`（容量足够必定成功）、`activeIdsInto_short_error` 与 `activeIdsInto_error_iff`（容量不足时返回 `Except.error activeCount`，且错误当且仅当容量不足）、`activeIdsInto_ok_of_ge` 与 `activeIdsInto_ok_spec`（成功结果的前缀/尾部/长度规格）、`activeIdsInto_ok_exists_iff`（存在成功结果当且仅当容量足够）、`activeIdsInto_zero`（无活跃语音时对任意缓冲区成功写入 0 且原样保留）。
+- 保留上限与回绕抽象模型：`activeCount_dropFirstRetained`（删除第一条非活跃语音不改变活跃计数）、`retainedCount_dropFirstRetained`（保留计数恰减一）、`dropFirstRetained_exists`（存在保留语音时必可淘汰）、`scanUnused_some_not_mem`（扫描结果未被占用）、`scanUnused_some_head`（空闲候选直接命中）、`scanUnused_step`（占用候选前进到下一候选）。这些定理仍不建模 Rust `Vec` 的实际淘汰顺序、`u32` 回绕边界或 `next_id` 更新细节。
 
 关键结论：`stop` 命中后目标被标为 `Stopped`，未命中则池不变；`revive` 只有在池未满且目标为
 `Virtual` 时成功并恰使活跃数加一，保持 id/priority/frames；已 `Stopped` 的语音不会再被
