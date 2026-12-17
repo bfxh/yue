@@ -24,6 +24,10 @@
 - WAV 纯字节解析与 fuzz 扩展（2026-12-18）：`yue-codec` 新增 `decode_wav(&[u8])`（与 `read_wav` 共用 RIFF/WAVE、`fmt `、对齐、大小上限与分配校验，`read_wav` 改为读文件后委托）；新增 `fuzz` 目标 `wav` 与 `frame`（同时驱动 `PcmFrameDecoder`、`LossyDecoder<ImaAdpcmBackend>` 与 `conceal_into`），`fuzz/corpus/{wav,frame}/` 新增 14 个种子文件，更新 `parser_fuzz_smoke`（随机字节覆盖 `decode_wav`/帧解码器、语料回归及有效 YFR1/YLA1 种子到达后端解码）与 CI `fuzz-run` 目标列表。当前 6 个 fuzz 目标、42 个种子文件。
 - C1 ABI 解码优先级证明（2026-12-18）：新增 `Yue.AbiDecode`（23 条），复用 `Yue.Wire` 字节模型证明 `decode_abi_impulse_v1` 的长度→版本→flags→frame→保留区→position/normal/energy 有限性→energy 范围→normal 单位长度严格短路优先级、保留区全零判定、全条件成功与成功结果各前置条件。共 **22 个模块、394 条定理**；仍不建模 `f32` 位模式、`1e-6` 单位长度容差或 Rust 逐位精化。
 
+### 工程加固（续三）
+
+- YFR1 帧容器字节级证明（2026-12-18）：新增 `Yue.FrameWire`（26 条）与 `crates/yue-conformance/tests/frame_wire.rs`（2 个性质测试）；模型按 Rust `parse_packet`/`decode_into` 顺序证明头部长度（26）→魔数 `YFR1`→版本=1→格式=1→保留=0→配置匹配→载荷长度匹配→总长度截断/尾随→抽象 CRC→序号匹配的短路优先级与成功前置条件，Rust 侧锁定头部偏移并用多错叠加包验证优先级。共 **23 个模块、420 条定理**、**303 个 `#[test]`**（全仓 304 passed）；CRC32 多项式/检错性质与 Rust 字节缓冲区/trait 实现仍未建模。
+
 ### 安全
 
 - 安全审计修复（2026-12-18）：

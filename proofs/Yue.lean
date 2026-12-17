@@ -13,6 +13,7 @@ import Yue.Resample
 import Yue.Auth
 import Yue.Remote
 import Yue.Frame
+import Yue.FrameWire
 import Yue.Adpcm
 import Yue.Wire
 

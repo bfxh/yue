@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **22 个模块、394 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **23 个模块、420 个定理**。
 
 ## 逐条清单
 
@@ -288,6 +288,41 @@ x >  ONE →  ONE
 | `nextIndex_wraps` | `nextIndex 4294967295 = 0`（最大序号之后回绕到 0） |
 
 该模块只覆盖列表级分帧/合帧与序号回绕；不建模 `YFR1` 头部、字节序、CRC32、错误预检或 trait 实现。
+
+### `Yue/FrameWire.lean`（26 条）
+
+模型：`yfr1Magic`、`yfr1HeaderBytes = 26`、`yfr1PrefixBytes = 22`、头部字段宽度表 `yfr1Widths`（宽度和 26）；`YfrConfig { sampleRate, channels, samplesPerChannel }` 与 `yfrExpectedPayload = channels * samplesPerChannel * 2`；`yfrField` 复用 `Yue.Wire.fromLE/takeN/dropN`；`yfrConfigOk` 对声道/采样率/每声道样本数做相等检查；`parseYfr1` 按 Rust `parse_packet` 顺序短路校验（头长 26 → 魔数 `YFR1` → 版本=1 → 格式=1 → 保留=0 → 配置匹配 → 载荷长度匹配 → 总长截断/尾随 → 抽象 `crc` 前缀/载荷比较 → 成功），`decodeYfr1` 在解析成功后检查帧序号并返回 `outOfOrder`；`FrameWireError` 十个变体与拒绝分支对应。
+
+| 定理 | 内容 |
+| --- | --- |
+| `yfr1Widths_sum` | 头部字段宽度之和为 26 |
+| `parseYfr1_truncated_header_priority` | 长度不足 26 时返回 `truncated(26, len)`，优先于其余校验 |
+| `parseYfr1_bad_magic_priority` | 头长足够而魔数不为 `YFR1` 时返回 `badMagic` |
+| `parseYfr1_bad_version_priority` | 魔数合法而版本不为 1 时返回 `badVersion`，优先于格式/保留/配置/长度/CRC |
+| `parseYfr1_bad_format_priority` | 版本合法而格式不为 1 时返回 `badFormat`，优先于保留/配置/长度/CRC |
+| `parseYfr1_bad_reserved_priority` | 格式合法而保留字节非零时返回 `badReserved`，优先于配置/长度/CRC |
+| `parseYfr1_config_priority` | 配置不匹配返回 `configMismatch`，优先于载荷长度/总长度/CRC |
+| `parseYfr1_payload_size_priority` | 载荷长度与配置不符时返回 `payloadSize`，优先于总长度/CRC |
+| `parseYfr1_truncated_body_priority` | 载荷长度正确而总长度不足时返回 `truncated(26 + 期望载荷, len)`，优先于 CRC |
+| `parseYfr1_trailing_priority` | 载荷长度正确而总长度多出字节时返回 `trailingBytes`，优先于 CRC |
+| `parseYfr1_bad_crc_priority` | 头部与长度全部合法而 CRC 不等时返回 `badCrc` |
+| `parseYfr1_ok_of_all` | 全部校验通过时成功，序号与载荷长度等于头部字段 |
+| `parseYfr1_ok_length_ge` | 解析成功蕴含输入长度不小于 26 |
+| `parseYfr1_ok_magic` | 解析成功蕴含前 4 字节等于 `YFR1` |
+| `parseYfr1_ok_version` | 解析成功蕴含版本字段为 1 |
+| `parseYfr1_ok_format` | 解析成功蕴含格式字段为 1 |
+| `parseYfr1_ok_reserved` | 解析成功蕴含保留字节为 0 |
+| `parseYfr1_ok_config` | 解析成功蕴含配置匹配谓词为真 |
+| `parseYfr1_ok_payload` | 解析成功蕴含头部载荷长度等于配置计算值 |
+| `parseYfr1_ok_total_length` | 解析成功蕴含总长度恰为 `26 + 配置载荷长度` |
+| `parseYfr1_ok_crc` | 解析成功蕴含抽象 CRC（前缀 22 字节 + 载荷）等于头部 CRC 字段 |
+| `decodeYfr1_parse_error_priority` | 解析失败时 `decodeYfr1` 原样返回解析错误，不进入序号检查 |
+| `decodeYfr1_outOfOrder_priority` | 解析通过而序号不匹配时返回 `outOfOrder(expected, got)` |
+| `decodeYfr1_ok_of_parse` | 解析通过且序号匹配时返回解析结果 |
+| `decodeYfr1_ok_frame_index` | `decodeYfr1` 成功蕴含帧序号等于期待序号 |
+| `decodeYfr1_ok_parse` | `decodeYfr1` 成功蕴含底层 `parseYfr1` 成功 |
+
+该模块覆盖 YFR1 头部布局常量、字段抽取、配置/长度/截断/尾随/抽象 CRC/序号短路优先级与成功前置条件的整数模型；CRC32 以任意函数 `crc` 表示，不建模多项式数值、检错性质、Rust `to_le_bytes`/切片/`Vec` 追加、`FrameConfig::validate` 边界、预检无副作用或 `FrameEncoder`/`FrameDecoder` trait 实现。
 
 ### `Yue/Adpcm.lean`（5 条）
 
@@ -605,11 +640,12 @@ x >  ONE →  ONE
 | `Auth.ctEqAux` / `verifyTag`（`List Nat`） | `yue_bank::{verify_hmac_sha256, ManifestSignature::verify}`（固定 32 字节 `u8` 标签） | 只建模固定长度字节序列的“是否相等”累加器语义；未建模 `u8` 位运算、HMAC-SHA256 计算、SHA-256 压缩函数、常数时间执行（编译器是否重排）与校验失败时的错误返回 | **无** |
 | `Resample.phaseAt` / `centerAt` / `outCount` / `latencyOut`（`Nat`） | `yue_resample::Resampler` 与 `yue_graph` 的 FIR 边（`u32`/`u64`、Q31 `i32`、`i128` 累加、固定环形历史、Blackman-windowed sinc 系数、`pending` 输出队列） | 只建模有理位置调度（相位/整数中心/周期/单调）、总输出数代数与 `ceil` 延迟取整的次可加性；未建模系数生成与 `sin_pi` 浮点逼近、Q31 量化、`i128` 累加/舍入/饱和、环形缓冲/`pending` 索引、`process_into`/`flush_into` 状态机、跨块消费与 PDC 的逐样本精化、错误预检与 `u64`/`u128` 溢出；频响/混叠/群延迟/量化误差没有解析界 | **无** |
 | `Frame.splitFuel` / `splitFrames` / `nextIndex`（`List α`、`Nat`） | `yue_codec::frame::{PcmFrameEncoder, PcmFrameDecoder}`（`Vec<u8>`、小端 `u8`/`u16`/`u32`、CRC32、`samples_per_channel` 上限） | 只建模固定容量分块拼接与 32 位序号回绕；未建模 `YFR1` 字节头与字段偏移、长度/配置/保留字节校验、CRC32 多项式与检错性质、`Vec` 追加与截断、错误时不改输出缓冲/不推进序号、trait 对象或后端编码器 | **无** |
+| `FrameWire.parseYfr1` / `decodeYfr1` / `yfrField` / `yfrConfigOk` / `FrameWireError` / `YfrParsed`（`List Nat`、`Nat`、`Except`） | `yue_codec::frame::{parse_packet, PcmFrameDecoder::decode_into, PcmFrameEncoder::encode_into}`（`&[u8]`、`u8`/`u16`/`u32`、CRC32、`Vec`） | 只建模 YFR1 26 字节头的字段抽取（`fromLE`/`takeN`/`dropN`）、配置/载荷长度、总长度、抽象 CRC 与帧序号的短路优先级/成功前置条件；未建模 CRC32 多项式数值与检错性质、Rust 小端编码/切片/`Vec` 追加、`FrameConfig::validate` 边界、错误时不改输出缓冲/不推进序号或 trait 实现 | **无** |
 | `Adpcm.packNibbles` / `unpackNibbles` / `nextStepIndex`（`List Nat`、`Nat`） | `yue_codec::adapter::{ImaAdpcmBackend, LossyEncoder, LossyDecoder}`（`Vec<u8>`、`i32` 预测器、`i16` 饱和、`YLA1` 头与 CRC32、错误阶段映射） | 只建模 nibble 打包往返与步长索引上下界；未建模预测器/步长表数值、饱和、`Vec` 实现与模型精化、`YLA1` 字节头、CRC32、错误预检无副作用、trait 适配器或 Opus 位流 | **无** |
 | `Voice.activeCount` / `pickVictim` / `start` / `stop` / `revive` / `dropFirstState` / `dropOldestRetained` / `activeIds` / `writeActiveAux` / `activeIdsInto`（`Nat`、`List Voice`、`List Nat`） | `yue_voice::Pool::{start, stop, revive, evict_oldest_retained, active_ids, active_ids_into}`（`u32`/`u8`/`u64`、`Vec`、`&mut [u32]`） | 只建模容量上限、严格更低优先级抢占、最小键 victim、虚拟化、`stop`/`revive` 状态机语义、id 唯一/新鲜不变量、淘汰保留语音时的 `Stopped` 优先于 `Virtual` 顺序模型，以及 `active_ids_into` 的纯函数前缀写入/尾部保持/容量不足错误语义；未建模 `Vec` 分配/容量、整数宽度与 `next_id` 回绕、原地可变切片/别名、panic 边界或 Rust 实现精化 | **无** |
 | `Wire.leBytesAux` / `beBytesAux` / `fromLE` / `fromBE` / `takeN` / `dropN` / `decodeFieldsLE` / `decodeFieldsBE` / `abiV1Widths` / `fieldOffsets` / `parseWireHeader` / `validateHeader` / `checkPacketLen` / `validatePacket`（`Nat`、`List Nat`、`List (Nat × Nat)`、`Except WireError ...`） | `yue_codec::lossy_wire::{encode_prefix, encode_header, read_header, check_packet_len, ...}`；`yue_conformance/tests/wire_fields.rs` 与 `phys_abi.rs` 的独立字节模型；`yue_phys::{ABI_OFFSET_*, ABI_FIELD_WIDTHS, decode_abi_impulse_v1}` | 只建模小端/大端数值往返、字符串接编解码、字段流精确长度判定（长度等于宽度和才成功）、`YLA1` 字段宽度 22/26、前缀/头部累计偏移、26 字节头部解析、`YLA1` 校验短路顺序与八种错误变体（含长度溢出/截断/尾随与 CRC 相等判定），以及 C1 64 字节布局的宽度/累计偏移/保留零判定；未建模 Rust `to_le_bytes` / `from_le_bytes` 逐位精化、切片边界与错误返回、`f32` 位模式与有限性、CRC32 多项式数值与检错性质、Rust `parse_packet` 的无副作用精化、`FrameError`/`PhysError` 实际构造、外部后端工厂或 `yue-phys` JSON 解析器/比较器 | **无** |
 
-因此，README 里只说"394 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"420 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。
@@ -627,7 +663,7 @@ x >  ONE →  ONE
 - FFT 的浮点误差界（Rust 侧只有 `ifft(fft(x))` 的容差测试）。
 - Biquad 稳定判据与复极点位置的等价性（Rust 的 `is_stable` 是判据，不是定理）。
 - RLE 的 Rust `i16` 双补码位模式、`xs.len() as u32` 截断、`Vec`/切片实现、`try_reserve_exact` 分配失败（`OutOfMemory`）与 `usize` 累加溢出、编码器与真实 `runs` 结果的逐位精化及压缩率（Lean 已证列表级 `expand (runs xs) = xs`、按任意正上限含 65535 的拆分保持展开，以及 `YRL1` 魔数/4 字节 count/4 字节记录/零游程/残尾/`count` 超上限或不一致拒绝的字节层往返与 `badMagic`/`badLength` 错误变体模型；字节层另由长游程边界、500 组随机往返与对抗性头部测试覆盖）。
-- 帧容器的 `YFR1` 字节头、小端字段、CRC32 检错与 `samples_per_channel` 上限（Lean 只证列表级固定帧长分块往返与 32 位序号回绕）；CRC32 不是密码学完整性，也没有 Opus 位流、有损压缩或丢包补偿音质模型。
+- 帧容器的 `YFR1` 小端读写、CRC32 多项式数值/检错性质、`samples_per_channel` 上限与 Rust 字节缓冲/trait 实现（Lean 已证列表级固定帧长分块往返与 32 位序号回绕，以及 `Yue.FrameWire` 的头部布局/配置/载荷长度/总长度/抽象 CRC 短路优先级、成功前置条件与序号匹配，共 26 条；CRC32 仍以抽象函数表示，不是密码学完整性，也没有 Opus 位流、有损压缩或丢包补偿音质模型；Rust 侧由 `frame_wire.rs` 2 个性质测试锁定偏移与优先级）。
 - 有损适配容器 `YLA1` 的完整字节数组布局与 Rust 字节/切片实现精化、CRC32 多项式与检错性质、字段/长度预检无副作用（Lean 已证小端/大端字节表往返、字段串编解码、字段流精确长度判定、YLA1 前缀/头部累计偏移与 26 字节头部解析，以及 magic → version → format → reserved → config → 长度 → CRC 的整数短路顺序与八种错误变体模型，但不建模 CRC32 数值或 Rust `parse_packet` 的精化）；IMA ADPCM 的预测器/步长表数值精度、量化失真/SNR、`i16` 饱和路径与跨平台位流精化（Lean 只证 nibble 打包往返与步长索引上下界）；外部后端工厂实现；不实现也不证明任何 Opus 位流兼容性。
 - PHYS-AUDIO C1 离线桥的 JSON 解析器、SHA-256 校验、浮点能量/法线合法性（含 `1e-6` 单位长度容差）、参考脉冲渲染与 WAV 相对误差/SNR 判据：只有 Rust 单元/一致性测试，没有 Lean 模型或精化证明；C1 64 字节结构体有整数布局模型（`Yue.Wire` 的 `abiV1Widths`/`fieldOffsets`/`abiV1_decode_encode`/`abiV1_encode_length`/`leBytesAux_eq_zero_iff`）与字节级错误优先级/成功前置条件模型（`Yue.AbiDecode`，浮点有限性/范围/法线单位长度为抽象布尔谓词），另有 Rust 偏移/拒绝分支性质测试（`phys_abi.rs`）；不建模 Rust `f32` 位模式解码、`1e-6` 容差、浮点舍入、切片边界或 `Vec` 实现。
 - `Tempo::sample_at` 的完整 `beat`/`tick` 路径与 `i128` 缩放（Lean 只证 bar 边界模型）。
@@ -646,7 +682,7 @@ x >  ONE →  ONE
 2. 图拓扑序存在性与延迟传播（DAG 上的归纳）；执行器精化与零阶保持重采样的误差模型（PDC 补齐与分块恒等式已由 `Yue.Graph` 覆盖）；多相 FIR 重采样的卷积/累加/环形缓冲精化与频响误差模型（位置调度与输出数已由 `Yue.Resample` 覆盖）。
 3. 时间任意 `beat`/`tick` 与 `i128` 路径。
 4. 本地 CAS 的字节层布局与文件系统操作细化；远端对象存储的 HTTP 传输与校验实现细化（键值层已由 `Yue.Remote` 覆盖，响应头字符安全边界与三位状态码判定已由 `Yue.Http` 覆盖，但不含 UTF-8/完整头部解析）。
-5. 帧容器字节层与 CRC32 性质；`FrameEncoder`/`FrameDecoder` 的预检无副作用与参考实现的精化。
+5. CRC32 多项式数值与检错性质；`FrameConfig::validate` 边界、Rust 字节缓冲/trait 预检无副作用与参考实现精化（`Yue.FrameWire` 已覆盖 YFR1 头部布局/配置/长度/截断/尾随/抽象 CRC/序号优先级与成功前置条件，`Yue.Frame` 覆盖列表级分包与序号回绕）。
 6. 有损适配容器 `YLA1` 的完整字节数组精化、CRC32 多项式数值与检错性质、错误预检无副作用；IMA ADPCM 预测器/步长表数值误差界与 `i16` 饱和精化（nibble 打包与索引上下界已由 `Yue.Adpcm` 覆盖；小端数值往返、22/26 宽度算术、字段流精确长度判定、YLA1 前缀/头部累计偏移、26 字节头部解析及 magic → version → format → reserved → config → 长度 → CRC 校验顺序与八种错误变体模型已由 `Yue.Wire` 覆盖）；C1 64 字节 ABI 的字段宽度/累计偏移/字段级编解码/保留零已由 `Yue.Wire` 覆盖，解码错误优先级与成功前置条件的整数模型已由 `Yue.AbiDecode` 覆盖，剩余的是 Rust `f32` 位模式解码、`1e-6` 法线容差与逐位精化。
 7. 语音池 Rust 整数宽度/溢出模型精化与 `&mut [u32]` 原地写入精化（容量、抢占、虚拟化、`stop`/`revive` 状态机、id 不变量、`Stopped` 优先淘汰顺序与 `active_ids_into` 纯函数前缀/尾部/错误语义已由 `Yue.Voice` 覆盖）。
 

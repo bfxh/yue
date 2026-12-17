@@ -111,9 +111,12 @@ Lean 模块 `proofs/Yue/Frame.lean`（4 条定理）：
 - `nextIndex_step`：`i < 2^32 - 1` 时，下一序号 `(i+1) % 2^32 = i+1`（不提前回绕）。
 - `nextIndex_wraps`：最大序号 `2^32 - 1` 的下一序号为 0。
 
-**没有证明**：`YFR1` 字节头布局、小端读写、CRC32 向量与检错性质、`Vec` 追加/预检实现与模型精化、`FrameEncoder`/`FrameDecoder` trait 实现、丢包补偿听感或抖动缓冲策略。
+另有 `proofs/Yue/FrameWire.lean`（26 条定理）：复用 `Yue.Wire` 的 `fromLE`/`takeN`/`dropN`，建立 `YFR1` 头部宽度和 26、配置匹配判定、载荷长度 `channels * samples_per_channel * 2`，并按 Rust `parse_packet` / `decode_into` 的顺序证明截断头（26）→魔数 `YFR1`→版本=1→格式=1→保留=0→配置匹配→载荷长度→总长度截断/尾随→抽象 CRC（前缀 22 字节 + 载荷）→序号匹配的严格短路优先级、全条件成功，以及解析/解码成功必然满足各前置条件（`parseYfr1_ok_*`、`decodeYfr1_ok_frame_index`、`decodeYfr1_ok_parse`）。CRC32 以抽象函数 `crc : List Nat → List Nat → Nat` 表示，不建模多项式数值或检错性质。
+
+**没有证明**：小端读写/`Vec` 追加/`FrameConfig::validate` 边界与 Rust 实现精化、`FrameEncoder`/`FrameDecoder` trait 实现、丢包补偿听感或抖动缓冲策略；`crates/yue-conformance/tests/frame_wire.rs`（2 个）在 Rust 侧锁定头部偏移并用多错叠加包验证同一错误优先级。
 
 ## 7. 测试覆盖
 
 - `crates/yue-codec/src/frame.rs` 单测（8 个）：CRC32 已知向量、配置校验与 `opus_class` 预设、逐帧往返与序号、编码错长度无副作用、坏 CRC/乱序无副作用、头部各类畸形、静音补偿与序号连续、`reset`/起始序号/`u32::MAX` 回绕。
 - `crates/yue-conformance/tests/frame_codec.rs`（2 个）：全部 60 组 Opus 类配置（5 采样率 × 2 声道 × 6 时长）随机 PCM 三帧往返；随机丢包补偿与逐包字节翻转拒绝，验证坏包不泄漏样本、不推进序号。
+- `crates/yue-conformance/tests/frame_wire.rs`（2 个）：YFR1 硬编码头部偏移/长度与小端字段核对；叠加多项错误的包验证截断头→魔数→版本→格式→保留→配置→载荷长度→截断/尾随→CRC→`OutOfOrder` 的拒绝顺序，并验证合法包输出样本。
