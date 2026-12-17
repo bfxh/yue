@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 use yue_codec::lossy_wire::{encode_header, read_header, LOSSY_HEADER_BYTES, LOSSY_VERSION};
-use yue_codec::FrameConfig;
+use yue_codec::{FrameConfig, FrameError};
 
 fn le_bytes(width: usize, mut value: u64) -> Vec<u64> {
     let mut out = Vec::with_capacity(width);
@@ -219,4 +219,99 @@ fn yla1_header_is_exact_concatenation_of_named_le_fields() {
     assert_eq!(parsed.frame_index, frame_index);
     assert_eq!(parsed.payload_len, payload_len);
     assert_eq!(parsed.crc32, crc);
+}
+
+#[test]
+fn field_stream_acceptance_iff_exact_total_width() {
+    let mut seed = 0x00A1_1CE5;
+    for case in 0..300 {
+        let count = (lcg(&mut seed) % 6) as usize;
+        let mut widths = Vec::with_capacity(count);
+        let mut total = 0usize;
+        for _ in 0..count {
+            let width = (lcg(&mut seed) % 5) as usize;
+            widths.push(width);
+            total += width;
+        }
+        let bytes: Vec<u64> = (0..(total + 3)).map(|_| lcg(&mut seed) % 256).collect();
+        for len in 0..=(total + 3) {
+            let le = decode_fields_le(&widths, &bytes[..len]);
+            let be = decode_fields_be(&widths, &bytes[..len]);
+            assert_eq!(
+                le.is_some(),
+                len == total,
+                "LE case {case} widths {widths:?} len {len} total {total}"
+            );
+            assert_eq!(
+                be.is_some(),
+                len == total,
+                "BE case {case} widths {widths:?} len {len} total {total}"
+            );
+            if let Some(values) = le {
+                assert_eq!(values.len(), widths.len(), "LE case {case}");
+            }
+            if let Some(values) = be {
+                assert_eq!(values.len(), widths.len(), "BE case {case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn header_reader_accepts_iff_minimum_length_and_uses_documented_offsets() {
+    let mut seed = 0x0FF5_E7C0;
+    for case in 0..100 {
+        let bytes: Vec<u8> = (0..LOSSY_HEADER_BYTES)
+            .map(|_| (lcg(&mut seed) & 0xFF) as u8)
+            .collect();
+        for len in 0..LOSSY_HEADER_BYTES {
+            let err = read_header(&bytes[..len]).unwrap_err();
+            assert_eq!(
+                err,
+                FrameError::Truncated {
+                    expected: LOSSY_HEADER_BYTES,
+                    got: len,
+                },
+                "case {case} len {len}"
+            );
+        }
+        let header = read_header(&bytes).unwrap();
+        assert_eq!(
+            header.magic,
+            [bytes[0], bytes[1], bytes[2], bytes[3]],
+            "case {case}"
+        );
+        assert_eq!(header.version, bytes[4], "case {case}");
+        assert_eq!(header.format, bytes[5], "case {case}");
+        assert_eq!(header.channels, bytes[6], "case {case}");
+        assert_eq!(header.reserved, bytes[7], "case {case}");
+        assert_eq!(
+            header.sample_rate,
+            u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]),
+            "case {case}"
+        );
+        assert_eq!(
+            header.samples_per_channel,
+            u16::from_le_bytes([bytes[12], bytes[13]]),
+            "case {case}"
+        );
+        assert_eq!(
+            header.frame_index,
+            u32::from_le_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]),
+            "case {case}"
+        );
+        assert_eq!(
+            header.payload_len,
+            u32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]),
+            "case {case}"
+        );
+        assert_eq!(
+            header.crc32,
+            u32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]),
+            "case {case}"
+        );
+        let mut longer = bytes.clone();
+        longer.extend_from_slice(&[0xAA, 0xBB]);
+        assert_eq!(read_header(&longer).unwrap(), header, "case {case}");
+    }
 }
