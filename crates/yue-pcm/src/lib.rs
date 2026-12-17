@@ -31,8 +31,9 @@ pub fn quantize(xs: &mut [f32], bits: u8) -> u8 {
     let bits = bits.clamp(2, 24);
     let levels = (1u32 << (bits - 1)) as f32;
     for x in xs.iter_mut() {
-        let y = (*x * levels).round() / levels;
-        *x = y.clamp(-1.0, 1.0);
+        let v = if x.is_nan() { 0.0 } else { *x };
+        let y = (v * levels).round() / levels;
+        *x = if y.is_nan() { 0.0 } else { y.clamp(-1.0, 1.0) };
     }
     bits
 }
@@ -67,8 +68,11 @@ impl XorShift32 {
 /// 三角抖动：幅度约 `±lsb`，用于量化前的去相关。
 pub fn dither(xs: &mut [f32], rng: &mut XorShift32, lsb: f32) {
     for x in xs.iter_mut() {
+        let base = if x.is_nan() { 0.0 } else { *x };
         let t = rng.next_f32() + rng.next_f32();
-        *x = (*x + t * lsb).clamp(-1.0, 1.0);
+        let jitter = if lsb.is_finite() { t * lsb } else { 0.0 };
+        let y = base + jitter;
+        *x = if y.is_nan() { 0.0 } else { y.clamp(-1.0, 1.0) };
     }
 }
 
@@ -120,6 +124,25 @@ mod tests {
         let first = xs.clone();
         quantize(&mut xs, 8);
         assert_eq!(xs, first);
+    }
+
+    #[test]
+    fn quantize_and_dither_sanitize_non_finite_samples() {
+        let mut xs = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.25, -0.25];
+        assert_eq!(quantize(&mut xs, 16), 16);
+        assert!(xs.iter().all(|x| x.is_finite() && (-1.0..=1.0).contains(x)));
+        assert_eq!(xs[0], 0.0);
+        assert_eq!(xs[1], 1.0);
+        assert_eq!(xs[2], -1.0);
+
+        let mut ys = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.5];
+        dither(&mut ys, &mut XorShift32::new(1), 1.0 / 32768.0);
+        assert!(ys.iter().all(|x| x.is_finite() && (-1.0..=1.0).contains(x)));
+        assert!(ys[0].abs() <= 2.0 / 32768.0 + f32::EPSILON);
+
+        let mut zs = [0.25, -0.5];
+        dither(&mut zs, &mut XorShift32::new(2), f32::NAN);
+        assert_eq!(zs, [0.25, -0.5]);
     }
 
     #[test]

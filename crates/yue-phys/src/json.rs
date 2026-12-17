@@ -189,6 +189,9 @@ impl<'a> Parser<'a> {
             .bytes
             .get(self.pos..end)
             .ok_or(PhysError::MalformedJson)?;
+        if !slice.iter().all(u8::is_ascii_hexdigit) {
+            return Err(PhysError::MalformedJson);
+        }
         let text = std::str::from_utf8(slice).map_err(|_| PhysError::MalformedJson)?;
         let value = u16::from_str_radix(text, 16).map_err(|_| PhysError::MalformedJson)?;
         self.pos = end;

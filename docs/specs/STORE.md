@@ -62,7 +62,9 @@
 ## 与其他组件的边界
 
 - 清单文本格式（`cue <name> <hash> <bytes>`）由 `Manifest::parse` / `to_text` 负责，
-  本地 CAS 不改动该格式。
+  本地 CAS 不改动该格式。`Manifest::parse` 限制单行 ≤ `MAX_MANIFEST_LINE_BYTES = 4096`
+  字节、Cue 总数 ≤ `MAX_MANIFEST_CUES = 100_000`，并拒绝 Cue 名中的控制字符（均返回
+  `ManifestError::BadLine(行号)`）。
 - 仓库不存放素材本体；本地 CAS 根目录是运行时数据，不属于仓库。
 - 客户端命令：`yue store put <root> <file>`、`get <root> <hash> <out>`、
   `check <root>`、`verify <root> <manifest>`。

@@ -37,8 +37,10 @@
 3. 头部 `count > (记录区字节数 / 4) * 65535` → `CodecError::BadLength`；不按不可信头部预分配。
 4. 逐条检查 `run != 0` 并累加游程总数（`usize` 溢出 → `CodecError::BadLength`）。
 5. 累加总数与头部 `count` 不一致 → `CodecError::BadLength`。
-6. 通过全部结构校验后，按实际总量 `try_reserve_exact(count)`；分配失败 → `CodecError::OutOfMemory`。
-7. 展开并返回值序列。
+6. 展开总数超过 `MAX_RLE_SAMPLES = 16_777_216`（16M 个 `i16`，32 MiB）→ `CodecError::TooLarge`；
+   该检查在结构校验之后、分配之前，畸形输入仍优先返回 `BadMagic`/`BadLength`。
+7. 通过全部结构校验与资源上限后，按实际总量 `try_reserve_exact(count)`；分配失败 → `CodecError::OutOfMemory`。
+8. 展开并返回值序列。
 
 `decode_rle(encode_rle(xs)) == xs` 对任意 `i16` 序列成立（`count` 需能装入 `u32`，且分配成功；这是实现容量上限）。
 
@@ -68,4 +70,4 @@
 - `try_reserve_exact` 的实际分配失败与 `CodecError::OutOfMemory` 映射（Lean 的 `decodeYrl1E` 只区分 `badMagic`/`badLength`，不建模分配器）。
 - Lean 中 `decodeYrl1E` 的 `Nat` 累加是无界的，未建模 Rust `usize` 累加溢出；Rust 在溢出时同样返回 `BadLength`，由实现测试覆盖。
 - 编码器对真实 `runs` 结果生成记录的逐位精化；Lean 证明的是整数/列表模型上的性质，不是 Rust 代码已被证明正确。
-- 压缩率、内存峰值或运行时间上界。
+- 压缩率或运行时间上界；Lean `decodeYrl1E` 未建模 Rust 侧的 `MAX_RLE_SAMPLES` 资源上限与 `CodecError::TooLarge`（Rust 实现在结构校验后、分配前拒绝）。

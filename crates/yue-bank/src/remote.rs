@@ -527,7 +527,14 @@ impl HttpRemote {
                     actual: len,
                 });
             }
-            let mut buf = vec![0u8; len];
+            let mut buf = Vec::new();
+            buf.try_reserve_exact(len).map_err(|_| {
+                RemoteError::Io(io::Error::new(
+                    io::ErrorKind::OutOfMemory,
+                    "response body allocation failed",
+                ))
+            })?;
+            buf.resize(len, 0);
             reader.read_exact(&mut buf).map_err(|e| {
                 if e.kind() == io::ErrorKind::UnexpectedEof {
                     RemoteError::Protocol("response body is shorter than Content-Length".into())

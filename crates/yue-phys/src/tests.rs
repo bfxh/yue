@@ -54,6 +54,14 @@ fn malformed_json_and_bad_types_are_rejected() {
     assert_eq!(parse_json("{\"a\":01}"), Err(PhysError::MalformedJson));
     assert_eq!(parse_json("{}{}"), Err(PhysError::MalformedJson));
     assert_eq!(
+        parse_json("{\"x\":\"\\u+041\"}"),
+        Err(PhysError::MalformedJson)
+    );
+    assert_eq!(
+        parse_json("{\"x\":\"\\u-041\"}"),
+        Err(PhysError::MalformedJson)
+    );
+    assert_eq!(
         parse_events("{\"v\":1}", 10),
         Err(PhysError::MissingField("frame"))
     );

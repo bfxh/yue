@@ -41,6 +41,10 @@ use std::path::Path;
 /// 封顶，避免超大文件或 `/dev/zero` 之类的特殊文件耗尽内存。
 pub const MAX_WAV_BYTES: u64 = 256 * 1024 * 1024;
 
+/// `decode_rle` 允许展开的最大样本数（16M 个 `i16`，32 MiB），用于抵御
+/// 小字节流经 65535 倍游程放大的解压炸弹。
+pub const MAX_RLE_SAMPLES: usize = 16_777_216;
+
 /// 编解码错误。
 #[derive(Debug, PartialEq, Eq)]
 pub enum CodecError {
@@ -56,8 +60,8 @@ pub enum CodecError {
     BadLength,
     /// RLE 解码结果无法分配（超大头部或实际展开后的容量超限）。
     OutOfMemory,
-    /// WAV 头部或长度字段超出 RIFF / u32 可表示范围、计算溢出，或文件超过
-    /// [`MAX_WAV_BYTES`]。
+    /// WAV 头部或长度字段超出 RIFF / u32 可表示范围、计算溢出、文件超过
+    /// [`MAX_WAV_BYTES`]，或 RLE 展开样本数超过 [`MAX_RLE_SAMPLES`]。
     TooLarge,
     /// IO 错误（只保留错误串，避免把 std 类型泄进 API）。
     Io(String),
@@ -72,7 +76,7 @@ impl fmt::Display for CodecError {
             Self::BadMagic => write!(f, "bad RLE magic"),
             Self::BadLength => write!(f, "bad RLE length"),
             Self::OutOfMemory => write!(f, "RLE output allocation failed"),
-            Self::TooLarge => write!(f, "WAV exceeds size limits"),
+            Self::TooLarge => write!(f, "data exceeds size limits"),
             Self::Io(e) => write!(f, "io error: {e}"),
         }
     }
@@ -298,6 +302,9 @@ pub fn decode_rle(bytes: &[u8]) -> Result<Vec<i16>, CodecError> {
     if total != count {
         return Err(CodecError::BadLength);
     }
+    if count > MAX_RLE_SAMPLES {
+        return Err(CodecError::TooLarge);
+    }
     let mut out = Vec::new();
     out.try_reserve_exact(count)
         .map_err(|_| CodecError::OutOfMemory)?;
@@ -487,6 +494,41 @@ mod tests {
         let mut mismatch = encode_rle(&[1, 1, 2]);
         mismatch[4..8].copy_from_slice(&4u32.to_le_bytes());
         assert_eq!(decode_rle(&mismatch), Err(CodecError::BadLength));
+    }
+
+    #[test]
+    fn rle_rejects_decompression_bomb_above_sample_limit() {
+        assert_eq!(MAX_RLE_SAMPLES, 16_777_216);
+        let total = MAX_RLE_SAMPLES + 1;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"YRL1");
+        bytes.extend_from_slice(&(total as u32).to_le_bytes());
+        for _ in 0..256 {
+            bytes.extend_from_slice(&u16::MAX.to_le_bytes());
+            bytes.extend_from_slice(&0i16.to_le_bytes());
+        }
+        bytes.extend_from_slice(&257u16.to_le_bytes());
+        bytes.extend_from_slice(&0i16.to_le_bytes());
+        assert_eq!(decode_rle(&bytes), Err(CodecError::TooLarge));
+
+        // 结构错误（零游程）优先于资源上限，仍报 BadLength。
+        let mut zero_run = bytes.clone();
+        zero_run[8..10].copy_from_slice(&0u16.to_le_bytes());
+        assert_eq!(decode_rle(&zero_run), Err(CodecError::BadLength));
+
+        // 恰好等于上限时仍可解码。
+        let mut edge = Vec::new();
+        edge.extend_from_slice(b"YRL1");
+        edge.extend_from_slice(&(MAX_RLE_SAMPLES as u32).to_le_bytes());
+        for _ in 0..256 {
+            edge.extend_from_slice(&u16::MAX.to_le_bytes());
+            edge.extend_from_slice(&0i16.to_le_bytes());
+        }
+        edge.extend_from_slice(&256u16.to_le_bytes());
+        edge.extend_from_slice(&0i16.to_le_bytes());
+        let decoded = decode_rle(&edge).unwrap();
+        assert_eq!(decoded.len(), MAX_RLE_SAMPLES);
+        assert!(decoded.iter().all(|&x| x == 0));
     }
 
     #[test]

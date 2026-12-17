@@ -477,6 +477,11 @@ pub struct Cue {
     pub bytes: u64,
 }
 
+/// 单条 manifest 行允许的最大字节数（4096）。
+pub const MAX_MANIFEST_LINE_BYTES: usize = 4096;
+/// manifest 允许的最大 Cue 条数（100,000）。
+pub const MAX_MANIFEST_CUES: usize = 100_000;
+
 /// manifest 解析错误。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ManifestError {
@@ -513,6 +518,9 @@ impl Manifest {
         let mut cues = Vec::new();
         for (i, line) in text.lines().enumerate() {
             let n = i + 1;
+            if line.len() > MAX_MANIFEST_LINE_BYTES {
+                return Err(ManifestError::BadLine(n));
+            }
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -521,7 +529,11 @@ impl Manifest {
             if parts.next() != Some("cue") {
                 return Err(ManifestError::BadLine(n));
             }
-            let name = parts.next().ok_or(ManifestError::BadLine(n))?.to_string();
+            let name = parts.next().ok_or(ManifestError::BadLine(n))?;
+            if name.chars().any(char::is_control) {
+                return Err(ManifestError::BadLine(n));
+            }
+            let name = name.to_string();
             let hash = parts
                 .next()
                 .and_then(parse_hex)
@@ -531,6 +543,9 @@ impl Manifest {
                 .and_then(|s| s.parse::<u64>().ok())
                 .ok_or(ManifestError::BadBytes(n))?;
             if parts.next().is_some() {
+                return Err(ManifestError::BadLine(n));
+            }
+            if cues.len() >= MAX_MANIFEST_CUES {
                 return Err(ManifestError::BadLine(n));
             }
             cues.push(Cue { name, hash, bytes });
@@ -659,6 +674,26 @@ mod tests {
         assert_eq!(
             Manifest::parse("cue ok 0000 12").unwrap_err(),
             ManifestError::BadHash(1)
+        );
+    }
+
+    #[test]
+    fn manifest_rejects_overlong_lines_control_names_and_excess_cues() {
+        let h = hex(&sha256(b"x"));
+        let long_name = "a".repeat(MAX_MANIFEST_LINE_BYTES);
+        let long_line = format!("cue {long_name} {h} 1\n");
+        assert_eq!(Manifest::parse(&long_line), Err(ManifestError::BadLine(1)));
+
+        let control = format!("cue bad\u{1b}name {h} 1\n");
+        assert_eq!(Manifest::parse(&control), Err(ManifestError::BadLine(1)));
+
+        let mut many = String::new();
+        for _ in 0..=MAX_MANIFEST_CUES {
+            many.push_str(&format!("cue a {h} 0\n"));
+        }
+        assert_eq!(
+            Manifest::parse(&many),
+            Err(ManifestError::BadLine(MAX_MANIFEST_CUES + 1))
         );
     }
 

@@ -16,15 +16,15 @@
 | 威胁 | 入口 | 缓解 |
 | --- | --- | --- |
 | 畸形 WAV（越界 chunk、超大帧数、头部溢出、超大/特殊文件） | `read_wav` / `write_wav` | 严格边界检查，chunk 结束偏移与长度计算用 `checked_add`；`write_wav` 校验声道数/采样率并用 checked 算术限制 RIFF/u32 长度与 `byte_rate`（`Unsupported`/`TooLarge`），错误返回 `CodecError`，不 panic、不写部分文件；`read_wav` 在 `open` 前先用元数据拒绝目录/设备/FIFO（避免 Unix 上打开 FIFO 阻塞），只接受普通文件；元数据超过 `MAX_WAV_BYTES = 256 MiB` 直接返回 `TooLarge`，并用 `take(MAX_WAV_BYTES + 1)` 封顶读取、`try_reserve_exact` 分配，文件增长超限仍拒绝 |
-| 清单注入（重复 hash、坏行、非十六进制、非 ASCII 边界） | `Manifest::parse` | 逐行校验 64 hex，`parse_hex` 按字节解析而非 UTF-8 字符串切片，非 ASCII 输入安全返回 `None`；未知关键字/坏行返回 `BadLine`/`BadHash`；不 panic。M0 未设行长上限（已知缺口） |
-| 资源耗尽（巨大 `len` 传给混音、超大 WAV、图预分配放大、多条 FIR 边重采样器系数表叠加） | `mix(contribs, len)` / `read_wav` / `Executor::prepare*` / `compile_exec_with_resampling` | 图执行器限制 `max_base_block ≤ MAX_BASE_BLOCK = 65536`，并把节点缓冲、延迟线、边暂存、FIR `fresh`/`pending` 以及每条 FIR 边的 `Resampler` 系数表与环形历史合计限制在 `MAX_WORK_SAMPLES = 16_777_216` 样本（分配前记账；超限返回 `InvalidBlockSize`/`ResourceLimit`）；图编译计划用不分配系数表的 `Resampler::plan_default`；`read_wav` 只接受普通文件且读取上限 `MAX_WAV_BYTES = 256 MiB`；调用方仍负责 `mix(contribs, len)` 的 `len` 合理性 |
+| 清单注入（重复 hash、坏行、非十六进制、非 ASCII 边界、超长行/超多 Cue/控制字符名） | `Manifest::parse` | 逐行校验 64 hex，`parse_hex` 按字节解析而非 UTF-8 字符串切片，非 ASCII 输入安全返回 `None`；未知关键字/坏行返回 `BadLine`/`BadHash`；单行 ≤ `MAX_MANIFEST_LINE_BYTES = 4096` 字节、Cue 总数 ≤ `MAX_MANIFEST_CUES = 100_000`，Cue 名拒绝控制字符；不 panic |
+| 资源耗尽（巨大 `len` 传给混音、超大 WAV、RLE 解压放大、图预分配放大、多条 FIR 边重采样器系数表叠加） | `mix(contribs, len)` / `read_wav` / `decode_rle` / `Executor::prepare*` / `compile_exec_with_resampling` | 图执行器限制 `max_base_block ≤ MAX_BASE_BLOCK = 65536`，并把节点缓冲、延迟线、边暂存、FIR `fresh`/`pending` 以及每条 FIR 边的 `Resampler` 系数表与环形历史合计限制在 `MAX_WORK_SAMPLES = 16_777_216` 样本（分配前记账；超限返回 `InvalidBlockSize`/`ResourceLimit`）；图编译计划用不分配系数表的 `Resampler::plan_default`；`read_wav` 只接受普通文件且读取上限 `MAX_WAV_BYTES = 256 MiB`；`decode_rle` 在结构校验后、分配前限制展开样本 ≤ `MAX_RLE_SAMPLES = 16_777_216`（32 MiB），超限返回 `CodecError::TooLarge`；调用方仍负责 `mix(contribs, len)` 的 `len` 合理性 |
 | 整数溢出 | Q31/gain/混音/时间换算 | `i64` 中间值 + 出口 clamp；`saturating_add`；`Rational::new` 与 `Tempo` 换算改用 `i128`/`u128` 并显式处理可表示范围；`Tempo::samples_per_beat` 的商超出 `u64` 时返回 `None` 而非截断；测试覆盖极值 |
 | 本地 CAS 符号链接/非普通文件 | `LocalStore::open/contains/get/put/verify_all` | 用 `symlink_metadata` 拒绝符号链接、目录、设备等非普通对象文件（`NotRegularFile`）；`objects/`、`objects/<xx>/` 与 `tmp/` 必须是真实目录（`NotDirectory`），不跟随目录符号链接在根目录外读写；`verify_all` 仍拒绝对象目录中的符号链接条目。CAS 根目录本身视为本地受信任路径 |
-| 远端异常/恶意 HTTP 响应（控制字符注入终端/日志、零超时 panic） | `HttpRemote::read_head` / `with_timeout` | 头部总长 ≤ 64 KiB、UTF-8 校验；状态行与每个头部行拒绝任何 Unicode 控制字符（含 ESC/C0/C1/DEL/制表符/裸 CR/LF），返回 `RemoteError::Protocol`，不把原始转义序列拼进 `Backend`/`Protocol` 错误文本；零超时在连接前返回 `RemoteError::Config`，不触发 `connect_timeout` panic |
+| 远端异常/恶意 HTTP 响应（控制字符注入终端/日志、零超时 panic、响应体分配失败 abort） | `HttpRemote::read_head` / `with_timeout` / `request` | 头部总长 ≤ 64 KiB、UTF-8 校验；状态行与每个头部行拒绝任何 Unicode 控制字符（含 ESC/C0/C1/DEL/制表符/裸 CR/LF），返回 `RemoteError::Protocol`，不把原始转义序列拼进 `Backend`/`Protocol` 错误文本；零超时在连接前返回 `RemoteError::Config`，不触发 `connect_timeout` panic；响应体用 `try_reserve_exact` 分配，失败返回 `RemoteError::Io(OutOfMemory)` 而非 abort |
 | 本地 CLI 输入文件过大/特殊文件（OOM 或 FIFO 阻塞） | `yue hash` / `store put/verify` / `sign` / `verify-signature` / `remote` / `phys render` | `hash` 先检查普通文件再以 64 KiB 分块流式计算 SHA-256；其余整文件读入先检查元数据拒绝目录/设备/FIFO，按普通文件读取，统一上限 `MAX_CLI_INPUT_BYTES = 256 MiB`，用 `try_reserve` + `take(limit + 1)` 封顶，超限/分配失败返回错误而不 panic |
 | SHA-256 实现错误 | `yue-bank` | NIST 三组向量 + 空串/长串测试 |
 | 供应链 | Cargo 依赖 | 零运行时依赖；`Cargo.lock` 只含本仓库成员 |
-| 恶意物理事件与深层 JSON | C0 manifest / JSONL | 契约要求拒绝 NaN/Inf、越界 frame、重复字段与非单位法线；手写 JSON 解析器限制嵌套深度 `MAX_JSON_DEPTH = 64`，超限返回 `JsonTooDeep`，防止递归栈溢出 |
+| 恶意物理事件与深层 JSON / 非有限浮点边界 | C0 manifest / JSONL / `yue-pcm` | 契约要求拒绝 NaN/Inf、越界 frame、重复字段与非单位法线；手写 JSON 解析器限制嵌套深度 `MAX_JSON_DEPTH = 64`，超限返回 `JsonTooDeep`，防止递归栈溢出；`\uXXXX` 仅接受四个 ASCII 十六进制数字；`quantize`/`dither` 对 NaN/Inf 输入输出有限且 `[-1,1]` 内（NaN 归零、Inf 饱和、非有限抖动忽略） |
 
 ## 非威胁（明确不防）
 
@@ -41,6 +41,11 @@
 
 ## 已修复记录
 
+- 2026-12-18：`decode_rle` 虽在结构校验后按实际总量 `try_reserve_exact`，但合法小字节流可用 65535 倍游程放大（约 1KB 输入声明 16M+ 样本）触发大额分配/展开 OOM；现新增 `MAX_RLE_SAMPLES = 16_777_216`（32 MiB），在结构校验后、分配前超限返回 `CodecError::TooLarge`，畸形输入仍优先返回 `BadMagic`/`BadLength`。
+- 2026-12-18：`yue-pcm::quantize` 与 `dither` 对 NaN 输入执行 `clamp` 仍返回 NaN（非有限 `lsb` 也会污染输出），违反值域/有限输出契约；现 NaN 样本归零、Inf 饱和到 `[-1,1]`、非有限抖动按 0 处理并加回归测试。
+- 2026-12-18：`yue-bank::Manifest::parse` 未限制单行长度与 Cue 数，且允许 Cue 名携带控制字符（可被日志/终端展示注入）；新增 `MAX_MANIFEST_LINE_BYTES = 4096`、`MAX_MANIFEST_CUES = 100_000` 并拒绝控制字符名（均返回 `BadLine(行号)`）。
+- 2026-12-18：`yue-phys` 手写 JSON 的 `\uXXXX` 解析用 `u16::from_str_radix`，会接受 `+041` 之类带符号非法转义；现先校验恰好四个 ASCII 十六进制数字再解析。
+- 2026-12-18：`HttpRemote` 读取 `Content-Length` 响应体用 `vec![0u8; len]`，默认 64 MiB 或配置大上限下分配失败会 abort 进程；现用 `try_reserve_exact` 并返回 `RemoteError::Io(OutOfMemory)`。
 - 2026-12-18：`yue-cli` 的 `hash` 用 `fs::read` 整文件读入，`store put/verify`、`sign`、`verify-signature`、`remote`、`phys render` 的清单/密钥/签名/事件文件读取同样无界，超大文件或 `/dev/zero`、FIFO 可导致 OOM 或阻塞；现 `hash` 流式分块哈希，其余读取先检查普通文件元数据再 `open`，上限 `MAX_CLI_INPUT_BYTES = 256 MiB`，分配用 `try_reserve` 并封顶读取。
 - 2026-12-18：`yue-codec::read_wav` 此前先 `File::open` 再检查元数据，Unix 上路径为 FIFO 时会先阻塞在 `open`；现改为 `open` 前先检查元数据拒绝非普通文件，`open` 后再核对一次，FIFO 用例验证不再阻塞。
 - 2026-12-18：`yue-bank::HttpRemote::with_timeout(Duration::ZERO)` 把零超时传给 `TcpStream::connect_timeout`，标准库会 panic；现连接/请求前返回 `RemoteError::Config`，不再 panic。
