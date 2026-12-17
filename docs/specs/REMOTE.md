@@ -49,8 +49,9 @@ yue-bank::remote
 `multipart`。非预期状态码报 `RemoteError::Backend`（含方法、路径、状态码与原因短语）。
 
 默认连接/读写超时为 10 秒；默认单个响应体上限 64 MiB；两者可分别用
-`with_timeout`、`with_max_body_bytes` 调整。声明长度超限时在分配前直接拒绝
-（`RemoteError::TooLarge`）。
+`with_timeout`、`with_max_body_bytes` 调整。零超时不会传给标准库的
+`TcpStream::connect_timeout`（该调用会 panic），而是在连接/请求前返回
+`RemoteError::Config`。声明长度超限时在分配前直接拒绝（`RemoteError::TooLarge`）。
 
 ## 推拉语义
 

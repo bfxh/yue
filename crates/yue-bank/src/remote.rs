@@ -412,6 +412,9 @@ impl HttpRemote {
     }
 
     /// 设置连接与读写超时。
+    ///
+    /// 零超时不会被传给 `TcpStream::connect_timeout`（标准库会 panic）；实际发起
+    /// 连接/请求时返回 [`RemoteError::Config`]。
     #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
@@ -443,6 +446,11 @@ impl HttpRemote {
     }
 
     fn connect(&self) -> Result<TcpStream, RemoteError> {
+        if self.timeout.is_zero() {
+            return Err(RemoteError::Config(
+                "HTTP timeout must be greater than zero".into(),
+            ));
+        }
         let addrs = self.address.to_socket_addrs()?;
         let mut last: Option<io::Error> = None;
         for addr in addrs {
@@ -1108,6 +1116,23 @@ mod tests {
         assert!(matches!(
             store.verify_remote_manifest(&corrupt),
             Err(RemoteError::Corrupt { .. })
+        ));
+    }
+
+    #[test]
+    fn zero_timeout_is_rejected_without_panicking() {
+        let remote = HttpRemote::new("127.0.0.1:9", "")
+            .unwrap()
+            .with_timeout(Duration::ZERO);
+        let hash = sha256(b"zero-timeout");
+        assert!(matches!(remote.get(&hash), Err(RemoteError::Config(_))));
+        assert!(matches!(
+            remote.contains(&hash),
+            Err(RemoteError::Config(_))
+        ));
+        assert!(matches!(
+            remote.put(&hash, b"zero-timeout"),
+            Err(RemoteError::Config(_))
         ));
     }
 

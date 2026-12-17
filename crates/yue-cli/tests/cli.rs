@@ -33,6 +33,18 @@ fn hash_matches_library() {
 }
 
 #[test]
+fn hash_streams_multi_chunk_file() {
+    let path = tmp("hash-large.bin");
+    let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    fs::write(&path, &data).unwrap();
+    let out = run(&["hash", path.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    let printed = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(printed.trim(), yue_bank::hex(&yue_bank::sha256(&data)));
+    let _ = fs::remove_file(path);
+}
+
+#[test]
 fn render_then_info_roundtrip() {
     let path = tmp("tone.wav");
     let out = run(&[
@@ -186,6 +198,107 @@ fn store_verify_manifest_rejects_wrong_size() {
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_file(input);
     let _ = fs::remove_file(manifest);
+}
+
+#[test]
+fn cli_reads_reject_special_and_oversized_inputs() {
+    let root = tmp("bounded-root");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir(&root).unwrap();
+    let manifest = tmp("bounded-manifest.txt");
+    let sig = tmp("bounded.sig");
+    let wav_out = tmp("bounded-out.wav");
+    let oversized = tmp("bounded-oversized.bin");
+    let _ = fs::remove_file(&oversized);
+    let file = fs::File::create(&oversized).unwrap();
+    file.set_len(256 * 1024 * 1024 + 1).unwrap();
+    drop(file);
+    let zero_hash = "0".repeat(64);
+    fs::write(&manifest, format!("cue ui/click {zero_hash} 0\n")).unwrap();
+
+    for args in [
+        vec![
+            "store",
+            "put",
+            root.to_str().unwrap(),
+            oversized.to_str().unwrap(),
+        ],
+        vec![
+            "store",
+            "verify",
+            root.to_str().unwrap(),
+            oversized.to_str().unwrap(),
+        ],
+        vec![
+            "sign",
+            manifest.to_str().unwrap(),
+            "id",
+            oversized.to_str().unwrap(),
+            sig.to_str().unwrap(),
+        ],
+        vec![
+            "phys",
+            "render",
+            oversized.to_str().unwrap(),
+            manifest.to_str().unwrap(),
+            wav_out.to_str().unwrap(),
+        ],
+    ] {
+        let out = run(&args);
+        assert_eq!(out.status.code(), Some(1), "args {args:?}: {out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains("size limit"), "args {args:?}: {stderr}");
+        assert!(!stderr.contains("panicked"), "args {args:?}: {stderr}");
+    }
+
+    let out = run(&["hash", root.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8(out.stderr)
+        .unwrap()
+        .contains("not a regular file"));
+    let out = run(&[
+        "store",
+        "put",
+        root.to_str().unwrap(),
+        root.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8(out.stderr)
+        .unwrap()
+        .contains("not a regular file"));
+
+    #[cfg(unix)]
+    {
+        let fifo = tmp("bounded-fifo");
+        let _ = fs::remove_file(&fifo);
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("run mkfifo");
+        assert!(status.success());
+        for args in [
+            vec!["hash", fifo.to_str().unwrap()],
+            vec![
+                "store",
+                "put",
+                root.to_str().unwrap(),
+                fifo.to_str().unwrap(),
+            ],
+        ] {
+            let out = run(&args);
+            assert_eq!(out.status.code(), Some(1), "args {args:?}: {out:?}");
+            assert!(String::from_utf8(out.stderr)
+                .unwrap()
+                .contains("not a regular file"));
+        }
+        let _ = fs::remove_file(&fifo);
+    }
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_file(&manifest);
+    let _ = fs::remove_file(&oversized);
+    let _ = fs::remove_file(&sig);
+    let _ = fs::remove_file(&wav_out);
 }
 
 #[test]

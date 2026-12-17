@@ -114,6 +114,14 @@ impl Wav {
 }
 
 fn read_wav_bytes(path: &Path) -> Result<Vec<u8>, CodecError> {
+    // 先检查路径元数据：在 Unix 上直接 open FIFO 会阻塞到有写端，必须在 open 前拒绝。
+    let meta = fs::metadata(path).map_err(|e| CodecError::Io(e.to_string()))?;
+    if !meta.file_type().is_file() {
+        return Err(CodecError::Io("not a regular file".into()));
+    }
+    if meta.len() > MAX_WAV_BYTES {
+        return Err(CodecError::TooLarge);
+    }
     let file = fs::File::open(path).map_err(|e| CodecError::Io(e.to_string()))?;
     let meta = file.metadata().map_err(|e| CodecError::Io(e.to_string()))?;
     if !meta.file_type().is_file() {
@@ -349,6 +357,19 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         assert!(matches!(read_wav(&dir), Err(CodecError::Io(_))));
         let _ = fs::remove_dir(&dir);
+
+        #[cfg(unix)]
+        {
+            let fifo = tmp("fifo.wav");
+            let _ = fs::remove_file(&fifo);
+            let status = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("run mkfifo");
+            assert!(status.success());
+            assert!(matches!(read_wav(&fifo), Err(CodecError::Io(_))));
+            let _ = fs::remove_file(&fifo);
+        }
     }
 
     #[test]

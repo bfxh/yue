@@ -4,10 +4,11 @@
 
 use std::env;
 use std::fs;
+use std::io::Read;
 use std::process::ExitCode;
 
 use yue_bank::{
-    hex, parse_hex, sha256, HttpRemote, LocalStore, Manifest, ManifestSignature, RemoteStore,
+    hex, parse_hex, HttpRemote, LocalStore, Manifest, ManifestSignature, RemoteStore, Sha256,
 };
 use yue_codec::{read_wav, write_wav, Wav};
 use yue_core::UnknownReason;
@@ -36,10 +37,85 @@ fn usage() -> ExitCode {
     ExitCode::from(2)
 }
 
+/// CLI 整文件读入的默认上限（256 MiB），与 `yue-codec::MAX_WAV_BYTES` 一致。
+const MAX_CLI_INPUT_BYTES: u64 = 256 * 1024 * 1024;
+
+fn size_limit_error(limit: u64) -> String {
+    format!("file exceeds size limit of {limit} bytes")
+}
+
+fn check_regular_file(path: &str, limit: u64) -> Result<u64, String> {
+    // 先检查路径元数据再 open：Unix 上直接 open FIFO 会阻塞到有写端。
+    let meta = fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("not a regular file".to_string());
+    }
+    if meta.len() > limit {
+        return Err(size_limit_error(limit));
+    }
+    Ok(meta.len())
+}
+
+fn read_file_limited(path: &str, limit: u64) -> Result<Vec<u8>, String> {
+    check_regular_file(path, limit)?;
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("not a regular file".to_string());
+    }
+    if meta.len() > limit {
+        return Err(size_limit_error(limit));
+    }
+    let initial = usize::try_from(meta.len()).map_err(|_| size_limit_error(limit))?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(initial)
+        .map_err(|_| "out of memory".to_string())?;
+    let mut limited = file.take(limit + 1);
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        let n = limited.read(&mut chunk).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        if bytes.len() as u64 + n as u64 > limit {
+            return Err(size_limit_error(limit));
+        }
+        bytes
+            .try_reserve(n)
+            .map_err(|_| "out of memory".to_string())?;
+        bytes.extend_from_slice(&chunk[..n]);
+    }
+    Ok(bytes)
+}
+
+fn read_text_limited(path: &str) -> Result<String, String> {
+    let bytes = read_file_limited(path, MAX_CLI_INPUT_BYTES)?;
+    String::from_utf8(bytes).map_err(|_| "file is not valid UTF-8".to_string())
+}
+
 fn cmd_hash(path: &str) -> ExitCode {
-    match fs::read(path) {
-        Ok(bytes) => {
-            println!("{}", hex(&sha256(&bytes)));
+    let result = (|| -> Result<[u8; 32], String> {
+        check_regular_file(path, u64::MAX)?;
+        let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+        let meta = file.metadata().map_err(|e| e.to_string())?;
+        if !meta.is_file() {
+            return Err("not a regular file".to_string());
+        }
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        Ok(hasher.finalize())
+    })();
+    match result {
+        Ok(digest) => {
+            println!("{}", hex(&digest));
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -157,8 +233,7 @@ fn cmd_store(args: &[String]) -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 };
-                match fs::read(file)
-                    .map_err(|e| e.to_string())
+                match read_file_limited(file, MAX_CLI_INPUT_BYTES)
                     .and_then(|b| store.put(&b).map_err(|e| e.to_string()))
                 {
                     Ok(hash) => {
@@ -228,7 +303,7 @@ fn cmd_store(args: &[String]) -> ExitCode {
         },
         Some("verify") => match (args.get(1), args.get(2)) {
             (Some(root), Some(manifest)) => {
-                let text = match fs::read_to_string(manifest) {
+                let text = match read_text_limited(manifest) {
                     Ok(t) => t,
                     Err(e) => {
                         eprintln!("yue: {e}");
@@ -263,7 +338,7 @@ fn cmd_store(args: &[String]) -> ExitCode {
 }
 
 fn read_manifest(path: &str) -> Result<Manifest, String> {
-    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let text = read_text_limited(path)?;
     Manifest::parse(&text).map_err(|e| e.to_string())
 }
 
@@ -275,7 +350,7 @@ fn cmd_sign(manifest: &str, key_id: &str, key_file: &str, sig_out: &str) -> Exit
             return ExitCode::FAILURE;
         }
     };
-    let key = match fs::read(key_file) {
+    let key = match read_file_limited(key_file, MAX_CLI_INPUT_BYTES) {
         Ok(k) => k,
         Err(e) => {
             eprintln!("yue: {e}");
@@ -305,7 +380,7 @@ fn cmd_verify_signature(manifest: &str, sig_file: &str, key_file: &str) -> ExitC
             return ExitCode::FAILURE;
         }
     };
-    let sig_text = match fs::read_to_string(sig_file) {
+    let sig_text = match read_text_limited(sig_file) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("yue: {e}");
@@ -319,7 +394,7 @@ fn cmd_verify_signature(manifest: &str, sig_file: &str, key_file: &str) -> ExitC
             return ExitCode::FAILURE;
         }
     };
-    let key = match fs::read(key_file) {
+    let key = match read_file_limited(key_file, MAX_CLI_INPUT_BYTES) {
         Ok(k) => k,
         Err(e) => {
             eprintln!("yue: {e}");
@@ -448,14 +523,14 @@ fn cmd_phys(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         Some("render") => match (args.get(1), args.get(2), args.get(3)) {
             (Some(manifest), Some(events), Some(out)) => {
-                let manifest_text = match fs::read_to_string(manifest) {
+                let manifest_text = match read_text_limited(manifest) {
                     Ok(t) => t,
                     Err(e) => {
                         eprintln!("yue: {e}");
                         return ExitCode::FAILURE;
                     }
                 };
-                let events_text = match fs::read_to_string(events) {
+                let events_text = match read_text_limited(events) {
                     Ok(t) => t,
                     Err(e) => {
                         eprintln!("yue: {e}");
