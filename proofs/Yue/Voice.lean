@@ -659,4 +659,502 @@ theorem start_invariants (pool : Pool) (p frames : Nat)
    start_idsUnique pool p frames huniq hfresh,
    start_idsFresh pool p frames hfresh⟩
 
+/-- 某个 id 是否存在于语音列表中。 -/
+def hasVoiceBool (id : Nat) (vs : List Voice) : Bool :=
+  decide (∃ v ∈ vs, v.id = id)
+
+/-- 某个 id 是否对应至少一条虚拟语音。 -/
+def hasVirtualBool (id : Nat) (vs : List Voice) : Bool :=
+  decide (∃ v ∈ vs, v.id = id ∧ v.state = .virtual)
+
+/-- 停止指定 id 的语音：命中时标记为停止并返回 `true`，否则池不变并返回 `false`。 -/
+def stop (pool : Pool) (id : Nat) : Bool × Pool :=
+  if hasVoiceBool id pool.voices then
+    (true, { pool with voices := markStopped id pool.voices })
+  else
+    (false, pool)
+
+/-- 把指定 id 的虚拟语音转为活跃；其他语音保持不变。 -/
+def reviveVoice (id : Nat) (v : Voice) : Voice :=
+  if v.id = id ∧ v.state = .virtual then
+    { v with state := .active }
+  else v
+
+/-- 复活指定 id 的虚拟语音：池未满且存在该虚拟语音时成功并返回 `true`，否则池不变。 -/
+def revive (pool : Pool) (id : Nat) : Bool × Pool :=
+  if activeCount pool.voices < pool.maxActive ∧ hasVirtualBool id pool.voices then
+    (true, { pool with voices := pool.voices.map (reviveVoice id) })
+  else
+    (false, pool)
+
+/-- `hasVoiceBool` 为真当且仅当列表中存在该 id。 -/
+theorem hasVoiceBool_eq_true_iff (id : Nat) (vs : List Voice) :
+    hasVoiceBool id vs = true ↔ ∃ v ∈ vs, v.id = id := by
+  simp [hasVoiceBool]
+
+/-- `hasVirtualBool` 为真当且仅当列表中存在该 id 的虚拟语音。 -/
+theorem hasVirtualBool_eq_true_iff (id : Nat) (vs : List Voice) :
+    hasVirtualBool id vs = true ↔ ∃ v ∈ vs, v.id = id ∧ v.state = .virtual := by
+  simp [hasVirtualBool]
+
+/-- 标记停止是幂等的。 -/
+theorem markStoppedVoice_idem (id : Nat) (v : Voice) :
+    markStoppedVoice id (markStoppedVoice id v) = markStoppedVoice id v := by
+  unfold markStoppedVoice
+  by_cases h : v.id = id <;> simp [h]
+
+/-- 对整个列表标记停止是幂等的。 -/
+theorem markStopped_idem (id : Nat) (vs : List Voice) :
+    markStopped id (markStopped id vs) = markStopped id vs := by
+  induction vs with
+  | nil => rfl
+  | cons v rest ih =>
+      simp [markStopped, markStoppedVoice_idem]
+
+/-- 标记停止保持“该 id 是否存在”。 -/
+theorem hasVoiceBool_markStopped (id : Nat) (vs : List Voice) :
+    hasVoiceBool id (markStopped id vs) = hasVoiceBool id vs := by
+  by_cases hb : hasVoiceBool id vs = true
+  · have hb' : hasVoiceBool id (markStopped id vs) = true := by
+      rw [hasVoiceBool_eq_true_iff] at hb ⊢
+      rcases hb with ⟨v, hv, hvid⟩
+      exact ⟨markStoppedVoice id v, List.mem_map.mpr ⟨v, hv, rfl⟩,
+        by rw [markStoppedVoice_id, hvid]⟩
+    rw [hb, hb']
+  · have hbf := bool_eq_false_of_not_true _ hb
+    have hb' : hasVoiceBool id (markStopped id vs) = false := by
+      cases hm : hasVoiceBool id (markStopped id vs) with
+      | false => rfl
+      | true =>
+          rw [hasVoiceBool_eq_true_iff] at hm
+          rcases hm with ⟨v, hv, hvid⟩
+          rcases List.mem_map.mp hv with ⟨u, hu, rfl⟩
+          have huid : u.id = id := by
+            rw [← markStoppedVoice_id id u]
+            exact hvid
+          have hu_true : hasVoiceBool id vs = true :=
+            (hasVoiceBool_eq_true_iff id vs).mpr ⟨u, hu, huid⟩
+          rw [hbf] at hu_true
+          cases hu_true
+    rw [hb', hbf]
+
+/-- `stop` 返回 `true` 当且仅当列表中原来存在该 id。 -/
+theorem stop_fst_eq_true_iff (pool : Pool) (id : Nat) :
+    (stop pool id).1 = true ↔ hasVoiceBool id pool.voices = true := by
+  unfold stop
+  by_cases hb : hasVoiceBool id pool.voices = true <;> simp [hb]
+
+/-- 标记停止后，所有匹配该 id 的语音状态都是 `stopped`。 -/
+theorem markStopped_mem_state_of_id (id : Nat) (vs : List Voice) (v : Voice)
+    (hv : v ∈ markStopped id vs) (hvid : v.id = id) : v.state = .stopped := by
+  rcases List.mem_map.mp hv with ⟨u, _, rfl⟩
+  have huid : u.id = id := by
+    rw [← markStoppedVoice_id id u]
+    exact hvid
+  simp [markStoppedVoice, huid]
+
+/-- 标记停止后，不存在该 id 的虚拟语音。 -/
+theorem hasVirtualBool_markStopped_false (id : Nat) (vs : List Voice) :
+    hasVirtualBool id (markStopped id vs) = false := by
+  cases hb : hasVirtualBool id (markStopped id vs) with
+  | false => rfl
+  | true =>
+      rcases (hasVirtualBool_eq_true_iff id (markStopped id vs)).mp hb with
+        ⟨v, hv, hvid, hvirt⟩
+      have hstop := markStopped_mem_state_of_id id vs v hv hvid
+      rw [hstop] at hvirt
+      cases hvirt
+
+/-- `stop` 命中时返回 `true`，并把目标 id 标记为停止。 -/
+theorem stop_voices_of_hit (pool : Pool) (id : Nat)
+    (h : hasVoiceBool id pool.voices = true) :
+    (stop pool id).1 = true ∧
+    (stop pool id).2.voices = markStopped id pool.voices := by
+  unfold stop
+  simp [h]
+
+/-- `stop` 命中后，新池中存在同 id 且状态为 `stopped` 的语音。 -/
+theorem stop_hit_marks_stopped (pool : Pool) (id : Nat)
+    (h : hasVoiceBool id pool.voices = true) :
+    ∃ v' ∈ (stop pool id).2.voices, v'.id = id ∧ v'.state = .stopped := by
+  rcases (hasVoiceBool_eq_true_iff id pool.voices).mp h with ⟨v, hv, hvid⟩
+  have hstop := stop_voices_of_hit pool id h
+  rw [hstop.2]
+  refine ⟨markStoppedVoice id v, List.mem_map.mpr ⟨v, hv, rfl⟩, ?_, ?_⟩
+  · rw [markStoppedVoice_id, hvid]
+  · simp [markStoppedVoice, hvid]
+
+/-- `stop` 不增加活跃语音数。 -/
+theorem stop_activeCount_le (pool : Pool) (id : Nat) :
+    activeCount (stop pool id).2.voices ≤ activeCount pool.voices := by
+  unfold stop
+  by_cases hb : hasVoiceBool id pool.voices = true
+  · rw [ite_eq_left hb]
+    exact activeCount_markStopped_le id pool.voices
+  · rw [ite_eq_right hb]
+    exact Nat.le_refl _
+
+/-- 目标活跃且 id 唯一时，`stop` 恰使活跃数减一。 -/
+theorem stop_activeCount_of_active_hit (pool : Pool) (id : Nat)
+    (huniq : idsUnique pool.voices)
+    (hact : ∃ v ∈ pool.voices, v.id = id ∧ v.state = .active) :
+    activeCount (stop pool id).2.voices + 1 = activeCount pool.voices := by
+  have hhit : hasVoiceBool id pool.voices = true := by
+    rcases hact with ⟨v, hv, hvid, _⟩
+    exact (hasVoiceBool_eq_true_iff id pool.voices).mpr ⟨v, hv, hvid⟩
+  have hstop := stop_voices_of_hit pool id hhit
+  rw [hstop.2]
+  exact activeCount_markStopped_of_mem_active id pool.voices huniq hact
+
+/-- `stop` 保持 id 唯一性。 -/
+theorem stop_idsUnique (pool : Pool) (id : Nat) (huniq : idsUnique pool.voices) :
+    idsUnique (stop pool id).2.voices := by
+  unfold stop
+  by_cases hb : hasVoiceBool id pool.voices = true
+  · rw [ite_eq_left hb]
+    exact idsUnique_markStopped id pool.voices huniq
+  · rw [ite_eq_right hb]
+    exact huniq
+
+/-- `stop` 保持“所有 id 小于下一个 id”。 -/
+theorem stop_idsFresh (pool : Pool) (id : Nat)
+    (hfresh : ∀ v ∈ pool.voices, v.id < pool.nextId) :
+    ∀ v ∈ (stop pool id).2.voices, v.id < (stop pool id).2.nextId := by
+  unfold stop
+  by_cases hb : hasVoiceBool id pool.voices = true
+  · rw [ite_eq_left hb]
+    exact idsFresh_markStopped id pool.voices pool.nextId hfresh
+  · rw [ite_eq_right hb]
+    exact hfresh
+
+/-- `stop` 同时保持容量、id 唯一与 id 新鲜三个不变量。 -/
+theorem stop_invariants (pool : Pool) (id : Nat)
+    (hcap : activeCount pool.voices ≤ pool.maxActive)
+    (huniq : idsUnique pool.voices)
+    (hfresh : ∀ v ∈ pool.voices, v.id < pool.nextId) :
+    activeCount (stop pool id).2.voices ≤ pool.maxActive ∧
+    idsUnique (stop pool id).2.voices ∧
+    (∀ v ∈ (stop pool id).2.voices, v.id < (stop pool id).2.nextId) :=
+  ⟨Nat.le_trans (stop_activeCount_le pool id) hcap,
+   stop_idsUnique pool id huniq,
+   stop_idsFresh pool id hfresh⟩
+
+/-- 对同一 id 连续 `stop` 是幂等的（语音列表不变）。 -/
+theorem stop_idempotent_voices (pool : Pool) (id : Nat) :
+    (stop (stop pool id).2 id).2.voices = (stop pool id).2.voices := by
+  unfold stop
+  by_cases hb : hasVoiceBool id pool.voices = true
+  · have h1 : hasVoiceBool id (markStopped id pool.voices) = true := by
+      rw [hasVoiceBool_markStopped, hb]
+    simp only [hb, h1, ↓reduceIte]
+    exact markStopped_idem id pool.voices
+  · have hbf := bool_eq_false_of_not_true _ hb
+    simp [hbf]
+
+/-- `reviveVoice` 不改变语音 id。 -/
+theorem reviveVoice_id (id : Nat) (v : Voice) : (reviveVoice id v).id = v.id := by
+  unfold reviveVoice
+  split <;> rfl
+
+/-- `stopped` 语音不会被 `reviveVoice` 改变。 -/
+theorem reviveVoice_stopped (id : Nat) (v : Voice) (h : v.state = .stopped) :
+    reviveVoice id v = v := by
+  unfold reviveVoice
+  have hnot : ¬ (v.id = id ∧ v.state = .virtual) := by
+    intro hc
+    rw [h] at hc
+    cases hc.2
+  simp [hnot]
+
+/-- `reviveVoice` 不改变语音的 id 列表。 -/
+theorem revive_ids (id : Nat) (vs : List Voice) :
+    (vs.map (reviveVoice id)).map Voice.id = vs.map Voice.id := by
+  induction vs with
+  | nil => rfl
+  | cons v rest ih =>
+      simp [List.map_cons, reviveVoice_id, ih]
+
+/-- `reviveVoice` 保持 id 唯一性。 -/
+theorem idsUnique_revive (id : Nat) (vs : List Voice) (h : idsUnique vs) :
+    idsUnique (vs.map (reviveVoice id)) := by
+  unfold idsUnique at h ⊢
+  rw [revive_ids]
+  exact h
+
+/-- `reviveVoice` 保持 id 新鲜性。 -/
+theorem idsFresh_revive (id : Nat) (vs : List Voice) (nextId : Nat)
+    (h : idsFresh vs nextId) :
+    idsFresh (vs.map (reviveVoice id)) nextId := by
+  intro v hv
+  rcases List.mem_map.mp hv with ⟨u, hu, rfl⟩
+  rw [reviveVoice_id]
+  exact h u hu
+
+/-- `reviveVoice` 不减少语音的活跃贡献。 -/
+theorem voiceActive_reviveVoice_le (id : Nat) (v : Voice) :
+    voiceActive v ≤ voiceActive (reviveVoice id v) := by
+  unfold reviveVoice
+  by_cases hc : v.id = id ∧ v.state = .virtual
+  · simp [hc, voiceActive]
+  · simp [hc]
+
+/-- `reviveVoice` 最多让一条语音的活跃贡献增加一。 -/
+theorem voiceActive_reviveVoice_le_succ (id : Nat) (v : Voice) :
+    voiceActive (reviveVoice id v) ≤ voiceActive v + 1 := by
+  unfold reviveVoice
+  by_cases hc : v.id = id ∧ v.state = .virtual
+  · simp [hc, voiceActive]
+  · simp [hc]
+
+/-- 复活映射不减少整个列表的活跃数。 -/
+theorem activeCount_revive_le (id : Nat) (vs : List Voice) :
+    activeCount vs ≤ activeCount (vs.map (reviveVoice id)) := by
+  induction vs with
+  | nil => simp [activeCount]
+  | cons v rest ih =>
+      simp only [List.map_cons, activeCount]
+      have hv := voiceActive_reviveVoice_le id v
+      omega
+
+/-- id 唯一且存在目标虚拟语音时，复活映射恰使活跃数加一。 -/
+theorem activeCount_revive_eq_add (id : Nat) (vs : List Voice)
+    (huniq : idsUnique vs)
+    (hex : ∃ v ∈ vs, v.id = id ∧ v.state = .virtual) :
+    activeCount (vs.map (reviveVoice id)) = activeCount vs + 1 := by
+  induction vs with
+  | nil =>
+      rcases hex with ⟨_, hv, _⟩
+      cases hv
+  | cons x rest ih =>
+      unfold idsUnique at huniq
+      simp only [List.map_cons, List.nodup_cons] at huniq
+      rcases hex with ⟨w, hw, hwid, hwstate⟩
+      by_cases hxid : x.id = id
+      · have hxstate : x.state = .virtual := by
+          cases hw with
+          | head => exact hwstate
+          | tail _ htail =>
+              have hmem : w.id ∈ rest.map Voice.id := List.mem_map.mpr ⟨w, htail, rfl⟩
+              have hne : w.id ≠ x.id := by
+                intro heq
+                apply huniq.1
+                have hmem' : x.id ∈ rest.map Voice.id := by
+                  rw [← heq]
+                  exact hmem
+                exact hmem'
+              exact False.elim (hne (hwid.trans hxid.symm))
+        have hrest_no : ¬ ∃ u ∈ rest, u.id = id ∧ u.state = .virtual := by
+          rintro ⟨u, hu, huid, _⟩
+          apply huniq.1
+          have hux : u.id = x.id := huid.trans hxid.symm
+          have hmem : u.id ∈ rest.map Voice.id := List.mem_map.mpr ⟨u, hu, rfl⟩
+          simpa [hux] using hmem
+        have hrest_same : rest.map (reviveVoice id) = rest := by
+          have hmap : rest.map (reviveVoice id) = rest.map (fun x => x) := by
+            apply List.map_congr_left
+            intro u hu
+            unfold reviveVoice
+            have hnot : ¬ (u.id = id ∧ u.state = .virtual) := by
+              intro hc
+              exact hrest_no ⟨u, hu, hc⟩
+            simp [hnot]
+          simpa using hmap
+        have hxmap : reviveVoice id x = { x with state := .active } := by
+          unfold reviveVoice
+          simp [hxid, hxstate]
+        have hleft : activeCount ((x :: rest).map (reviveVoice id)) = 1 + activeCount rest := by
+          simp only [List.map_cons, activeCount]
+          rw [hxmap, hrest_same]
+          simp [voiceActive]
+        have hright : activeCount (x :: rest) = activeCount rest := by
+          simp [activeCount, voiceActive, hxstate]
+        omega
+      · have hw_tail : w ∈ rest := by
+          cases hw with
+          | head => exact False.elim (hxid hwid)
+          | tail _ htail => exact htail
+        have hrec := ih huniq.2 ⟨w, hw_tail, hwid, hwstate⟩
+        have hxmap : reviveVoice id x = x := by
+          unfold reviveVoice
+          have hnot : ¬ (x.id = id ∧ x.state = .virtual) := fun hc => hxid hc.1
+          simp [hnot]
+        simp only [List.map_cons, activeCount]
+        rw [hxmap]
+        omega
+
+/-- id 唯一时，复活映射最多让整个列表的活跃数增加一。 -/
+theorem activeCount_revive_le_succ (id : Nat) (vs : List Voice)
+    (huniq : idsUnique vs) :
+    activeCount (vs.map (reviveVoice id)) ≤ activeCount vs + 1 := by
+  by_cases hb : hasVirtualBool id vs = true
+  · have hex := (hasVirtualBool_eq_true_iff id vs).mp hb
+    have heq := activeCount_revive_eq_add id vs huniq hex
+    omega
+  · have hbf := bool_eq_false_of_not_true _ hb
+    have hsame : vs.map (reviveVoice id) = vs := by
+      have hmap : vs.map (reviveVoice id) = vs.map (fun x => x) := by
+        apply List.map_congr_left
+        intro v hv
+        unfold reviveVoice
+        have hnot : ¬ (v.id = id ∧ v.state = .virtual) := by
+          intro hc
+          have htrue : hasVirtualBool id vs = true :=
+            (hasVirtualBool_eq_true_iff id vs).mpr ⟨v, hv, hc.1, hc.2⟩
+          rw [hbf] at htrue
+          cases htrue
+        simp [hnot]
+      simpa using hmap
+    rw [hsame]
+    omega
+
+/-- `revive` 成功时返回 `true`，并把语音列表映射为 `reviveVoice id`。 -/
+theorem revive_voices_of_hit (pool : Pool) (id : Nat)
+    (h : activeCount pool.voices < pool.maxActive ∧
+      hasVirtualBool id pool.voices = true) :
+    (revive pool id).1 = true ∧
+    (revive pool id).2.voices = pool.voices.map (reviveVoice id) := by
+  unfold revive
+  simp [h]
+
+/-- `revive` 返回 `true` 当且仅当池未满且存在目标虚拟语音。 -/
+theorem revive_fst_eq_true_iff (pool : Pool) (id : Nat) :
+    (revive pool id).1 = true ↔
+      activeCount pool.voices < pool.maxActive ∧
+      hasVirtualBool id pool.voices = true := by
+  unfold revive
+  by_cases hc : activeCount pool.voices < pool.maxActive ∧ hasVirtualBool id pool.voices = true
+  · rw [ite_eq_left hc]
+    exact ⟨fun _ => hc, fun _ => rfl⟩
+  · rw [ite_eq_right hc]
+    simp [hc]
+
+/-- 复活成功时，新池中存在同 id、保持优先级与帧位置且状态为 `active` 的语音。 -/
+theorem revive_marks_active_of_mem (pool : Pool) (id : Nat) (v : Voice)
+    (hv : v ∈ pool.voices) (hvid : v.id = id) (hvirt : v.state = .virtual)
+    (hslot : activeCount pool.voices < pool.maxActive) :
+    (revive pool id).1 = true ∧
+    ∃ v' ∈ (revive pool id).2.voices,
+      v'.id = id ∧ v'.priority = v.priority ∧ v'.frames = v.frames ∧
+      v'.state = .active := by
+  have hbv : hasVirtualBool id pool.voices = true :=
+    (hasVirtualBool_eq_true_iff id pool.voices).mpr ⟨v, hv, hvid, hvirt⟩
+  have hcond : activeCount pool.voices < pool.maxActive ∧ hasVirtualBool id pool.voices = true :=
+    ⟨hslot, hbv⟩
+  have hres := revive_voices_of_hit pool id hcond
+  refine ⟨hres.1, ?_⟩
+  rw [hres.2]
+  refine ⟨reviveVoice id v, List.mem_map.mpr ⟨v, hv, rfl⟩, ?_, ?_, ?_, ?_⟩
+  · rw [reviveVoice_id, hvid]
+  · unfold reviveVoice
+    simp [hvid, hvirt]
+  · unfold reviveVoice
+    simp [hvid, hvirt]
+  · unfold reviveVoice
+    simp [hvid, hvirt]
+
+/-- `revive` 保持活跃数不超过上限（需要原池已满足上限且 id 唯一）。 -/
+theorem revive_activeCount_le (pool : Pool) (id : Nat)
+    (hcap : activeCount pool.voices ≤ pool.maxActive)
+    (huniq : idsUnique pool.voices) :
+    activeCount (revive pool id).2.voices ≤ pool.maxActive := by
+  unfold revive
+  by_cases hc : activeCount pool.voices < pool.maxActive ∧ hasVirtualBool id pool.voices = true
+  · rw [ite_eq_left hc]
+    change activeCount (pool.voices.map (reviveVoice id)) ≤ pool.maxActive
+    have hs := activeCount_revive_le_succ id pool.voices huniq
+    omega
+  · rw [ite_eq_right hc]
+    exact hcap
+
+/-- 池未满、目标为虚拟语音且 id 唯一时，`revive` 恰使活跃数加一。 -/
+theorem revive_activeCount_of_virtual_hit (pool : Pool) (id : Nat)
+    (huniq : idsUnique pool.voices) (hslot : activeCount pool.voices < pool.maxActive)
+    (hex : ∃ v ∈ pool.voices, v.id = id ∧ v.state = .virtual) :
+    activeCount (revive pool id).2.voices = activeCount pool.voices + 1 := by
+  have hbv : hasVirtualBool id pool.voices = true :=
+    (hasVirtualBool_eq_true_iff id pool.voices).mpr hex
+  have hcond : activeCount pool.voices < pool.maxActive ∧ hasVirtualBool id pool.voices = true :=
+    ⟨hslot, hbv⟩
+  have hres := revive_voices_of_hit pool id hcond
+  rw [hres.2]
+  exact activeCount_revive_eq_add id pool.voices huniq hex
+
+/-- `revive` 保持 id 唯一性。 -/
+theorem revive_idsUnique (pool : Pool) (id : Nat) (huniq : idsUnique pool.voices) :
+    idsUnique (revive pool id).2.voices := by
+  unfold revive
+  by_cases hc : activeCount pool.voices < pool.maxActive ∧ hasVirtualBool id pool.voices = true
+  · rw [ite_eq_left hc]
+    exact idsUnique_revive id pool.voices huniq
+  · rw [ite_eq_right hc]
+    exact huniq
+
+/-- `revive` 保持“所有 id 小于下一个 id”。 -/
+theorem revive_idsFresh (pool : Pool) (id : Nat)
+    (hfresh : ∀ v ∈ pool.voices, v.id < pool.nextId) :
+    ∀ v ∈ (revive pool id).2.voices, v.id < (revive pool id).2.nextId := by
+  unfold revive
+  by_cases hc : activeCount pool.voices < pool.maxActive ∧ hasVirtualBool id pool.voices = true
+  · rw [ite_eq_left hc]
+    exact idsFresh_revive id pool.voices pool.nextId hfresh
+  · rw [ite_eq_right hc]
+    exact hfresh
+
+/-- 池满时 `revive` 失败且池不变。 -/
+theorem revive_full (pool : Pool) (id : Nat)
+    (hfull : pool.maxActive ≤ activeCount pool.voices) :
+    revive pool id = (false, pool) := by
+  unfold revive
+  have hnot : ¬ (activeCount pool.voices < pool.maxActive ∧ hasVirtualBool id pool.voices = true) := by
+    intro hc
+    omega
+  rw [ite_eq_right hnot]
+
+/-- 不存在目标虚拟语音时 `revive` 失败且池不变。 -/
+theorem revive_no_virtual (pool : Pool) (id : Nat)
+    (h : ∀ v ∈ pool.voices, v.id = id → v.state ≠ .virtual) :
+    revive pool id = (false, pool) := by
+  have hb : hasVirtualBool id pool.voices = false := by
+    cases hv : hasVirtualBool id pool.voices with
+    | false => rfl
+    | true =>
+        rcases (hasVirtualBool_eq_true_iff id pool.voices).mp hv with ⟨v, hvm, hvid, hvirt⟩
+        exact False.elim (h v hvm hvid hvirt)
+  unfold revive
+  have hnot : ¬ (activeCount pool.voices < pool.maxActive ∧ hasVirtualBool id pool.voices = true) := by
+    intro hc
+    rw [hb] at hc
+    cases hc.2
+  rw [ite_eq_right hnot]
+
+/-- 已停止的语音不能被 `revive` 复活：停止后池不变且返回 `false`。 -/
+theorem revive_after_stop (pool : Pool) (id : Nat)
+    (h : hasVoiceBool id pool.voices = true) :
+    (revive (stop pool id).2 id).1 = false ∧
+    (revive (stop pool id).2 id).2 = (stop pool id).2 := by
+  have hstop := stop_voices_of_hit pool id h
+  have hnov : hasVirtualBool id (stop pool id).2.voices = false := by
+    rw [hstop.2]
+    exact hasVirtualBool_markStopped_false id pool.voices
+  have hnot : ¬ (activeCount (stop pool id).2.voices < (stop pool id).2.maxActive ∧
+      hasVirtualBool id (stop pool id).2.voices = true) := by
+    intro hc
+    rw [hnov] at hc
+    cases hc.2
+  unfold revive
+  rw [ite_eq_right hnot]
+  simp
+
+/-- `revive` 同时保持容量、id 唯一与 id 新鲜三个不变量。 -/
+theorem revive_invariants (pool : Pool) (id : Nat)
+    (hcap : activeCount pool.voices ≤ pool.maxActive)
+    (huniq : idsUnique pool.voices)
+    (hfresh : ∀ v ∈ pool.voices, v.id < pool.nextId) :
+    activeCount (revive pool id).2.voices ≤ pool.maxActive ∧
+    idsUnique (revive pool id).2.voices ∧
+    (∀ v ∈ (revive pool id).2.voices, v.id < (revive pool id).2.nextId) :=
+  ⟨revive_activeCount_le pool id hcap huniq,
+   revive_idsUnique pool id huniq,
+   revive_idsFresh pool id hfresh⟩
+
 end Yue
