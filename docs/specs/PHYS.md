@@ -185,6 +185,6 @@ cargo run -p yue-cli -- phys compare <ref.wav> <cand.wav> \
 
 ## 形式化边界
 
-`yue-phys` 的 JSON 解析器、SHA-256 校验、浮点合法性、参考渲染与 WAV 对拍判据**没有 Lean 精化证明**，只有 Rust 单元与一致性测试；理由：涉及浮点 `f32`/`f64`、指数格式数字解析、变长 JSON 与 `Vec` 实现，当前没有可信的误差与解析器模型。相邻的整数字节层（小端/大端字节表、字段串编解码、YLA1 前缀宽度）由 `proofs/Yue/Wire.lean` 的 18 条基础定理覆盖；C1 64 字节 ABI 另新增 10 条定理（`abiV1Widths` 宽度和 64、`fieldOffsets` 累计偏移表、`abiV1_decode_encode` 字段级精化、`abiV1_encode_length`、`leBytesAux_eq_zero_iff` 保留零判定），共 28 条（见 `docs/proofs/THEOREMS.md`）。这些定理仍不建模 Rust `to_le_bytes`/`f32` 解码器与错误优先级；`phys_abi.rs` 的 4 个性质测试在 Rust 侧锁定偏移与拒绝分支。
+`yue-phys` 的 JSON 解析器、SHA-256 校验、浮点合法性、参考渲染与 WAV 对拍判据**没有 Lean 精化证明**，只有 Rust 单元与一致性测试；理由：涉及浮点 `f32`/`f64`、指数格式数字解析、变长 JSON 与 `Vec` 实现，当前没有可信的误差与解析器模型。相邻的整数字节层（小端/大端字节表、字段串编解码、YLA1 前缀宽度与偏移）由 `proofs/Yue/Wire.lean` 的 18 条基础定理覆盖；C1 64 字节 ABI 另含 10 条布局定理（`abiV1Widths` 宽度和 64、`fieldOffsets` 累计偏移表、`abiV1_decode_encode` 字段级精化、`abiV1_encode_length`、`leBytesAux_eq_zero_iff` 保留零判定）；本轮新增 26 条字节级精化定理（字段流成功当且仅当字节数等于宽度和、截断/尾随拒绝、YLA1 前缀/头部累计偏移 `[0,4,5,6,7,8,12,14,18,22]`/`[0,4,5,6,7,8,12,14,18,22,26]`、26 字节长度预检与头部字段还原），共 54 条（见 `docs/proofs/THEOREMS.md`）。这些定理仍不建模 Rust `to_le_bytes`/`f32` 解码器与错误优先级；`phys_abi.rs` 的 4 个性质测试在 Rust 侧锁定偏移与拒绝分支。
 
 不证明、不承诺：连续声波/房间声学、感知音质、真实硬件时序、与 PHYS-AUDIO 实际实现是否渲染一致（需双方联合对拍后确认）、C2 实时回调。
