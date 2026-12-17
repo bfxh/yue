@@ -793,23 +793,26 @@ def wireByteAt (bytes : List Nat) (i : Nat) : Nat :=
 def wireWordAt (bytes : List Nat) (i w : Nat) : Nat :=
   fromLE (takeN w (dropN i bytes))
 
+/-- 按文档固定偏移从原始字节表抽取 `YLA1` 头部 10 个字段。 -/
+def wireHeaderOfBytes (bytes : List Nat) : WireHeader := {
+  magic := takeN 4 bytes,
+  version := wireByteAt bytes 4,
+  format := wireByteAt bytes 5,
+  channels := wireByteAt bytes 6,
+  reserved := wireByteAt bytes 7,
+  sampleRate := wireWordAt bytes 8 4,
+  samplesPerChannel := wireWordAt bytes 12 2,
+  frameIndex := wireWordAt bytes 14 4,
+  payloadLen := wireWordAt bytes 18 4,
+  crc := wireWordAt bytes 22 4
+}
+
 /-- `read_header` 的模型：先检查输入至少 26 字节，再按文档偏移取 10 个字段。 -/
 def parseWireHeader (bytes : List Nat) : Except WireError WireHeader :=
   if bytes.length < yla1HeaderBytes then
     .error (.truncated yla1HeaderBytes bytes.length)
   else
-    .ok {
-      magic := takeN 4 bytes,
-      version := wireByteAt bytes 4,
-      format := wireByteAt bytes 5,
-      channels := wireByteAt bytes 6,
-      reserved := wireByteAt bytes 7,
-      sampleRate := wireWordAt bytes 8 4,
-      samplesPerChannel := wireWordAt bytes 12 2,
-      frameIndex := wireWordAt bytes 14 4,
-      payloadLen := wireWordAt bytes 18 4,
-      crc := wireWordAt bytes 22 4
-    }
+    .ok (wireHeaderOfBytes bytes)
 
 /-- 输入不足 26 字节时，`read_header` 模型返回精确的 `Truncated { expected := 26, got := len }`。 -/
 theorem parseWireHeader_error_of_short (bytes : List Nat)
@@ -838,6 +841,40 @@ theorem parseWireHeader_isOk_iff (bytes : List Nat) :
     · omega
   · intro hge
     exact parseWireHeader_ok_of_ge bytes hge
+
+/-- 输入至少 26 字节时，`read_header` 等价于按固定偏移抽出的 `wireHeaderOfBytes`。 -/
+theorem parseWireHeader_eq_ok_of_ge (bytes : List Nat)
+    (h : yla1HeaderBytes ≤ bytes.length) :
+    parseWireHeader bytes = .ok (wireHeaderOfBytes bytes) := by
+  unfold parseWireHeader
+  have hnot : ¬ bytes.length < yla1HeaderBytes := by omega
+  simp [hnot]
+
+/-- 字节偏移精化：`wireHeaderOfBytes` 的 10 个字段逐一等于按
+`fieldOffsets yla1HeaderWidths = [0, 4, 5, 6, 7, 8, 12, 14, 18, 22, 26]`
+的起点与 `yla1HeaderWidths = [4, 1, 1, 1, 1, 4, 2, 4, 4, 4]` 的宽度切出的
+小端值（`magic` 保留原始 4 字节）。 -/
+theorem wireHeaderOfBytes_fields_at_offsets (bytes : List Nat) :
+    let h := wireHeaderOfBytes bytes
+    h.magic = takeN 4 bytes ∧
+    h.version = fromLE (takeN 1 (dropN 4 bytes)) ∧
+    h.format = fromLE (takeN 1 (dropN 5 bytes)) ∧
+    h.channels = fromLE (takeN 1 (dropN 6 bytes)) ∧
+    h.reserved = fromLE (takeN 1 (dropN 7 bytes)) ∧
+    h.sampleRate = fromLE (takeN 4 (dropN 8 bytes)) ∧
+    h.samplesPerChannel = fromLE (takeN 2 (dropN 12 bytes)) ∧
+    h.frameIndex = fromLE (takeN 4 (dropN 14 bytes)) ∧
+    h.payloadLen = fromLE (takeN 4 (dropN 18 bytes)) ∧
+    h.crc = fromLE (takeN 4 (dropN 22 bytes)) := by
+  simp [wireHeaderOfBytes, wireByteAt, wireWordAt]
+
+/-- `wireHeaderOfBytes` 的字段偏移与宽度表和 `fieldOffsets` 常量一致。 -/
+theorem wireHeaderOfBytes_offsets_match_table :
+    fieldOffsets yla1HeaderWidths = [0, 4, 5, 6, 7, 8, 12, 14, 18, 22, 26] ∧
+      yla1HeaderWidths = [4, 1, 1, 1, 1, 4, 2, 4, 4, 4] := by
+  constructor
+  · exact yla1_header_offsets_eq
+  · decide
 
 /-- 魔数校验：合法返回 `none`，否则返回 `BadMagic`。 -/
 def checkMagic (h : WireHeader) : Option WireError :=
@@ -1219,5 +1256,156 @@ theorem parseAndValidate_isOk_iff (maxWord : Nat) (cfg : WireConfig)
       cases hv : validatePacket maxWord cfg expectedFormat packetLen actualCrc hdr with
       | error e => simp [hv]
       | ok total => simp [hv]
+
+/-- 输入至少 26 字节时，`parseAndValidate` 先按固定偏移解析头部，再做完整校验。 -/
+theorem parseAndValidate_of_ge (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (bytes : List Nat)
+    (h : yla1HeaderBytes ≤ bytes.length) :
+    parseAndValidate maxWord cfg expectedFormat packetLen actualCrc bytes =
+      match validatePacket maxWord cfg expectedFormat packetLen actualCrc
+        (wireHeaderOfBytes bytes) with
+      | .error e => .error e
+      | .ok total => .ok (wireHeaderOfBytes bytes, total) := by
+  unfold parseAndValidate
+  rw [parseWireHeader_eq_ok_of_ge bytes h]
+
+/-- 字节级头部五项校验全通过当且仅当原始字节在固定偏移处的五个字段全合法。 -/
+theorem validateHeader_wireHeaderOfBytes_none_iff (cfg : WireConfig)
+    (expectedFormat : Nat) (bytes : List Nat) :
+    validateHeader cfg expectedFormat (wireHeaderOfBytes bytes) = none ↔
+      takeN 4 bytes = yla1Magic ∧ wireByteAt bytes 4 = 1 ∧
+        wireByteAt bytes 5 = expectedFormat ∧ wireByteAt bytes 7 = 0 ∧
+        wireByteAt bytes 6 = cfg.channels ∧
+        wireWordAt bytes 8 4 = cfg.sampleRate ∧
+        wireWordAt bytes 12 2 = cfg.samplesPerChannel := by
+  rw [validateHeader_none_iff]
+  simp [wireHeaderOfBytes]
+
+/-- 原始字节至少 26 字节且偏移 0 的 4 字节不是 `YLA1`：魔数错误最先返回。 -/
+theorem parseAndValidate_bad_magic_of_bytes (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (bytes : List Nat)
+    (hge : yla1HeaderBytes ≤ bytes.length) (hm : takeN 4 bytes ≠ yla1Magic) :
+    parseAndValidate maxWord cfg expectedFormat packetLen actualCrc bytes =
+      .error .badMagic := by
+  rw [parseAndValidate_of_ge maxWord cfg expectedFormat packetLen actualCrc bytes hge]
+  rw [validatePacket_magic_priority maxWord cfg expectedFormat packetLen actualCrc
+    (wireHeaderOfBytes bytes) (by simpa [wireHeaderOfBytes] using hm)]
+
+/-- 魔数合法但偏移 4 的版本字节不为 1：版本错误先于其余字段返回。 -/
+theorem parseAndValidate_bad_version_of_bytes (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (bytes : List Nat)
+    (hge : yla1HeaderBytes ≤ bytes.length) (hm : takeN 4 bytes = yla1Magic)
+    (hv : wireByteAt bytes 4 ≠ 1) :
+    parseAndValidate maxWord cfg expectedFormat packetLen actualCrc bytes =
+      .error (.badVersion (wireByteAt bytes 4)) := by
+  rw [parseAndValidate_of_ge maxWord cfg expectedFormat packetLen actualCrc bytes hge]
+  rw [validatePacket_version_priority maxWord cfg expectedFormat packetLen actualCrc
+    (wireHeaderOfBytes bytes) (by simpa [wireHeaderOfBytes] using hm)
+    (by simpa [wireHeaderOfBytes] using hv)]
+  rfl
+
+/-- 魔数与版本合法但偏移 5 的格式字节不匹配：格式错误先于其余校验返回。 -/
+theorem parseAndValidate_bad_format_of_bytes (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (bytes : List Nat)
+    (hge : yla1HeaderBytes ≤ bytes.length) (hm : takeN 4 bytes = yla1Magic)
+    (hv : wireByteAt bytes 4 = 1) (hf : wireByteAt bytes 5 ≠ expectedFormat) :
+    parseAndValidate maxWord cfg expectedFormat packetLen actualCrc bytes =
+      .error (.badFormat (wireByteAt bytes 5)) := by
+  rw [parseAndValidate_of_ge maxWord cfg expectedFormat packetLen actualCrc bytes hge]
+  rw [validatePacket_format_priority maxWord cfg expectedFormat packetLen actualCrc
+    (wireHeaderOfBytes bytes) (by simpa [wireHeaderOfBytes] using hm)
+    (by simpa [wireHeaderOfBytes] using hv)
+    (by simpa [wireHeaderOfBytes] using hf)]
+  rfl
+
+/-- 前三项合法但偏移 7 的保留字节非零：保留字节错误先于配置、长度与 CRC 返回。 -/
+theorem parseAndValidate_bad_reserved_of_bytes (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (bytes : List Nat)
+    (hge : yla1HeaderBytes ≤ bytes.length) (hm : takeN 4 bytes = yla1Magic)
+    (hv : wireByteAt bytes 4 = 1) (hf : wireByteAt bytes 5 = expectedFormat)
+    (hr : wireByteAt bytes 7 ≠ 0) :
+    parseAndValidate maxWord cfg expectedFormat packetLen actualCrc bytes =
+      .error (.badReserved (wireByteAt bytes 7)) := by
+  rw [parseAndValidate_of_ge maxWord cfg expectedFormat packetLen actualCrc bytes hge]
+  rw [validatePacket_reserved_priority maxWord cfg expectedFormat packetLen actualCrc
+    (wireHeaderOfBytes bytes) (by simpa [wireHeaderOfBytes] using hm)
+    (by simpa [wireHeaderOfBytes] using hv)
+    (by simpa [wireHeaderOfBytes] using hf)
+    (by simpa [wireHeaderOfBytes] using hr)]
+  rfl
+
+/-- 前四项合法但偏移 6/8/12 的配置字段与解码器配置不一致：配置错误先于长度与 CRC 返回。 -/
+theorem parseAndValidate_config_mismatch_of_bytes (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (bytes : List Nat)
+    (hge : yla1HeaderBytes ≤ bytes.length) (hm : takeN 4 bytes = yla1Magic)
+    (hv : wireByteAt bytes 4 = 1) (hf : wireByteAt bytes 5 = expectedFormat)
+    (hr : wireByteAt bytes 7 = 0)
+    (hc : ¬ (wireByteAt bytes 6 = cfg.channels ∧
+      wireWordAt bytes 8 4 = cfg.sampleRate ∧
+      wireWordAt bytes 12 2 = cfg.samplesPerChannel)) :
+    parseAndValidate maxWord cfg expectedFormat packetLen actualCrc bytes =
+      .error .configMismatch := by
+  rw [parseAndValidate_of_ge maxWord cfg expectedFormat packetLen actualCrc bytes hge]
+  rw [validatePacket_config_priority maxWord cfg expectedFormat packetLen actualCrc
+    (wireHeaderOfBytes bytes) (by simpa [wireHeaderOfBytes] using hm)
+    (by simpa [wireHeaderOfBytes] using hv)
+    (by simpa [wireHeaderOfBytes] using hf)
+    (by simpa [wireHeaderOfBytes] using hr)]
+  simpa [wireHeaderOfBytes] using hc
+
+/-- 头部字节五项全合法时，长度截断（含溢出）先于 CRC 返回。 -/
+theorem parseAndValidate_truncated_priority_of_bytes (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (bytes : List Nat) (e : WireError)
+    (hge : yla1HeaderBytes ≤ bytes.length)
+    (hok : validateHeader cfg expectedFormat (wireHeaderOfBytes bytes) = none)
+    (hlen : checkPacketLen maxWord packetLen (wireWordAt bytes 18 4) = .error e) :
+    parseAndValidate maxWord cfg expectedFormat packetLen actualCrc bytes = .error e := by
+  rw [parseAndValidate_of_ge maxWord cfg expectedFormat packetLen actualCrc bytes hge]
+  rw [validatePacket_truncated_priority maxWord cfg expectedFormat packetLen actualCrc
+    (wireHeaderOfBytes bytes) e hok hlen]
+
+/-- 头部字节五项全合法时，尾随字节错误先于 CRC 返回。 -/
+theorem parseAndValidate_trailing_priority_of_bytes (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (bytes : List Nat)
+    (hge : yla1HeaderBytes ≤ bytes.length)
+    (hok : validateHeader cfg expectedFormat (wireHeaderOfBytes bytes) = none)
+    (hlong : yla1HeaderBytes + wireWordAt bytes 18 4 ≤ maxWord ∧
+      yla1HeaderBytes + wireWordAt bytes 18 4 < packetLen) :
+    parseAndValidate maxWord cfg expectedFormat packetLen actualCrc bytes =
+      .error (.trailingBytes (yla1HeaderBytes + wireWordAt bytes 18 4) packetLen) := by
+  rw [parseAndValidate_of_ge maxWord cfg expectedFormat packetLen actualCrc bytes hge]
+  rw [validatePacket_trailing_priority maxWord cfg expectedFormat packetLen actualCrc
+    (wireHeaderOfBytes bytes) hok hlong]
+  rfl
+
+/-- 头部与长度都合法但偏移 22 的 CRC 与重算值不一致：返回 `BadCrc`。 -/
+theorem parseAndValidate_bad_crc_of_bytes (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (bytes : List Nat)
+    (hge : yla1HeaderBytes ≤ bytes.length)
+    (hok : validateHeader cfg expectedFormat (wireHeaderOfBytes bytes) = none)
+    (hl : checkPacketLen maxWord packetLen (wireWordAt bytes 18 4) =
+      .ok (yla1HeaderBytes + wireWordAt bytes 18 4))
+    (hcrc : wireWordAt bytes 22 4 ≠ actualCrc) :
+    parseAndValidate maxWord cfg expectedFormat packetLen actualCrc bytes =
+      .error (.badCrc (wireWordAt bytes 22 4) actualCrc) := by
+  rw [parseAndValidate_of_ge maxWord cfg expectedFormat packetLen actualCrc bytes hge]
+  rw [validatePacket_bad_crc maxWord cfg expectedFormat packetLen actualCrc
+    (wireHeaderOfBytes bytes) hok hl hcrc]
+  rfl
+
+/-- 字节级全部校验通过时，返回解析出的头部与声明总长 `26 + payload_len`。 -/
+theorem parseAndValidate_ok_of_bytes (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (bytes : List Nat)
+    (hge : yla1HeaderBytes ≤ bytes.length)
+    (hok : validateHeader cfg expectedFormat (wireHeaderOfBytes bytes) = none)
+    (hpacket : packetLen = yla1HeaderBytes + wireWordAt bytes 18 4)
+    (hmax : yla1HeaderBytes + wireWordAt bytes 18 4 ≤ maxWord)
+    (hcrc : wireWordAt bytes 22 4 = actualCrc) :
+    parseAndValidate maxWord cfg expectedFormat packetLen actualCrc bytes =
+      .ok (wireHeaderOfBytes bytes, yla1HeaderBytes + wireWordAt bytes 18 4) := by
+  rw [parseAndValidate_of_ge maxWord cfg expectedFormat packetLen actualCrc bytes hge]
+  rw [validatePacket_ok_of_all maxWord cfg expectedFormat packetLen actualCrc
+    (wireHeaderOfBytes bytes) hok hpacket hmax hcrc]
+  rfl
 
 end Yue

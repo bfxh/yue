@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **18 个模块、316 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **18 个模块、332 个定理**。
 
 ## 逐条清单
 
@@ -216,7 +216,7 @@ x >  ONE →  ONE
 | `outCount_down_one` | `outCount up 1 len = len * up` |
 | `outCount_latency_gap` | `0 < down → half ≤ len → outCount up down len ≤ outCount up down (len - half) + latencyOut up down half`（图侧 FIR 边延迟取整的输出充足性代数） |
 
-### `Yue/Time.lean`（5 条）
+### `Yue/Time.lean`（7 条）
 
 模型：`sampleAtBar N B P b = (b * (B * P) + N - 1) / N`，`barOfSample N B P s = (s * N) / (B * P)`；其中 `N = bpm.num`、`B = beats_per_bar`、`P = 60 * bpm.den * sample_rate`，只覆盖小节边界（`beat = tick = 0`，`ticks_per_beat` 约掉）。
 
@@ -227,6 +227,8 @@ x >  ONE →  ONE
 | `sampleAtBar_strict` | 同上前提下 `b1 < b2 → sampleAtBar … b1 < sampleAtBar … b2` |
 | `sampleAtBar_zero` | `0 < N → sampleAtBar N B P 0 = 0` |
 | `barOfSample_mono` | `s1 ≤ s2 → barOfSample … s1 ≤ barOfSample … s2` |
+| `sampleAtBar_barOfSample_le` | `0 < N`、`0 < B`、`0 < P` 时，`sampleAtBar N B P (barOfSample N B P s) ≤ s`（量化下界：归到小节后的边界不大于原样本号） |
+| `lt_sampleAtBar_barOfSample_succ` | 同上前提下，`s < sampleAtBar N B P (barOfSample N B P s + 1)`（量化上界：下一小节边界严格大于原样本号） |
 
 ### `Yue/Rle.lean`（33 条）
 
@@ -298,9 +300,9 @@ x >  ONE →  ONE
 
 该模块只覆盖 nibble 打包往返与步长索引上下界；不建模预测器累加、`i16` 饱和、步长表数值、误差/信噪比、`YLA1` 容器、CRC32 或 trait 适配器。
 
-### `Yue/Wire.lean`（82 条）
+### `Yue/Wire.lean`（96 条）
 
-模型：`leBytesAux n x` 每次取 `x % 256` 并从 `x / 256` 继续，产出最多 `n` 个小端字节（低位在前）；`fromLE` 以 `b % 256 + 256 * fromLE rest` 还原为 `Nat`。`beBytesAux n x = (leBytesAux n x).reverse`，`fromBE` 以 `(b % 256) * 256 ^ rest.length + fromBE rest` 还原。字段串模型用 `takeN`/`dropN` 切字节表：`takeFieldLE`/`takeFieldBE` 切一个 `w` 字节字段，`encodeFieldsLE`/`encodeFieldsBE` 按 `(宽度, 值)` 串接，`decodeFieldsLE`/`decodeFieldsBE` 按宽度列表依次切回字段值，并在字节数恰等于宽度和时成功、在截断或尾随字节时返回 `none`。另定义 `yla1PrefixWidths = [4,1,1,1,1,4,2,4,4]`、`yla1PrefixBytes`、`yla1HeaderBytes`、`yla1HeaderWidths = yla1PrefixWidths ++ [4]` 与 `parseYla1Header`（不足 26 字节拒绝，否则切出前 26 字节解码为 10 个字段）。C1 结构体模型：`abiV1Widths = [4,4,8,12,12,4,4,4,12]`、`abiV1Bytes`、`fieldOffsets`（累计偏移，末项为总字节数）。`YLA1` 校验顺序模型：`WireError` 枚举八种错误变体；`WireHeader` 存 10 个整数字段（`magic : List Nat`），`WireConfig` 存声道数/采样率/每声道样本数；`parseWireHeader` 先检查长度 26 再按文档偏移取字段；`validateHeader` 用显式嵌套 `match` 实现 `checkMagic → checkVersion → checkFormat → checkReserved → checkConfig` 短路；`checkCrc` 与 `checkPacketLen` 分别建模 CRC 相等判定和 `maxWord` 上限下的溢出/截断/尾随/成功分支；`validatePacket` 串联头部校验、长度校验和 CRC；`parseAndValidate` 串联头部解析与完整校验。
+模型：`leBytesAux n x` 每次取 `x % 256` 并从 `x / 256` 继续，产出最多 `n` 个小端字节（低位在前）；`fromLE` 以 `b % 256 + 256 * fromLE rest` 还原为 `Nat`。`beBytesAux n x = (leBytesAux n x).reverse`，`fromBE` 以 `(b % 256) * 256 ^ rest.length + fromBE rest` 还原。字段串模型用 `takeN`/`dropN` 切字节表：`takeFieldLE`/`takeFieldBE` 切一个 `w` 字节字段，`encodeFieldsLE`/`encodeFieldsBE` 按 `(宽度, 值)` 串接，`decodeFieldsLE`/`decodeFieldsBE` 按宽度列表依次切回字段值，并在字节数恰等于宽度和时成功、在截断或尾随字节时返回 `none`。另定义 `yla1PrefixWidths = [4,1,1,1,1,4,2,4,4]`、`yla1PrefixBytes`、`yla1HeaderBytes`、`yla1HeaderWidths = yla1PrefixWidths ++ [4]` 与 `parseYla1Header`（不足 26 字节拒绝，否则切出前 26 字节解码为 10 个字段）。C1 结构体模型：`abiV1Widths = [4,4,8,12,12,4,4,4,12]`、`abiV1Bytes`、`fieldOffsets`（累计偏移，末项为总字节数）。`YLA1` 校验顺序模型：`WireError` 枚举八种错误变体；`WireHeader` 存 10 个整数字段（`magic : List Nat`），`WireConfig` 存声道数/采样率/每声道样本数；`wireHeaderOfBytes` 按固定偏移从原始字节抽取 10 个字段（偏移 0/4/5/6/7/8/12/14/18/22，宽度 4/1/1/1/1/4/2/4/4/4），`parseWireHeader` 先检查长度 26 再返回它；`validateHeader` 用显式嵌套 `match` 实现 `checkMagic → checkVersion → checkFormat → checkReserved → checkConfig` 短路；`checkCrc` 与 `checkPacketLen` 分别建模 CRC 相等判定和 `maxWord` 上限下的溢出/截断/尾随/成功分支；`validatePacket` 串联头部校验、长度校验和 CRC；`parseAndValidate` 串联头部解析与完整校验。
 
 | 定理 | 内容 |
 | --- | --- |
@@ -361,6 +363,9 @@ x >  ONE →  ONE
 | `parseWireHeader_error_of_short` | 输入短于 26 字节时 `parseWireHeader` 返回 `Truncated 26 bytes.length` |
 | `parseWireHeader_ok_of_ge` | 输入至少 26 字节时 `parseWireHeader` 必成功解析出头部 |
 | `parseWireHeader_isOk_iff` | `parseWireHeader` 成功当且仅当输入长度至少 26 字节 |
+| `parseWireHeader_eq_ok_of_ge` | 输入至少 26 字节时，`parseWireHeader bytes = ok (wireHeaderOfBytes bytes)` |
+| `wireHeaderOfBytes_fields_at_offsets` | 10 个字段逐一等于按偏移 0/4/5/6/7/8/12/14/18/22 与宽度 4/1/1/1/1/4/2/4/4/4 从原字节表切出的小端值（`magic` 为前 4 字节） |
+| `wireHeaderOfBytes_offsets_match_table` | `fieldOffsets yla1HeaderWidths = [0,4,5,6,7,8,12,14,18,22,26]` 且 `yla1HeaderWidths = [4,1,1,1,1,4,2,4,4,4]` |
 | `validateHeader_bad_magic` | 魔数不合法时返回 `BadMagic`，其余字段任意 |
 | `validateHeader_bad_version` | 魔数合法而版本不为 1 时返回 `BadVersion h.version` |
 | `validateHeader_bad_format` | 魔数与版本合法而格式号不匹配时返回 `BadFormat h.format` |
@@ -386,8 +391,19 @@ x >  ONE →  ONE
 | `validatePacket_ok_iff` | 完整校验成功当且仅当头部 7 项、长度无溢出且精确、CRC 相等，并返回声明总长 |
 | `parseAndValidate_short_truncated` | 输入短于 26 字节时，`parseAndValidate` 的长度预检先于任何字段校验，返回 `Truncated 26 len` |
 | `parseAndValidate_isOk_iff` | `parseAndValidate` 成功当且仅当头部解析成功且 `validatePacket` 成功 |
+| `parseAndValidate_of_ge` | 输入至少 26 字节时，`parseAndValidate` 先解析出 `wireHeaderOfBytes bytes`，再转入 `validatePacket` |
+| `validateHeader_wireHeaderOfBytes_none_iff` | 字节级头部五项检查通过当且仅当原始字节偏移 0/4/5/7/6/8/12 的字段全部合法 |
+| `parseAndValidate_bad_magic_of_bytes` | 原始字节至少 26 字节且偏移 0 的 4 字节不等于 `YLA1` 时，魔数错误最先返回 |
+| `parseAndValidate_bad_version_of_bytes` | 魔数合法而偏移 4 的版本字节不为 1 时，返回 `BadVersion`（带原始版本字节） |
+| `parseAndValidate_bad_format_of_bytes` | 魔数与版本合法而偏移 5 的格式字节不匹配时，返回 `BadFormat` |
+| `parseAndValidate_bad_reserved_of_bytes` | 前三项合法而偏移 7 的保留字节非零时，返回 `BadReserved` |
+| `parseAndValidate_config_mismatch_of_bytes` | 前四项合法而偏移 6/8/12 的配置字段不一致时，返回 `ConfigMismatch` |
+| `parseAndValidate_truncated_priority_of_bytes` | 头部字节五项合法时，长度截断（含溢出）先于 CRC 返回 |
+| `parseAndValidate_trailing_priority_of_bytes` | 头部字节五项合法时，尾随字节错误先于 CRC 返回 |
+| `parseAndValidate_bad_crc_of_bytes` | 头部与长度合法而偏移 22 的 CRC 不匹配时，返回 `BadCrc`（带原始 CRC） |
+| `parseAndValidate_ok_of_bytes` | 字节级头部、长度与 CRC 全部合法时，返回解析头部与 `26 + payload_len` |
 
-该模块覆盖整数层面的小端/大端字节表往返、字段串串联编解码与精确长度判定（成功当且仅当长度等于宽度和，截断/尾随均拒绝）、`YLA1` 前缀/含 CRC32 头部累计偏移与 26 字节头部解析模型、`YLA1` 校验短路顺序与八种错误变体（含长度溢出/截断/尾随与 CRC 相等判定），以及 C1 64 字节结构体的字段宽度/累计偏移/保留零判定；不建模 `u8` 字节数组、切片越界检查、CRC32 多项式与检错性质、`Vec` 实现、浮点 `f32` 位模式与有限性、Rust 校验函数/解码器的精化与无副作用语义、`yue-phys` 解码器实现或外部后端工厂。
+该模块覆盖整数层面的小端/大端字节表往返、字段串串联编解码与精确长度判定（成功当且仅当长度等于宽度和，截断/尾随均拒绝）、`YLA1` 前缀/含 CRC32 头部累计偏移与 26 字节头部解析模型、`YLA1` 校验短路顺序与八种错误变体（含长度溢出/截断/尾随与 CRC 相等判定）、`parseWireHeader` 固定字节偏移的逐字段抽取（与宽度表/偏移表对齐）以及 `parseAndValidate` 从原始字节起的截断/字段/长度/CRC 严格优先级，以及 C1 64 字节结构体的字段宽度/累计偏移/保留零判定；不建模 `u8` 字节数组、切片越界检查、CRC32 多项式与检错性质、`Vec` 实现、浮点 `f32` 位模式与有限性、Rust 校验函数/解码器的精化与无副作用语义、`yue-phys` 解码器实现或外部后端工厂。
 
 ### `Yue/Voice.lean`（76 条）
 
@@ -500,7 +516,7 @@ x >  ONE →  ONE
 | `Voice.activeCount` / `pickVictim` / `start` / `stop` / `revive` / `activeIds` / `writeActiveAux` / `activeIdsInto`（`Nat`、`List Voice`、`List Nat`） | `yue_voice::Pool::{start, stop, revive, active_ids, active_ids_into}`（`u32`/`u8`/`u64`、`Vec`、`&mut [u32]`） | 只建模容量上限、严格更低优先级抢占、最小键 victim、虚拟化、`stop`/`revive` 状态机语义、id 唯一/新鲜不变量，以及 `active_ids_into` 的纯函数前缀写入/尾部保持/容量不足错误语义；未建模 `Vec` 分配/容量、整数宽度与 `next_id` 回绕、原地可变切片/别名、panic 边界或 Rust 实现精化 | **无** |
 | `Wire.leBytesAux` / `beBytesAux` / `fromLE` / `fromBE` / `takeN` / `dropN` / `decodeFieldsLE` / `decodeFieldsBE` / `abiV1Widths` / `fieldOffsets` / `parseWireHeader` / `validateHeader` / `checkPacketLen` / `validatePacket`（`Nat`、`List Nat`、`List (Nat × Nat)`、`Except WireError ...`） | `yue_codec::lossy_wire::{encode_prefix, encode_header, read_header, check_packet_len, ...}`；`yue_conformance/tests/wire_fields.rs` 与 `phys_abi.rs` 的独立字节模型；`yue_phys::{ABI_OFFSET_*, ABI_FIELD_WIDTHS, decode_abi_impulse_v1}` | 只建模小端/大端数值往返、字符串接编解码、字段流精确长度判定（长度等于宽度和才成功）、`YLA1` 字段宽度 22/26、前缀/头部累计偏移、26 字节头部解析、`YLA1` 校验短路顺序与八种错误变体（含长度溢出/截断/尾随与 CRC 相等判定），以及 C1 64 字节布局的宽度/累计偏移/保留零判定；未建模 Rust `to_le_bytes` / `from_le_bytes` 逐位精化、切片边界与错误返回、`f32` 位模式与有限性、CRC32 多项式数值与检错性质、Rust `parse_packet` 的无副作用精化、`FrameError`/`PhysError` 实际构造、外部后端工厂或 `yue-phys` JSON 解析器/比较器 | **无** |
 
-因此，README 里只说"316 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"332 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。

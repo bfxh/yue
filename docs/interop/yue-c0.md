@@ -97,6 +97,14 @@ python3 validate_c0.py --self-test path/to/golden
 
 退出码：`0` 接受（stdout `ok: <n> events`），`1` 拒绝（stderr `reject: <reason>`），`2` 用法或 IO 错误。脚本只做解析、校验与拒绝，**不渲染音频**。
 
+## C1 参考渲染入口（BSHSQ 侧）
+
+C0 仍只约束数据；为联合对拍，BSHSQ 侧补了一个确定性参考脉冲渲染入口，不改 A1–A10 物理模型：
+
+- Rust API：`vxl_phys_acoustics::c0::render_c0_impulses(sample_rate, frame_count, &[C0Impulse])`，按 `energy * 0.25` 的 Q31 定标渲染为 `audio::Clip`；输出 PCM16 WAV 与 `yue-phys::render_impulses` 逐字节一致。
+- 命令行：`python3 scripts/render_c0.py <manifest.json> <events.jsonl> <out.wav>`；复用 `validate_c0.py` 的 manifest/checksum/事件校验；`--self-test tests/golden` 覆盖 4 个通过 golden 与 `bad_normal` 拒绝。
+- 联合对拍记录见 `yue` 仓库的 `docs/integration/PHYS-AUDIO.md`。
+
 ## 版本与兼容
 
 - 任何字段增删或语义变化都必须升 `v`（并同步升 manifest 的 `v`）；`v=1` 不复用。
@@ -107,4 +115,4 @@ python3 validate_c0.py --self-test path/to/golden
 
 - 物理模型、波动方程、房间声学、麦克风/扬声器仿真。
 - 有损/无损编解码、混音图、素材库。
-- C1 的 64 字节结构体 ABI 与 WAV 对拍（`yue` 侧已有离线参考实现，另行协商）。
+- C1 的 64 字节结构体 ABI（`yue` 侧已有离线参考实现，另行协商）；C1 的 C0 事件参考渲染 WAV 对拍已完成（见上）。

@@ -114,7 +114,7 @@ Lean 模块 `proofs/Yue/Adpcm.lean`（5 条定理）：
 - `nextStepIndex_le_max`：当前步长索引 `≤ 88` 时，下一索引仍 `≤ 88`（下界由 `Nat` 保证）。
 - `nextStepIndex_zero_low` / `nextStepIndex_max_high`：索引 0 遇负增量钳在 0、索引 88 遇正增量钳在 88。
 
-Lean 模块 `proofs/Yue/Wire.lean`（82 条定理）：
+Lean 模块 `proofs/Yue/Wire.lean`（96 条定理）：
 
 - `fromLE_leBytesAux_lt`、`fromLE_leBytesAux_two` / `fromLE_leBytesAux_four`：任意 `x < 256^n` 的 `n` 字节小端往返，以及 16/32 位特例。
 - `leBytesAux_length` / `beBytesAux_length`：小端与大端字节表长度恰为 `n`。

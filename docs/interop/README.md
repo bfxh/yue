@@ -1,6 +1,6 @@
 # 对 PHYS-AUDIO 的 C0 提交材料
 
-本目录存放向 PHYS-AUDIO 仓库提交 **C0 数据契约** issue / PR 的现成材料。当前状态：**C0 issue 已提交到 `bfxh/BSHSQ#325`（物理音频侧即 `vxl-phys-acoustics` / A6 离线音频渲染），文档/测试向量 PR `bfxh/BSHSQ#326` 已合入 `main`（squash `acafcc349d3ee38cd4b00da05088eebb49d6bab2`）；C0 golden 校验已在 BSHSQ checkout 中复跑通过；C1 WAV 联合对拍仍未完成。**
+本目录存放向 PHYS-AUDIO 仓库提交 **C0 数据契约** issue / PR 的现成材料。当前状态：**C0 issue 已提交到 `bfxh/BSHSQ#325`（物理音频侧即 `vxl-phys-acoustics` / A6 离线音频渲染），文档/测试向量 PR `bfxh/BSHSQ#326` 已合入 `main`（squash `acafcc349d3ee38cd4b00da05088eebb49d6bab2`）；C0 golden 校验已在 BSHSQ checkout 中复跑通过；C1 参考渲染入口已通过 BSHSQ `7ca6734` 合入 `main`，4 个合法 golden 的联合 WAV 对拍逐字节一致、`bad_normal` 双方拒绝。**
 
 ## 文件与去向
 
@@ -57,7 +57,7 @@
   ```
 
 - 逐文件 SHA-256 与 `yue` 仓库内材料一致（`yue-c0.md` `5af50385…`、`validate_c0.py` `7c2ad8b1…`、5 个 golden 见 `interop/phys-c0/golden/`）。
-- 尚未完成：C1 WAV 联合对拍（BSHSQ 的 `vxl-phys-acoustics` 当前输出声学 cue / 离线渲染，尚无 C0 impulse 渲染入口，需先确认映射）。
+- **C1 WAV 联合对拍（已完成）**：BSHSQ `7ca6734d591cdf0376bc1f5598dee5bd69171e59` 新增 `vxl_phys_acoustics::c0::render_c0_impulses`、`crates/vxl-phys-acoustics/tests/c0_impulse.rs` 与 `scripts/render_c0.py`（复用 `validate_c0.py`，`--self-test tests/golden` 覆盖 4 个通过 golden 与 `bad_normal` 拒绝）。用 yue 的 4 个 golden 目录分别运行 `yue phys render` 与 `render_c0.py`，48 kHz / 48,000 帧 / 96,044 字节 WAV 逐字节一致（`cmp` 通过），`yue phys compare` 均输出 `ok frames=48000 max_abs=0.0 max_rel=0.000000 snr_db=inf`；`bad_normal` 双方均在渲染前拒绝（退出码 1）。该对拍只确认 C0 事件到参考脉冲 WAV 的桥，不代表 BSHSQ A1–A10 物理声学模型输出；64 字节 C ABI 仍未链接。
 
 ## 提交前核对
 

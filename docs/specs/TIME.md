@@ -68,7 +68,7 @@ sampleAtBar N B P b = (b * (B * P) + N - 1) / N
 barOfSample N B P s = (s * N) / (B * P)
 ```
 
-`ticks_per_beat` 在 bar 边界约掉。已证 5 条：`sampleAtBar` 单调不减、`sampleAtBar 0 = 0`、在 `0 < N` / `0 < B` / `0 < P` / `N ≤ B * P`（一小节至少一个样本）前提下 `sampleAtBar` 严格递增且 `barOfSample (sampleAtBar b) = b`，以及 `barOfSample` 单调不减。
+`ticks_per_beat` 在 bar 边界约掉。已证 7 条：`sampleAtBar` 单调不减、`sampleAtBar 0 = 0`、在 `0 < N` / `0 < B` / `0 < P` / `N ≤ B * P`（一小节至少一个样本）前提下 `sampleAtBar` 严格递增且 `barOfSample (sampleAtBar b) = b`，`barOfSample` 单调不减，以及量化上下界 `sampleAtBar (barOfSample s) ≤ s` 与 `s < sampleAtBar (barOfSample s + 1)`（把样本号落到其所属小节后，边界夹住原样本号）。
 
 ## 尚未证明的部分
 

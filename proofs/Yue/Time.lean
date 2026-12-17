@@ -75,4 +75,49 @@ theorem barOfSample_mono (N B P : Nat) {s1 s2 : Nat} (h : s1 ≤ s2) :
   apply Nat.div_le_div_right
   exact Nat.mul_le_mul_right N h
 
+/-- 量化下界：把样本号向下归到小节后，该小节边界不会超过原样本号。 -/
+theorem sampleAtBar_barOfSample_le (N B P s : Nat)
+    (hN : 0 < N) (hB : 0 < B) (hP : 0 < P) :
+    sampleAtBar N B P (barOfSample N B P s) ≤ s := by
+  unfold sampleAtBar barOfSample
+  generalize hBP : B * P = n at hN hB hP ⊢
+  have hn : 0 < n := by
+    rw [← hBP]
+    exact Nat.mul_pos hB hP
+  have hdiv : n * ((s * N) / n) + (s * N) % n = s * N :=
+    Nat.div_add_mod (s * N) n
+  have hmod : (s * N) % n < n := Nat.mod_lt (s * N) hn
+  have hle : ((s * N) / n) * n ≤ s * N := by
+    rw [Nat.mul_comm ((s * N) / n) n]
+    omega
+  have hlt : ((s * N) / n) * n + N - 1 < (s + 1) * N := by
+    rw [Nat.add_mul]
+    omega
+  have hdivlt : (((s * N) / n) * n + N - 1) / N < s + 1 :=
+    (Nat.div_lt_iff_lt_mul hN).mpr hlt
+  exact Nat.le_of_lt_succ hdivlt
+
+/-- 量化上界：`barOfSample s` 的下一小节边界严格大于原样本号。 -/
+theorem lt_sampleAtBar_barOfSample_succ (N B P s : Nat)
+    (hN : 0 < N) (hB : 0 < B) (hP : 0 < P) :
+    s < sampleAtBar N B P (barOfSample N B P s + 1) := by
+  unfold sampleAtBar barOfSample
+  generalize hBP : B * P = n at hN hB hP ⊢
+  have hn : 0 < n := by
+    rw [← hBP]
+    exact Nat.mul_pos hB hP
+  have hdiv : n * ((s * N) / n) + (s * N) % n = s * N :=
+    Nat.div_add_mod (s * N) n
+  have hmod : (s * N) % n < n := Nat.mod_lt (s * N) hn
+  have hlt : s * N < ((s * N) / n + 1) * n := by
+    rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm ((s * N) / n) n]
+    omega
+  have hstep : (s + 1) * N ≤ ((s * N) / n + 1) * n + N - 1 := by
+    rw [Nat.add_mul, Nat.one_mul, Nat.add_mul, Nat.one_mul,
+      Nat.mul_comm ((s * N) / n) n]
+    omega
+  have hle : s + 1 ≤ (((s * N) / n + 1) * n + N - 1) / N :=
+    (Nat.le_div_iff_mul_le hN).mpr hstep
+  exact Nat.lt_of_succ_le hle
+
 end Yue
