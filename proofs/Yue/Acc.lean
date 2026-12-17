@@ -3,7 +3,10 @@ import Yue.Fixed
 /-!
 `mix` 的实际 `i64` 累加器安全模型：每条贡献经 Q1.30 增益后仍落在 `[-ONE, ONE]`，
 64 条贡献之和的绝对值不超过 `64 * ONE = 2^36`，严格小于 `2^63`，因此 `i64`
-累加不会溢出。只覆盖整数模型，不涉及 Rust `i64` 算术溢出语义或浮点转换。
+累加不会溢出。并在其上补混音输出界（出口一次钳位后恒在 `[-ONE, ONE]`）与
+`mix_into` 的纯函数校验/写入模型（路数上限优先、逐条 `id → gain → samples`
+短路、错误不改写、成功时长度保持且逐槽写入）。只覆盖整数与列表模型，不涉及
+Rust `i64` 算术溢出语义、`Vec`/切片、`usize` 或浮点转换。
 -/
 
 namespace Yue
@@ -125,5 +128,390 @@ theorem sumQ_in_i64 (xs : List Int) (hlen : xs.length ≤ 64)
   have hr := mix_i64_headroom
   unfold absLe at h
   omega
+
+/-! ### 混音输出界与 `mix_into` 校验/写入模型 -/
+
+/-- `mix_into` 的四类输入错误（对应 Rust `MixError`）。 -/
+inductive MixError where
+  | tooManyVoices
+  | idsNotStrictlyIncreasing
+  | gainOutOfRange
+  | sampleOutOfRange
+  deriving DecidableEq
+
+/-- 一条贡献的纯函数模型。 -/
+structure Contrib where
+  id : Nat
+  gain : Int
+  samples : List Int
+  deriving DecidableEq
+
+/-- 单条总线最多贡献路数。 -/
+def MAX_VOICES : Nat := 64
+
+/-- 区间谓词的布尔判定。 -/
+def absLeB (x b : Int) : Bool := decide (-b ≤ x ∧ x ≤ b)
+
+theorem absLeB_true_iff {x b : Int} : absLeB x b = true ↔ absLe x b := by
+  unfold absLeB absLe
+  exact decide_eq_true_iff
+
+/-- 样本列表是否全部落在 `[-ONE, ONE]`。 -/
+def samplesOk : List Int → Bool
+  | [] => true
+  | x :: xs => absLeB x ONE && samplesOk xs
+
+theorem samplesOk_true_iff (xs : List Int) :
+    samplesOk xs = true ↔ ∀ x ∈ xs, absLe x ONE := by
+  induction xs with
+  | nil => simp [samplesOk]
+  | cons x xs ih =>
+    simp only [samplesOk, Bool.and_eq_true, List.mem_cons]
+    constructor
+    · intro h y hy
+      rcases hy with rfl | hy
+      · exact absLeB_true_iff.mp h.1
+      · exact ih.mp h.2 y hy
+    · intro h
+      constructor
+      · exact absLeB_true_iff.mpr (h x (Or.inl rfl))
+      · exact ih.mpr (fun y hy => h y (Or.inr hy))
+
+/-- 从给定前驱 id 起，贡献列表是否按 `id` 严格升序。 -/
+def idsOkFrom : Option Nat → List Contrib → Prop
+  | _, [] => True
+  | none, c :: rest => idsOkFrom (some c.id) rest
+  | some p, c :: rest => p < c.id ∧ idsOkFrom (some c.id) rest
+
+/-- 整条贡献列表按 `id` 严格升序。 -/
+def idsOk (cs : List Contrib) : Prop := idsOkFrom none cs
+
+/-- 所有增益都在合法范围内。 -/
+def gainsOk (cs : List Contrib) : Prop :=
+  ∀ c ∈ cs, absLe c.gain ONE
+
+/-- 所有样本都在合法范围内。 -/
+def allSamplesOk (cs : List Contrib) : Prop :=
+  ∀ c ∈ cs, ∀ x ∈ c.samples, absLe x ONE
+
+/-- 前驱 id 检查的布尔判定（`none` 表示队首，无约束）。 -/
+def prevOk : Option Nat → Nat → Bool
+  | none, _ => true
+  | some p, id => decide (p < id)
+
+theorem prevOk_true_iff (prev : Option Nat) (id : Nat) :
+    prevOk prev id = true ↔
+      match prev with
+      | none => True
+      | some p => p < id := by
+  cases prev with
+  | none => simp [prevOk]
+  | some p => simp [prevOk]
+
+theorem idsOkFrom_cons_iff (prev : Option Nat) (c : Contrib) (rest : List Contrib) :
+    idsOkFrom prev (c :: rest) ↔
+      prevOk prev c.id = true ∧ idsOkFrom (some c.id) rest := by
+  cases prev with
+  | none => simp [idsOkFrom, prevOk]
+  | some p =>
+      simp only [idsOkFrom, prevOk]
+      constructor
+      · intro h
+        exact ⟨decide_eq_true_iff.mpr h.1, h.2⟩
+      · intro h
+        exact ⟨decide_eq_true_iff.mp h.1, h.2⟩
+
+theorem gainsOk_cons_iff (c : Contrib) (rest : List Contrib) :
+    gainsOk (c :: rest) ↔ absLe c.gain ONE ∧ gainsOk rest := by
+  unfold gainsOk
+  constructor
+  · intro h
+    constructor
+    · exact h c (by simp)
+    · intro d hd
+      exact h d (by simp [hd])
+  · intro h d hd
+    rcases List.mem_cons.mp hd with rfl | hmem
+    · exact h.1
+    · exact h.2 d hmem
+
+theorem allSamplesOk_cons_iff (c : Contrib) (rest : List Contrib) :
+    allSamplesOk (c :: rest) ↔
+      (∀ x ∈ c.samples, absLe x ONE) ∧ allSamplesOk rest := by
+  unfold allSamplesOk
+  constructor
+  · intro h
+    constructor
+    · intro x hx
+      exact h c (by simp) x hx
+    · intro d hd x hx
+      exact h d (by simp [hd]) x hx
+  · intro h d hd x hx
+    rcases List.mem_cons.mp hd with rfl | hmem
+    · exact h.1 x hx
+    · exact h.2 d hmem x hx
+
+/-- 逐步校验：每个条目内按 `id → gain → samples` 顺序短路，对应 Rust `validate`。 -/
+def validateFrom (prev : Option Nat) : List Contrib → Option MixError
+  | [] => none
+  | c :: rest =>
+      if !(prevOk prev c.id) then some .idsNotStrictlyIncreasing
+      else if !(absLeB c.gain ONE) then some .gainOutOfRange
+      else if !(samplesOk c.samples) then some .sampleOutOfRange
+      else validateFrom (some c.id) rest
+
+theorem validateFrom_cons_none (prev : Option Nat) (c : Contrib) (rest : List Contrib)
+    (hid : prevOk prev c.id = true) (hg : absLeB c.gain ONE = true)
+    (hs : samplesOk c.samples = true) :
+    validateFrom prev (c :: rest) = validateFrom (some c.id) rest := by
+  simp [validateFrom, hid, hg, hs]
+
+theorem validateFrom_ids_error (prev : Option Nat) (c : Contrib) (rest : List Contrib)
+    (hid : prevOk prev c.id = false) :
+    validateFrom prev (c :: rest) = some .idsNotStrictlyIncreasing := by
+  simp [validateFrom, hid]
+
+theorem validateFrom_gain_error (prev : Option Nat) (c : Contrib) (rest : List Contrib)
+    (hid : prevOk prev c.id = true) (hg : absLeB c.gain ONE = false) :
+    validateFrom prev (c :: rest) = some .gainOutOfRange := by
+  simp [validateFrom, hid, hg]
+
+theorem validateFrom_sample_error (prev : Option Nat) (c : Contrib) (rest : List Contrib)
+    (hid : prevOk prev c.id = true) (hg : absLeB c.gain ONE = true)
+    (hs : samplesOk c.samples = false) :
+    validateFrom prev (c :: rest) = some .sampleOutOfRange := by
+  simp [validateFrom, hid, hg, hs]
+
+theorem validateFrom_none_iff (prev : Option Nat) (cs : List Contrib) :
+    validateFrom prev cs = none ↔
+      idsOkFrom prev cs ∧ gainsOk cs ∧ allSamplesOk cs := by
+  induction cs generalizing prev with
+  | nil =>
+      simp [validateFrom, idsOkFrom, gainsOk, allSamplesOk]
+  | cons c rest ih =>
+      rw [idsOkFrom_cons_iff, gainsOk_cons_iff, allSamplesOk_cons_iff]
+      by_cases hid : prevOk prev c.id = true
+      · by_cases hg : absLeB c.gain ONE = true
+        · by_cases hs : samplesOk c.samples = true
+          · rw [validateFrom_cons_none prev c rest hid hg hs, ih (some c.id)]
+            have hgprop : absLe c.gain ONE := absLeB_true_iff.mp hg
+            have hsp : ∀ x ∈ c.samples, absLe x ONE := (samplesOk_true_iff _).mp hs
+            constructor
+            · intro h
+              rcases h with ⟨hids, hgains, hsamps⟩
+              exact ⟨⟨hid, hids⟩, ⟨hgprop, hgains⟩, hsp, hsamps⟩
+            · intro h
+              rcases h with ⟨⟨_, hids⟩, ⟨_, hgains⟩, _, hsamps⟩
+              exact ⟨hids, hgains, hsamps⟩
+          · have hsf : samplesOk c.samples = false := by
+              cases h : samplesOk c.samples
+              · rfl
+              · exact absurd h hs
+            have hnots : ¬ ∀ x ∈ c.samples, absLe x ONE := by
+              intro h
+              have htrue : samplesOk c.samples = true := (samplesOk_true_iff _).mpr h
+              simp [hsf] at htrue
+            rw [validateFrom_sample_error prev c rest hid hg hsf]
+            simp [hid, hnots]
+        · have hgf : absLeB c.gain ONE = false := by
+            cases h : absLeB c.gain ONE
+            · rfl
+            · exact absurd h hg
+          have hnotg : ¬ absLe c.gain ONE := by
+            intro h
+            have htrue : absLeB c.gain ONE = true := absLeB_true_iff.mpr h
+            simp [hgf] at htrue
+          rw [validateFrom_gain_error prev c rest hid hgf]
+          simp [hid, hnotg]
+      · have hidf : prevOk prev c.id = false := by
+          cases h : prevOk prev c.id
+          · rfl
+          · exact absurd h hid
+        rw [validateFrom_ids_error prev c rest hidf]
+        simp [hid]
+
+/-- 完整校验模型：先查路数上限，再逐条校验。 -/
+def validateM (cs : List Contrib) : Option MixError :=
+  if cs.length > MAX_VOICES then some .tooManyVoices
+  else validateFrom none cs
+
+theorem validateM_none_iff (cs : List Contrib) :
+    validateM cs = none ↔
+      cs.length ≤ MAX_VOICES ∧ idsOk cs ∧ gainsOk cs ∧ allSamplesOk cs := by
+  unfold validateM idsOk
+  by_cases hlen : cs.length > MAX_VOICES
+  · have hnotle : ¬ cs.length ≤ MAX_VOICES := by omega
+    simp [hlen, hnotle]
+  · have hle : cs.length ≤ MAX_VOICES := by omega
+    simp [hlen, validateFrom_none_iff, hle]
+
+theorem validateM_too_many (cs : List Contrib) (hlen : MAX_VOICES < cs.length) :
+    validateM cs = some .tooManyVoices := by
+  have hgt : cs.length > MAX_VOICES := hlen
+  simp [validateM, hgt]
+
+/-- 单路贡献在位置 `t` 的增益项；样本不足按 0（静音）补齐。 -/
+def gainTermAt (c : Contrib) (t : Nat) : Int :=
+  match c.samples[t]? with
+  | none => 0
+  | some x => (x * c.gain + HALF) / ONE
+
+theorem gainTermAt_bounds {c : Contrib} {t : Nat}
+    (hg : absLe c.gain ONE) (hs : ∀ x ∈ c.samples, absLe x ONE) :
+    absLe (gainTermAt c t) ONE := by
+  unfold gainTermAt
+  cases h : c.samples[t]? with
+  | none => exact zero_bounds
+  | some x =>
+      have hx : x ∈ c.samples := List.mem_of_getElem? h
+      exact rawGain_bounds (hs x hx) hg
+
+/-- 位置 `t` 的总线未钳位累加值。 -/
+def mixAccAt (cs : List Contrib) (t : Nat) : Int :=
+  sumQ (cs.map (fun c => gainTermAt c t))
+
+theorem mixAccAt_fits_64 (cs : List Contrib) (t : Nat)
+    (hlen : cs.length ≤ 64)
+    (hg : ∀ c ∈ cs, absLe c.gain ONE)
+    (hs : ∀ c ∈ cs, ∀ x ∈ c.samples, absLe x ONE) :
+    absLe (mixAccAt cs t) (64 * ONE) := by
+  unfold mixAccAt
+  have hmap : ∀ c ∈ cs, absLe (gainTermAt c t) ONE := by
+    intro c hc
+    exact gainTermAt_bounds (hg c hc) (hs c hc)
+  have hlen' : (cs.map (fun c => gainTermAt c t)).length ≤ 64 := by
+    simpa [List.length_map] using hlen
+  have hmap' : ∀ x ∈ cs.map (fun c => gainTermAt c t), absLe x ONE := by
+    intro x hx
+    rcases List.mem_map.mp hx with ⟨c, hc, rfl⟩
+    exact hmap c hc
+  exact sumQ_fits_64 (cs.map (fun c => gainTermAt c t)) hlen' hmap'
+
+theorem mixAccAt_in_i64 (cs : List Contrib) (t : Nat)
+    (hlen : cs.length ≤ 64)
+    (hg : ∀ c ∈ cs, absLe c.gain ONE)
+    (hs : ∀ c ∈ cs, ∀ x ∈ c.samples, absLe x ONE) :
+    -(9223372036854775808 : Int) < mixAccAt cs t ∧
+      mixAccAt cs t < 9223372036854775808 := by
+  unfold mixAccAt
+  have hmap : ∀ c ∈ cs, absLe (gainTermAt c t) ONE := by
+    intro c hc
+    exact gainTermAt_bounds (hg c hc) (hs c hc)
+  have hlen' : (cs.map (fun c => gainTermAt c t)).length ≤ 64 := by
+    simpa [List.length_map] using hlen
+  have hmap' : ∀ x ∈ cs.map (fun c => gainTermAt c t), absLe x ONE := by
+    intro x hx
+    rcases List.mem_map.mp hx with ⟨c, hc, rfl⟩
+    exact hmap c hc
+  exact sumQ_in_i64 (cs.map (fun c => gainTermAt c t)) hlen' hmap'
+
+/-- 出口一次钳位后的混音样本。 -/
+def mixOutAt (cs : List Contrib) (t : Nat) : Int :=
+  clip (mixAccAt cs t)
+
+theorem mixOutAt_bounds (cs : List Contrib) (t : Nat) :
+    absLe (mixOutAt cs t) ONE := by
+  unfold mixOutAt
+  exact clip_bounds (mixAccAt cs t)
+
+/-- 逐槽写入模型：从位置 0 起写入 `n` 个谷位。 -/
+def writeSlots (cs : List Contrib) (t : Nat) : Nat → List Int
+  | 0 => []
+  | n + 1 => mixOutAt cs t :: writeSlots cs (t + 1) n
+
+theorem writeSlots_length (cs : List Contrib) (t n : Nat) :
+    (writeSlots cs t n).length = n := by
+  induction n generalizing t with
+  | zero => simp [writeSlots]
+  | succ n ih => simp [writeSlots, ih]
+
+theorem writeSlots_bounds (cs : List Contrib) (t n : Nat) :
+    ∀ x ∈ writeSlots cs t n, absLe x ONE := by
+  induction n generalizing t with
+  | zero => simp [writeSlots]
+  | succ n ih =>
+      intro x hx
+      simp only [writeSlots, List.mem_cons] at hx
+      rcases hx with rfl | hmem
+      · exact mixOutAt_bounds cs t
+      · exact ih (t + 1) x hmem
+
+theorem writeSlots_get? (cs : List Contrib) (t n i : Nat) (hi : i < n) :
+    (writeSlots cs t n)[i]? = some (mixOutAt cs (t + i)) := by
+  induction n generalizing t i with
+  | zero => omega
+  | succ n ih =>
+      cases i with
+      | zero => simp [writeSlots]
+      | succ i =>
+          have hi' : i < n := by omega
+          simp only [writeSlots, List.getElem?_cons_succ]
+          rw [ih (t + 1) i hi']
+          have hsum : t + 1 + i = t + (i + 1) := by omega
+          rw [hsum]
+
+/-- `mix_into` 的校验/写入模型：校验失败不改写缓冲区；成功时写满 `buf.length` 个槽位。 -/
+def mixIntoModel (cs : List Contrib) (buf : List Int) : Except MixError (List Int) :=
+  match validateM cs with
+  | some e => .error e
+  | none => .ok (writeSlots cs 0 buf.length)
+
+theorem mixIntoModel_error_of_validate (cs : List Contrib) (buf : List Int) (e : MixError)
+    (h : validateM cs = some e) :
+    mixIntoModel cs buf = .error e := by
+  unfold mixIntoModel
+  rw [h]
+
+theorem mixIntoModel_error_iff (cs : List Contrib) (buf : List Int) (e : MixError) :
+    mixIntoModel cs buf = .error e ↔ validateM cs = some e := by
+  unfold mixIntoModel
+  cases validateM cs <;> simp
+
+theorem mixIntoModel_ok_iff (cs : List Contrib) (buf : List Int) :
+    (∃ out, mixIntoModel cs buf = .ok out) ↔ validateM cs = none := by
+  unfold mixIntoModel
+  cases validateM cs <;> simp
+
+theorem mixIntoModel_ok_length (cs : List Contrib) (buf : List Int) (out : List Int)
+    (h : mixIntoModel cs buf = .ok out) :
+    out.length = buf.length := by
+  unfold mixIntoModel at h
+  cases hv : validateM cs with
+  | none =>
+      rw [hv] at h
+      simp only [Except.ok.injEq] at h
+      rw [← h]
+      exact writeSlots_length cs 0 buf.length
+  | some e =>
+      rw [hv] at h
+      simp at h
+
+theorem mixIntoModel_ok_bounds (cs : List Contrib) (buf : List Int) (out : List Int)
+    (h : mixIntoModel cs buf = .ok out) :
+    ∀ x ∈ out, absLe x ONE := by
+  unfold mixIntoModel at h
+  cases hv : validateM cs with
+  | none =>
+      rw [hv] at h
+      simp only [Except.ok.injEq] at h
+      rw [← h]
+      exact writeSlots_bounds cs 0 buf.length
+  | some e =>
+      rw [hv] at h
+      simp at h
+
+theorem mixIntoModel_ok_get (cs : List Contrib) (buf out : List Int) (t : Nat)
+    (h : mixIntoModel cs buf = .ok out) (ht : t < buf.length) :
+    out[t]? = some (mixOutAt cs t) := by
+  unfold mixIntoModel at h
+  cases hv : validateM cs with
+  | none =>
+      rw [hv] at h
+      simp only [Except.ok.injEq] at h
+      rw [← h]
+      simpa using writeSlots_get? cs 0 buf.length t ht
+  | some e =>
+      rw [hv] at h
+      simp at h
 
 end Yue
