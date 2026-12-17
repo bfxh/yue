@@ -1,8 +1,9 @@
 //! 编解码：16-bit PCM WAV 的最小读写、可逆 RLE 容器，以及固定帧长编码接口。
 //!
 //! 这里只做「可逆」这件事：`decode(encode(x)) == x` 是硬约束。
-//! Rust 侧用随机化测试覆盖；Lean 侧证明列表级游程模型的往返 (`Yue.Rle`)，
-//! 但 `YRL1` 字节头、字节序与 65535 游程拆分上限未建模（见 docs/proofs/THEOREMS.md）。
+//! Rust 侧用随机化测试覆盖；Lean 侧证明列表级游程往返、65535 游程拆分保持展开，
+//! 以及 `YRL1` 魔数/4 字节 count/4 字节记录/零游程/尾随残字节的字节层往返 (`Yue.Rle`)；
+//! `i16` 位模式、`usize`/`u32` 截断与 `Vec` 实现仍不在模型中（见 docs/proofs/THEOREMS.md）。
 //! `frame` 模块提供 Opus 级帧编码接口与未压缩 PCM16 参考帧容器；它不实现 Opus 位流。
 //! `adapter` 模块提供有损后端适配层与内置 IMA ADPCM 整数后端（`YLA1` 容器），
 //! 不引入第三方运行时，也不实现 Opus 位流；`lossy_wire` 是 `YLA1` 头部的纯字节
@@ -206,6 +207,9 @@ pub fn decode_rle(bytes: &[u8]) -> Result<Vec<i16>, CodecError> {
     if bytes.len() < 8 || &bytes[0..4] != b"YRL1" {
         return Err(CodecError::BadMagic);
     }
+    if (bytes.len() - 8) % 4 != 0 {
+        return Err(CodecError::BadLength);
+    }
     let count = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
     let mut out = Vec::with_capacity(count);
     let mut pos = 8usize;
@@ -291,5 +295,42 @@ mod tests {
         let mut bad = encode_rle(&[1, 1, 1]);
         bad[4] = 9; // 计数改成 9
         assert_eq!(decode_rle(&bad), Err(CodecError::BadLength));
+    }
+
+    #[test]
+    fn rle_splits_runs_at_65535_and_writes_little_endian_header() {
+        let xs = vec![-7i16; 65_535 * 2 + 3];
+        let encoded = encode_rle(&xs);
+        assert_eq!(&encoded[0..4], b"YRL1");
+        assert_eq!(
+            u32::from_le_bytes([encoded[4], encoded[5], encoded[6], encoded[7]]) as usize,
+            xs.len()
+        );
+        assert_eq!(encoded.len(), 8 + 3 * 4);
+        let runs: Vec<u16> = encoded[8..]
+            .chunks_exact(4)
+            .map(|r| u16::from_le_bytes([r[0], r[1]]))
+            .collect();
+        assert_eq!(runs, vec![65_535, 65_535, 3]);
+        for rec in encoded[8..].chunks_exact(4) {
+            assert_eq!(i16::from_le_bytes([rec[2], rec[3]]), -7);
+        }
+        assert_eq!(decode_rle(&encoded).unwrap(), xs);
+    }
+
+    #[test]
+    fn rle_rejects_zero_run_and_partial_trailing_record() {
+        let mut zero = encode_rle(&[5, 5]);
+        zero[8] = 0;
+        zero[9] = 0;
+        assert_eq!(decode_rle(&zero), Err(CodecError::BadLength));
+
+        let mut trailing = encode_rle(&[1, 1, 2, 2, 2]);
+        trailing.extend_from_slice(&[0xaa, 0xbb, 0xcc]);
+        assert_eq!(decode_rle(&trailing), Err(CodecError::BadLength));
+        assert_eq!(
+            decode_rle(&trailing[..trailing.len() - 3]).unwrap(),
+            vec![1, 1, 2, 2, 2]
+        );
     }
 }

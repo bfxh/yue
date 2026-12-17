@@ -61,7 +61,7 @@
 
 具体要求：
 
-- 新加的整数/离散不变量，必须同时加 Rust 测试与 Lean 定理（或说明为何不可证）；Q31 饱和加的满幅/零元/交换律/非结合性见证与增益单位元/零元/值域见 `Yue/Fixed.lean` 与 `docs/specs/Q31.md`；实际 `mix` 的增益未削波商、64 路 `i64` 累加器安全界、出口输出界与 `mix_into` 纯函数校验/写入模型见 `Yue/Acc.lean` 与 `docs/specs/MIXING.md`；语音池容量、抢占、虚拟化、`stop`/`revive` 状态机、id 不变量与 `active_ids_into` 前缀/尾部/错误语义见 `Yue/Voice.lean` 与 `docs/specs/VOICE.md`。
+- 新加的整数/离散不变量，必须同时加 Rust 测试与 Lean 定理（或说明为何不可证）；Q31 饱和加的满幅/零元/交换律/非结合性见证与增益单位元/零元/值域见 `Yue/Fixed.lean` 与 `docs/specs/Q31.md`；实际 `mix` 的增益未削波商、64 路 `i64` 累加器安全界、出口输出界与 `mix_into` 纯函数校验/写入模型见 `Yue/Acc.lean` 与 `docs/specs/MIXING.md`；语音池容量、抢占、虚拟化、`stop`/`revive` 状态机、id 不变量与 `active_ids_into` 前缀/尾部/错误语义见 `Yue/Voice.lean` 与 `docs/specs/VOICE.md`；RLE 列表级往返、65535 游程拆分保持展开与 `YRL1` 字节层往返见 `Yue/Rle.lean` 与 `docs/specs/RLE.md`。
 - 证明里禁止 `sorry`、禁止自定义 `axiom`；`native_decide` 只允许用于封闭的有限枚举，并在文档注明。
 - 定理必须能在 `cd proofs && lake build` 下通过，CI 强制。
 
