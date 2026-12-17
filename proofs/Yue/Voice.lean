@@ -1157,4 +1157,212 @@ theorem revive_invariants (pool : Pool) (id : Nat)
    revive_idsUnique pool id huniq,
    revive_idsFresh pool id hfresh⟩
 
+/-- 按存储顺序列出活跃语音的 id。 -/
+def activeIds : List Voice → List Nat
+  | [] => []
+  | v :: vs =>
+      match v.state with
+      | .active => v.id :: activeIds vs
+      | _ => activeIds vs
+
+/-- 把活跃语音 id 按存储顺序写入缓冲区模型；成功返回（写入数，写入后的缓冲区）。 -/
+def writeActiveAux : List Voice → List Nat → Option (Nat × List Nat)
+  | [], buf => some (0, buf)
+  | v :: vs, buf =>
+      match v.state with
+      | .active =>
+          match buf with
+          | [] => none
+          | _ :: bs =>
+              match writeActiveAux vs bs with
+              | some (n, out) => some (n + 1, v.id :: out)
+              | none => none
+      | _ => writeActiveAux vs buf
+
+/-- `active_ids_into` 的纯函数模型：容量不足返回 `Except.error activeCount`；
+成功返回写入数和只改写前缀的新缓冲区。 -/
+def activeIdsInto (vs : List Voice) (buf : List Nat) : Except Nat (Nat × List Nat) :=
+  if buf.length < activeCount vs then
+    .error (activeCount vs)
+  else
+    match writeActiveAux vs buf with
+    | some (n, out) => .ok (n, out)
+    | none => .error (activeCount vs)
+
+/-- 活跃数与按存储顺序列出的活跃 id 长度一致。 -/
+theorem activeCount_eq_length_activeIds (vs : List Voice) :
+    activeCount vs = (activeIds vs).length := by
+  induction vs with
+  | nil => rfl
+  | cons v rest ih =>
+      cases hv : v.state <;> simp [activeCount, voiceActive, activeIds, hv, ih]
+      omega
+
+/-- 写入辅助函数失败当且仅当缓冲区长度小于活跃语音数。 -/
+theorem writeActiveAux_none_iff (vs : List Voice) (buf : List Nat) :
+    writeActiveAux vs buf = none ↔ buf.length < activeCount vs := by
+  induction vs generalizing buf with
+  | nil => simp [writeActiveAux, activeCount]
+  | cons v rest ih =>
+      cases hv : v.state with
+      | active =>
+          cases buf with
+          | nil =>
+              simp [writeActiveAux, activeCount, voiceActive, hv]
+              omega
+          | cons b bs =>
+              constructor
+              · intro h
+                cases hw : writeActiveAux rest bs with
+                | none =>
+                    have hlt : bs.length < activeCount rest := (ih bs).mp hw
+                    simp only [activeCount, voiceActive, hv, List.length_cons]
+                    omega
+                | some p =>
+                    simp [writeActiveAux, hv, hw] at h
+              · intro h
+                have hlt : bs.length < activeCount rest := by
+                  simp only [activeCount, voiceActive, hv, List.length_cons] at h
+                  omega
+                have hw : writeActiveAux rest bs = none := (ih bs).mpr hlt
+                simp [writeActiveAux, hv, hw]
+      | virtual =>
+          simp [writeActiveAux, activeCount, voiceActive, hv, ih buf]
+      | stopped =>
+          simp [writeActiveAux, activeCount, voiceActive, hv, ih buf]
+
+/-- 写入成功时的精确语义：写入数等于活跃数、长度不变、前缀恰为活跃 id、尾部不变。 -/
+theorem writeActiveAux_spec (vs : List Voice) (buf : List Nat) (n : Nat) (out : List Nat)
+    (h : writeActiveAux vs buf = some (n, out)) :
+    n = activeCount vs ∧ out.length = buf.length ∧
+    out.take n = activeIds vs ∧ out.drop n = buf.drop n := by
+  induction vs generalizing buf n out with
+  | nil =>
+      simp [writeActiveAux] at h
+      rcases h with ⟨rfl, rfl⟩
+      simp [activeCount, activeIds]
+  | cons v rest ih =>
+      cases hv : v.state with
+      | active =>
+          cases buf with
+          | nil => simp [writeActiveAux, hv] at h
+          | cons b bs =>
+              simp only [writeActiveAux, hv] at h
+              cases hw : writeActiveAux rest bs with
+              | none => simp [hw] at h
+              | some pair =>
+                  rcases pair with ⟨m, o⟩
+                  simp [hw] at h
+                  rcases h with ⟨rfl, rfl⟩
+                  have hs := ih bs m o hw
+                  refine ⟨?_, ?_, ?_, ?_⟩
+                  · simp only [activeCount, voiceActive, hv]
+                    omega
+                  · simp [hs.2.1]
+                  · simp [List.take_succ_cons, hs.2.2.1, activeIds, hv]
+                  · simp [List.drop_succ_cons, hs.2.2.2]
+      | virtual =>
+          simp only [writeActiveAux, hv] at h
+          have hs := ih buf n out h
+          refine ⟨?_, hs.2.1, ?_, hs.2.2.2⟩
+          · simp only [activeCount, voiceActive, hv]
+            omega
+          · simp [activeIds, hv, hs.2.2.1]
+      | stopped =>
+          simp only [writeActiveAux, hv] at h
+          have hs := ih buf n out h
+          refine ⟨?_, hs.2.1, ?_, hs.2.2.2⟩
+          · simp only [activeCount, voiceActive, hv]
+            omega
+          · simp [activeIds, hv, hs.2.2.1]
+
+/-- 缓冲区足够时写入必定成功，且写入数等于活跃数。 -/
+theorem writeActiveAux_some_of_ge (vs : List Voice) (buf : List Nat)
+    (hge : activeCount vs ≤ buf.length) :
+    ∃ out : List Nat, writeActiveAux vs buf = some (activeCount vs, out) := by
+  have hnot : writeActiveAux vs buf ≠ none := by
+    intro hn
+    have hlt : buf.length < activeCount vs := (writeActiveAux_none_iff vs buf).mp hn
+    omega
+  cases hw : writeActiveAux vs buf with
+  | none => exact False.elim (hnot hw)
+  | some pair =>
+      rcases pair with ⟨n, out⟩
+      have hs := writeActiveAux_spec vs buf n out hw
+      exact ⟨out, by rw [← hs.1]⟩
+
+/-- 容量不足时 `activeIdsInto` 返回 `Except.error activeCount`。 -/
+theorem activeIdsInto_short_error (vs : List Voice) (buf : List Nat)
+    (h : buf.length < activeCount vs) :
+    activeIdsInto vs buf = .error (activeCount vs) := by
+  simp [activeIdsInto, h]
+
+/-- `activeIdsInto` 返回错误当且仅当容量不足，且错误值恰为活跃语音数。 -/
+theorem activeIdsInto_error_iff (vs : List Voice) (buf : List Nat) (k : Nat) :
+    activeIdsInto vs buf = .error k ↔ buf.length < activeCount vs ∧ k = activeCount vs := by
+  by_cases h : buf.length < activeCount vs
+  · simp [activeIdsInto, h]
+    omega
+  · have hge : activeCount vs ≤ buf.length := by omega
+    obtain ⟨out, hw⟩ := writeActiveAux_some_of_ge vs buf hge
+    have hok : activeIdsInto vs buf = .ok (activeCount vs, out) := by
+      simp [activeIdsInto, h, hw]
+    rw [hok]
+    simp [h]
+
+/-- 缓冲区足够时 `activeIdsInto` 成功，且新缓冲区满足前缀/尾部/长度规格。 -/
+theorem activeIdsInto_ok_of_ge (vs : List Voice) (buf : List Nat)
+    (hge : activeCount vs ≤ buf.length) :
+    ∃ out : List Nat,
+      activeIdsInto vs buf = .ok (activeCount vs, out) ∧
+      out.length = buf.length ∧
+      out.take (activeCount vs) = activeIds vs ∧
+      out.drop (activeCount vs) = buf.drop (activeCount vs) := by
+  obtain ⟨out, hw⟩ := writeActiveAux_some_of_ge vs buf hge
+  have hnot : ¬ buf.length < activeCount vs := by omega
+  have hres : activeIdsInto vs buf = .ok (activeCount vs, out) := by
+    simp [activeIdsInto, hnot, hw]
+  have hs := writeActiveAux_spec vs buf (activeCount vs) out hw
+  exact ⟨out, hres, hs.2.1, hs.2.2.1, hs.2.2.2⟩
+
+/-- `activeIdsInto` 的任何成功结果都满足与 `writeActiveAux_spec` 相同的精确规格。 -/
+theorem activeIdsInto_ok_spec (vs : List Voice) (buf : List Nat) (n : Nat) (out : List Nat)
+    (h : activeIdsInto vs buf = .ok (n, out)) :
+    n = activeCount vs ∧ out.length = buf.length ∧
+    out.take n = activeIds vs ∧ out.drop n = buf.drop n := by
+  unfold activeIdsInto at h
+  by_cases hshort : buf.length < activeCount vs
+  · simp [hshort] at h
+  · simp only [hshort, ↓reduceIte] at h
+    cases hw : writeActiveAux vs buf with
+    | none => simp [hw] at h
+    | some pair =>
+        rcases pair with ⟨m, o⟩
+        simp [hw] at h
+        rcases h with ⟨rfl, rfl⟩
+        exact writeActiveAux_spec vs buf m o hw
+
+/-- `activeIdsInto` 存在成功结果当且仅当缓冲区长度不小于活跃语音数。 -/
+theorem activeIdsInto_ok_exists_iff (vs : List Voice) (buf : List Nat) :
+    (∃ n out, activeIdsInto vs buf = .ok (n, out)) ↔ activeCount vs ≤ buf.length := by
+  constructor
+  · intro hex
+    rcases hex with ⟨n, out, h⟩
+    by_cases hshort : buf.length < activeCount vs
+    · simp [activeIdsInto, hshort] at h
+    · omega
+  · intro hge
+    obtain ⟨out, hres, _⟩ := activeIdsInto_ok_of_ge vs buf hge
+    exact ⟨activeCount vs, out, hres⟩
+
+/-- 没有活跃语音时，任意缓冲区（包括空缓冲区）都成功写入 0 且原样保留。 -/
+theorem activeIdsInto_zero (vs : List Voice) (buf : List Nat) (hzero : activeCount vs = 0) :
+    activeIdsInto vs buf = .ok (0, buf) := by
+  have hge : activeCount vs ≤ buf.length := by omega
+  obtain ⟨out, hres, hlen, htake, hdrop⟩ := activeIdsInto_ok_of_ge vs buf hge
+  rw [hzero] at hres hdrop
+  simp only [List.drop_zero] at hdrop
+  rw [hdrop] at hres
+  simpa [hzero] using hres
+
 end Yue
