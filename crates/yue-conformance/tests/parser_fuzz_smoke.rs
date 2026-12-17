@@ -58,3 +58,77 @@ fn parsers_survive_deterministic_adversarial_smoke() {
         }
     }
 }
+
+#[test]
+fn committed_fuzz_seed_corpus_is_exercised() {
+    use std::fs;
+    use std::path::PathBuf;
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus");
+    let mut total = 0usize;
+    let mut rle_seen = 0usize;
+    let mut dir = fs::read_dir(&root).expect("fuzz corpus directory");
+    let mut target_dirs: Vec<PathBuf> = dir
+        .by_ref()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .collect();
+    target_dirs.sort();
+    for target_dir in target_dirs {
+        let name = target_dir
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let mut files = fs::read_dir(&target_dir).expect("corpus target directory");
+        let mut entries: Vec<PathBuf> = files
+            .by_ref()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect();
+        entries.sort();
+        assert!(!entries.is_empty(), "corpus dir {name} must not be empty");
+        for path in entries {
+            let data = fs::read(&path).expect("seed readable");
+            total += 1;
+            match name.as_str() {
+                "rle" => {
+                    rle_seen += 1;
+                    let _ = yue_codec::decode_rle(&data);
+                    let _ = lossy_wire::read_header(&data);
+                }
+                "manifest" => {
+                    if let Ok(text) = std::str::from_utf8(&data) {
+                        let _ = Manifest::parse(text);
+                        let _ = parse_hex(text);
+                    }
+                }
+                "phys" => {
+                    if let Ok(text) = std::str::from_utf8(&data) {
+                        let _ = parse_manifest(text);
+                        let _ = parse_events(text, 1024);
+                    }
+                    let _ = decode_abi_impulse_v1(&data, 1024);
+                }
+                "lossy_wire" => {
+                    if let Ok(header) = lossy_wire::read_header(&data) {
+                        let _ = lossy_wire::validate_magic(&header);
+                        let _ = lossy_wire::validate_version(&header);
+                        let _ = lossy_wire::validate_format(&header, 240);
+                        let _ = lossy_wire::validate_reserved(&header);
+                        let _ = lossy_wire::check_packet_len(data.len(), header.payload_len);
+                        if data.len() > lossy_wire::LOSSY_PREFIX_BYTES {
+                            let start = lossy_wire::LOSSY_HEADER_BYTES.min(data.len());
+                            let _ = lossy_wire::verify_crc(
+                                &data[..lossy_wire::LOSSY_PREFIX_BYTES],
+                                &data[start..],
+                                header.crc32,
+                            );
+                        }
+                    }
+                }
+                other => panic!("unknown corpus target dir: {other}"),
+            }
+        }
+    }
+    assert!(total >= 20, "expected committed seed files, got {total}");
+    assert!(rle_seen >= 5, "expected RLE seeds, got {rle_seen}");
+}

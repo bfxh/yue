@@ -8,7 +8,7 @@
 
 - **C0 数据契约**：`yue` 侧解析、校验与拒绝规则已实现并有单元/一致性测试；独立契约文本、5 个 golden 与最小校验脚本位于 `docs/interop/` 与 `interop/phys-c0/`，已提交 issue `bfxh/BSHSQ#325`，文档/测试向量 PR `bfxh/BSHSQ#326`（squash `acafcc3`）已合入 BSHSQ `main`，C0 golden 校验已复跑通过。
 - **C1 离线桥（yue 侧）**：参考渲染、64 字节 ABI 笔试解码、WAV 对拍与 golden 向量已实现并自测通过；ABI 字段宽度/偏移与保留零校验另有 Lean 模型（`Yue.Wire`）。
-- **C1 联合对拍（已完成）**：BSHSQ `7ca6734` 新增 `vxl_phys_acoustics::c0::render_c0_impulses`、`scripts/render_c0.py` 与 `crates/vxl-phys-acoustics/tests/c0_impulse.rs`；4 个合法 golden 由 `yue phys render` 与 `render_c0.py` 渲染出的 48 kHz 单声道 PCM16 WAV 逐字节一致，`phys compare` 均为 `max_abs=0.0 / snr_db=inf`，`bad_normal` 双方拒绝。该对拍验证参考脉冲桥，不代表 BSHSQ A1–A10 物理声学模型与 `yue` 输出一致；64 字节 C ABI 仍未链接。
+- **C1 联合对拍（已完成）**：BSHSQ `7ca6734` 新增 `vxl_phys_acoustics::c0::render_c0_impulses`、`scripts/render_c0.py` 与 `crates/vxl-phys-acoustics/tests/c0_impulse.rs`；4 个合法 golden 由 `yue phys render` 与 `render_c0.py` 渲染出的 48 kHz 单声道 PCM16 WAV 逐字节一致，`phys compare` 均为 `max_abs=0.0 / snr_db=inf`，`bad_normal` 双方拒绝。该对拍验证参考脉冲桥，不代表 BSHSQ A1–A10 物理声学模型与 `yue` 输出一致；64 字节 C ABI 已由 `scripts/check_bshsq_abi.sh` 与 BSHSQ `7ca6734` 的 `vxl-phys-acoustics` 桥接静态库实际链接验证（单条/延迟/双事件/静音 PCM16 与 `bad_normal` 错误码）。
 
 ## 模块与 API
 
@@ -188,7 +188,7 @@ cargo run -p yue-cli -- phys compare <ref.wav> <cand.wav> \
 
 ## 形式化边界
 
-`yue-abi`（第 17 个 crate）导出 64 字节脉冲 C ABI：`yue_phys_abi_version()` 与 `yue_phys_decode_impulse_v1(const uint8_t input[64], uint64_t frame_count, yue_phys_impulse_v1 *out)`，返回 `0` 或稳定负数错误码；头文件 `interop/phys-c1/yue_phys_abi.h` 用 `_Static_assert` 锁定 64 字节布局，`scripts/check_c_abi.sh` 构建静态库并运行 `abi_smoke.c`。
+`yue-abi`（第 17 个 crate）导出 64 字节脉冲 C ABI：`yue_phys_abi_version()` 与 `yue_phys_decode_impulse_v1(const uint8_t input[64], uint64_t frame_count, yue_phys_impulse_v1 *out)`，返回 `0` 或稳定负数错误码；头文件 `interop/phys-c1/yue_phys_abi.h` 用 `_Static_assert` 锁定 64 字节布局，`scripts/check_c_abi.sh` 构建静态库并运行 `abi_smoke.c`；`scripts/check_bshsq_abi.sh` 额外与 BSHSQ `vxl-phys-acoustics` 桥接静态库及 `joint_smoke.c` 实际链接运行。
 
 `yue-phys` 的 JSON 解析器、SHA-256 校验、浮点合法性、参考渲染与 WAV 对拍判据**没有 Lean 精化证明**，只有 Rust 单元与一致性测试；理由：涉及浮点 `f32`/`f64`、指数格式数字解析、变长 JSON 与 `Vec` 实现，当前没有可信的误差与解析器模型。相邻的整数字节层（小端/大端字节表、字段串编解码、YLA1 前缀宽度与偏移）由 `proofs/Yue/Wire.lean` 的 18 条基础定理覆盖；C1 64 字节 ABI 另含 10 条布局定理（`abiV1Widths` 宽度和 64、`fieldOffsets` 累计偏移表、`abiV1_decode_encode` 字段级精化、`abiV1_encode_length`、`leBytesAux_eq_zero_iff` 保留零判定）；另含 26 条字节级精化定理（字段流成功当且仅当字节数等于宽度和、截断/尾随拒绝、YLA1 前缀/头部累计偏移 `[0,4,5,6,7,8,12,14,18,22]`/`[0,4,5,6,7,8,12,14,18,22,26]`、26 字节长度预检与头部字段还原）以及 28 条 `YLA1` 校验顺序/错误变体定理（`parseWireHeader` 长度预检、magic → version → format → reserved → config 短路、`checkPacketLen` 溢出/截断/尾随、`checkCrc`、`validatePacket` 与 `parseAndValidate`），以及 14 条字节偏移与原始字节优先级定理（`parseWireHeader_eq_ok_of_ge`、`wireHeaderOfBytes_fields_at_offsets` 逐字段对齐偏移 0/4/5/6/7/8/12/14/18/22 与宽度表、`validateHeader_wireHeaderOfBytes_none_iff`、`parseAndValidate_of_ge` 与 `parseAndValidate_*_of_bytes` 从原始字节起的截断/字段/长度/CRC 严格优先级），共 96 条（见 `docs/proofs/THEOREMS.md`）。这些定理仍不建模 Rust `to_le_bytes`/`f32` 解码器，也不精化 Rust 错误优先级与无副作用行为（YLA1 校验顺序与字节偏移仅在 `Yue.Wire` 整数模型中建模）；`phys_abi.rs` 的 4 个性质测试在 Rust 侧锁定偏移与拒绝分支。
 

@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **19 个模块、346 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **21 个模块、371 个定理**。
 
 ## 逐条清单
 
@@ -315,6 +315,24 @@ x >  ONE →  ONE
 | `collectEvents_none_of_fuel_lt` | 输入行数超过燃料上限时收集必定返回 `none` |
 | `parseEvents_none_of_excess` | 行数超过 `physMaxEvents = 1_000_000` 时拒绝（`TooManyEvents`） |
 
+### `Yue/Http.lean`（9 条）
+
+模型：`unsafeHeaderChar c` 对应 Rust `is_unsafe_log_char`（C0 控制字符、DEL/C1 控制字符、零宽/双向格式字符、行/段分隔符与 BOM）；`allSafeChars` 递归检查整段字符；`status3` 要求状态码恰为三位 ASCII 数字 `48..57`。不建模 UTF-8 解码与 `read_head` 的字节读取/长度上限。
+
+| 定理 | 内容 |
+| --- | --- |
+| `allSafeChars_append` | 两段拼接全安全当且仅当两段分别全安全 |
+| `header_rejects_unsafe_char` | 段中出现任一不安全字符时整段判定为 `false` |
+| `printable_ascii_safe` | `0x20 ≤ c < 0x7f` 的可打印 ASCII 不被拒绝 |
+| `esc_is_unsafe` | ESC（`0x1b`）被拒绝 |
+| `bidi_override_is_unsafe` | 双向覆盖 `U+202E` 被拒绝 |
+| `status3_200` | `"200"` 通过严格三位状态码判定 |
+| `status3_rejects_plus200` | `"+200"` 被拒绝 |
+| `status3_rejects_two_digits` | 两位状态码被拒绝 |
+| `status3_rejects_non_digit` | 含非数字字符的三位状态码被拒绝 |
+
+该模块只覆盖逐字符安全谓词与三位十进制状态码的字符判定；不建模 UTF-8 解码、完整状态行拆分、头部行数/字节上限或网络 IO。
+
 ### `Yue/Wire.lean`（96 条）
 
 模型：`leBytesAux n x` 每次取 `x % 256` 并从 `x / 256` 继续，产出最多 `n` 个小端字节（低位在前）；`fromLE` 以 `b % 256 + 256 * fromLE rest` 还原为 `Nat`。`beBytesAux n x = (leBytesAux n x).reverse`，`fromBE` 以 `(b % 256) * 256 ^ rest.length + fromBE rest` 还原。字段串模型用 `takeN`/`dropN` 切字节表：`takeFieldLE`/`takeFieldBE` 切一个 `w` 字节字段，`encodeFieldsLE`/`encodeFieldsBE` 按 `(宽度, 值)` 串接，`decodeFieldsLE`/`decodeFieldsBE` 按宽度列表依次切回字段值，并在字节数恰等于宽度和时成功、在截断或尾随字节时返回 `none`。另定义 `yla1PrefixWidths = [4,1,1,1,1,4,2,4,4]`、`yla1PrefixBytes`、`yla1HeaderBytes`、`yla1HeaderWidths = yla1PrefixWidths ++ [4]` 与 `parseYla1Header`（不足 26 字节拒绝，否则切出前 26 字节解码为 10 个字段）。C1 结构体模型：`abiV1Widths = [4,4,8,12,12,4,4,4,12]`、`abiV1Bytes`、`fieldOffsets`（累计偏移，末项为总字节数）。`YLA1` 校验顺序模型：`WireError` 枚举八种错误变体；`WireHeader` 存 10 个整数字段（`magic : List Nat`），`WireConfig` 存声道数/采样率/每声道样本数；`wireHeaderOfBytes` 按固定偏移从原始字节抽取 10 个字段（偏移 0/4/5/6/7/8/12/14/18/22，宽度 4/1/1/1/1/4/2/4/4/4），`parseWireHeader` 先检查长度 26 再返回它；`validateHeader` 用显式嵌套 `match` 实现 `checkMagic → checkVersion → checkFormat → checkReserved → checkConfig` 短路；`checkCrc` 与 `checkPacketLen` 分别建模 CRC 相等判定和 `maxWord` 上限下的溢出/截断/尾随/成功分支；`validatePacket` 串联头部校验、长度校验和 CRC；`parseAndValidate` 串联头部解析与完整校验。
@@ -420,9 +438,24 @@ x >  ONE →  ONE
 
 该模块覆盖整数层面的小端/大端字节表往返、字段串串联编解码与精确长度判定（成功当且仅当长度等于宽度和，截断/尾随均拒绝）、`YLA1` 前缀/含 CRC32 头部累计偏移与 26 字节头部解析模型、`YLA1` 校验短路顺序与八种错误变体（含长度溢出/截断/尾随与 CRC 相等判定）、`parseWireHeader` 固定字节偏移的逐字段抽取（与宽度表/偏移表对齐）以及 `parseAndValidate` 从原始字节起的截断/字段/长度/CRC 严格优先级，以及 C1 64 字节结构体的字段宽度/累计偏移/保留零判定；不建模 `u8` 字节数组、切片越界检查、CRC32 多项式与检错性质、`Vec` 实现、浮点 `f32` 位模式与有限性、Rust 校验函数/解码器的精化与无副作用语义、`yue-phys` 解码器实现或外部后端工厂。
 
-### `Yue/Voice.lean`（82 条）
+### `Yue/Abi.lean`（6 条）
 
-模型：`PoolState = active | virtual | stopped`、`Voice { id, priority, state, frames }`、`Pool { maxActive, voices, nextId }`；`activeCount` 逐项统计 `active`，`idsUnique` 为 `(vs.map Voice.id).Nodup`，`idsFresh vs nextId` 为 `∀ v ∈ vs, v.id < nextId`；`eligibleBool p v` 表示活跃且 `priority < p`，`keyLeBool` 比较 `(priority, id)` 字典序；`pickVictim` 递归取最小可抢占者；`markStopped` 把匹配 id 的状态改为 `stopped`；`start` 在有空位时追加 `active`，否则抢占最小 victim 或追加 `virtual`。`hasVoiceBool`/`hasVirtualBool` 判定目标 id 是否存在/是否为虚拟语音；`stop` 命中时把匹配 id 标记为 `stopped` 并返回 `true`，否则池不变；`reviveVoice` 把匹配 id 的虚拟语音改为 `active`，`revive` 仅在池未满且存在目标虚拟语音时映射并返回 `true`，否则池不变。`activeIds` 按存储顺序列出活跃语音 id；`writeActiveAux` 递归消费缓冲区头并写入活跃 id、把非活跃语音跳过，成功返回 `(写入数, 新缓冲区)`，缓冲区不足返回 `none`；`activeIdsInto` 先检查 `buf.length < activeCount vs`，不足返回 `.error activeCount`，否则取 `writeActiveAux` 的成功结果（不可达的 `none` 也归为 `.error activeCount`）。
+模型：`AbiResult.code` 把 C ABI 结果映射到 `0` 成功与 `-1..-8` 八类错误码；`PhysErrorTag` 抽象 `PhysError` 的九类分支标签（含 `other` 回退），`physToAbi` 按 `yue_abi::phys_error_code` 的匹配顺序映射，非 ABI 专属错误回退到 `-1`。
+
+| 定理 | 内容 |
+| --- | --- |
+| `abiCode_ok` | 成功码为 `0` |
+| `abiCode_negative_of_ne_ok` | 除成功外所有返回码均为负数 |
+| `abiCode_injective` | 九个返回码互不相同（映射可区分） |
+| `physToAbi_codes` | 八类显式分支的码值逐一为 `-1..-8` |
+| `physToAbi_other_fallback` | 未列出的错误回退到 `-1` |
+| `physToAbi_never_ok` | 任何 `PhysErrorTag` 都不会映射为成功 |
+
+该模块只覆盖错误码常量与映射表取值；不建模 `repr(C)` 布局、指针前置条件、Rust `match` 编译结果或 `decode_abi_impulse_v1` 的校验路径。
+
+### `Yue/Voice.lean`（92 条）
+
+模型：`PoolState = active | virtual | stopped`、`Voice { id, priority, state, frames }`、`Pool { maxActive, voices, nextId }`；`activeCount` 逐项统计 `active`，`idsUnique` 为 `(vs.map Voice.id).Nodup`，`idsFresh vs nextId` 为 `∀ v ∈ vs, v.id < nextId`；`eligibleBool p v` 表示活跃且 `priority < p`，`keyLeBool` 比较 `(priority, id)` 字典序；`pickVictim` 递归取最小可抢占者；`markStopped` 把匹配 id 的状态改为 `stopped`；`start` 在有空位时追加 `active`，否则抢占最小 victim 或追加 `virtual`。`hasVoiceBool`/`hasVirtualBool` 判定目标 id 是否存在/是否为虚拟语音；`stop` 命中时把匹配 id 标记为 `stopped` 并返回 `true`，否则池不变；`reviveVoice` 把匹配 id 的虚拟语音改为 `active`，`revive` 仅在池未满且存在目标虚拟语音时映射并返回 `true`，否则池不变。`dropFirstState target` 删除列表中第一条状态为 `target` 的语音；`dropOldestRetained` 对齐 Rust `evict_oldest_retained`：先删最旧的 `stopped`，没有才删最旧的 `virtual`；`dropFirstState_exists`/`dropFirstState_none_of_forall` 建模存在性与不误删；`retained_exists_nonactive`/`dropOldestRetained_exists` 建模保留计数与可淘汰性；`active_ids_into` 相关模型见下。`activeIds` 按存储顺序列出活跃语音 id；`writeActiveAux` 递归消费缓冲区头并写入活跃 id、把非活跃语音跳过，成功返回 `(写入数, 新缓冲区)`，缓冲区不足返回 `none`；`activeIdsInto` 先检查 `buf.length < activeCount vs`，不足返回 `.error activeCount`，否则取 `writeActiveAux` 的成功结果（不可达的 `none` 也归为 `.error activeCount`）。
 
 | 定理 | 内容 |
 | --- | --- |
@@ -502,8 +535,18 @@ x >  ONE →  ONE
 | `activeIdsInto_ok_spec` | 任意成功结果都满足写入数等于活跃数、长度不变、前缀为活跃 id、尾部不变 |
 | `activeIdsInto_ok_exists_iff` | 存在成功结果当且仅当 `activeCount vs ≤ buf.length` |
 | `activeIdsInto_zero` | 没有活跃语音时，任意缓冲区（含空缓冲区）成功返回 `.ok (0, buf)` 且原样保留 |
+| `retainedCount_cons_nonactive` | 表头非活跃时保留计数等于尾部保留计数加一 |
+| `retainedCount_cons_active` | 表头活跃时保留计数等于尾部保留计数 |
+| `activeCount_dropFirstState` | 删除任一非活跃状态的语音不改变活跃计数 |
+| `retainedCount_dropFirstState` | 删除任一非活跃状态的语音使保留计数恰好减一 |
+| `dropFirstState_exists` | 列表中存在目标状态时，删除模型必返回某个更短列表 |
+| `dropFirstState_none_of_forall` | 列表中不存在目标状态时删除模型返回 `none`（不误删其它状态） |
+| `retained_exists_nonactive` | 保留计数为正时必存在至少一条非活跃语音 |
+| `dropOldestRetained_exists` | 有保留语音时，按“先 Stopped 后 Virtual”总能淘汰一条 |
+| `activeCount_dropOldestRetained` | 淘汰一条保留语音不改变活跃计数 |
+| `retainedCount_dropOldestRetained` | 淘汰一条保留语音使保留计数恰好减一 |
 
-该模块覆盖列表整数模型上的容量、抢占选择、虚拟化、`stop`/`revive` 状态机、id 不变量，以及 `active_ids_into` 的纯函数写入语义（容量不足返回活跃数错误、容量足够时恰好改写前缀为按存储顺序的活跃 id、长度与尾部不变）；不建模 `Vec` 分配/容量、`&mut [u32]` 原地可变切片/别名、`u8`/`u32`/`u64` 宽度与溢出、`next_id` 的 32 位回绕、线程安全、实际渲染行为或 Rust 实现精化。
+该模块覆盖列表整数模型上的容量、抢占选择、虚拟化、`stop`/`revive` 状态机、id 不变量、保留上限淘汰顺序（`dropFirstState` 先 `stopped` 后 `virtual` 的实际优先级）以及 `active_ids_into` 的纯函数写入语义（容量不足返回活跃数错误、容量足够时恰好改写前缀为按存储顺序的活跃 id、长度与尾部不变）；不建模 `Vec` 分配/容量、`&mut [u32]` 原地可变切片/别名、`u8`/`u32`/`u64` 宽度与溢出、`next_id` 的 32 位回绕、线程安全、实际渲染行为或 Rust 实现精化。
 
 ## 模型与实现的差异（必须读）
 
@@ -523,15 +566,17 @@ x >  ONE →  ONE
 | `Rle.runs` / `expand` / `splitRun` / `splitRuns` / `recordsBytes` / `decodeRecords` / `yrl1Bytes` / `decodeYrl1` / `decodeRecordsE` / `decodeYrl1E` / `Yrl1Error`（`List α`、`List Nat`、`Nat`、`Except`） | `yue_codec::{encode_rle, decode_rle}`（`YRL1` 字节格式、`i16`、`Vec<u8>`、`usize`/`u32`） | 建模列表级游程往返、按任意正上限（含 65535）拆分并保持展开、每段非空且不超限，以及魔数/4 字节 count/4 字节记录/零游程/尾随残字节拒绝的字节层往返（含 `decodeYrl1 (yrl1Bytes rs) = some rs`）与 `badMagic`/`badLength` 错误变体、残尾、零游程、`count` 超上限/不一致的拒绝顺序；未建模 `i16` 双补码位模式、`xs.len() as u32` 截断、`Vec` 分配失败（`OutOfMemory`）、`usize` 累加溢出、切片实现、Rust 函数逐位精化或压缩率 | **无** |
 | `Bank.casLookup` / `casPut`（`Nat` 做哈希、`List Nat` 做字节） | `yue_bank::LocalStore`（`objects/xx/...` 文件） | 只建模键值语义（不覆盖、幂等、无重复键、条目数上界）；未建模 SHA-256 碰撞、目录布局、`tmp` 暂存、原子改名、`fsync`、并发与 IO 错误 | **无** |
 | `Remote.casPull`（`CasStore` 与 `List CasHash`） | `yue_bank::remote::{RemoteStore, HttpRemote, ObjectBackend}` | 只建模“按清单哈希从远端查值并写入本地、不覆盖已有键”的键值语义；未建模 SHA-256 校验、HTTP 解析/超时/响应上限、Bearer 令牌、`contains`/`put` 竞赛、清单字节数核对、并发或 Rust 实现 | **无** |
+| `Http.unsafeHeaderChar` / `allSafeChars` / `status3`（`Nat`、`List Nat`、`Bool`） | `yue_bank::remote::{is_unsafe_log_char, read_head}`（`char`、UTF-8 文本、`split("\r\n")`） | 只建模逐字符控制/格式字符拒绝（C0/C1 控制、零宽/双向格式、分隔符、BOM）、拼接拒绝与三位 ASCII 十进制状态码判定；未建模 UTF-8 解码、字节长度上限、状态行版本/原因短语、头部行解析或 IO | **无** |
+| `Abi.AbiResult` / `physToAbi`（九类返回码与 `PhysErrorTag`） | `yue_abi::{phys_error_code, yue_phys_decode_impulse_v1}`（`i32`、`#[repr(C)]`、原始指针前置条件） | 只建模错误码常量取值、互异性、负数性与 `PhysError` 分支到码值的匹配顺序（含回退 `-1`）；未建模结构体布局、指针/对齐、Rust `match` 实现或解码校验路径 | **无** |
 | `Graph.padList_aligns` / `blockLen_add`（`Nat`） | `yue_graph::{compile_exec_with_resampling, Executor}`（`u64`/`u128`、`i32` 缓冲、延迟线、零阶保持/多相 FIR 边重采样） | 只建模 PDC 补齐与 `ceil` 分块长度代数；未建模拓扑排序存在性、延迟传播、跨速率到达换算的逐样本精化、延迟线/`pending` 环形缓冲、跨块 `last` 采样、预分配边界、`u64`/`u128` 溢出；两种边重采样的频响/失真也没有模型 | **无** |
 | `Auth.ctEqAux` / `verifyTag`（`List Nat`） | `yue_bank::{verify_hmac_sha256, ManifestSignature::verify}`（固定 32 字节 `u8` 标签） | 只建模固定长度字节序列的“是否相等”累加器语义；未建模 `u8` 位运算、HMAC-SHA256 计算、SHA-256 压缩函数、常数时间执行（编译器是否重排）与校验失败时的错误返回 | **无** |
 | `Resample.phaseAt` / `centerAt` / `outCount` / `latencyOut`（`Nat`） | `yue_resample::Resampler` 与 `yue_graph` 的 FIR 边（`u32`/`u64`、Q31 `i32`、`i128` 累加、固定环形历史、Blackman-windowed sinc 系数、`pending` 输出队列） | 只建模有理位置调度（相位/整数中心/周期/单调）、总输出数代数与 `ceil` 延迟取整的次可加性；未建模系数生成与 `sin_pi` 浮点逼近、Q31 量化、`i128` 累加/舍入/饱和、环形缓冲/`pending` 索引、`process_into`/`flush_into` 状态机、跨块消费与 PDC 的逐样本精化、错误预检与 `u64`/`u128` 溢出；频响/混叠/群延迟/量化误差没有解析界 | **无** |
 | `Frame.splitFuel` / `splitFrames` / `nextIndex`（`List α`、`Nat`） | `yue_codec::frame::{PcmFrameEncoder, PcmFrameDecoder}`（`Vec<u8>`、小端 `u8`/`u16`/`u32`、CRC32、`samples_per_channel` 上限） | 只建模固定容量分块拼接与 32 位序号回绕；未建模 `YFR1` 字节头与字段偏移、长度/配置/保留字节校验、CRC32 多项式与检错性质、`Vec` 追加与截断、错误时不改输出缓冲/不推进序号、trait 对象或后端编码器 | **无** |
 | `Adpcm.packNibbles` / `unpackNibbles` / `nextStepIndex`（`List Nat`、`Nat`） | `yue_codec::adapter::{ImaAdpcmBackend, LossyEncoder, LossyDecoder}`（`Vec<u8>`、`i32` 预测器、`i16` 饱和、`YLA1` 头与 CRC32、错误阶段映射） | 只建模 nibble 打包往返与步长索引上下界；未建模预测器/步长表数值、饱和、`Vec` 实现与模型精化、`YLA1` 字节头、CRC32、错误预检无副作用、trait 适配器或 Opus 位流 | **无** |
-| `Voice.activeCount` / `pickVictim` / `start` / `stop` / `revive` / `activeIds` / `writeActiveAux` / `activeIdsInto`（`Nat`、`List Voice`、`List Nat`） | `yue_voice::Pool::{start, stop, revive, active_ids, active_ids_into}`（`u32`/`u8`/`u64`、`Vec`、`&mut [u32]`） | 只建模容量上限、严格更低优先级抢占、最小键 victim、虚拟化、`stop`/`revive` 状态机语义、id 唯一/新鲜不变量，以及 `active_ids_into` 的纯函数前缀写入/尾部保持/容量不足错误语义；未建模 `Vec` 分配/容量、整数宽度与 `next_id` 回绕、原地可变切片/别名、panic 边界或 Rust 实现精化 | **无** |
+| `Voice.activeCount` / `pickVictim` / `start` / `stop` / `revive` / `dropFirstState` / `dropOldestRetained` / `activeIds` / `writeActiveAux` / `activeIdsInto`（`Nat`、`List Voice`、`List Nat`） | `yue_voice::Pool::{start, stop, revive, evict_oldest_retained, active_ids, active_ids_into}`（`u32`/`u8`/`u64`、`Vec`、`&mut [u32]`） | 只建模容量上限、严格更低优先级抢占、最小键 victim、虚拟化、`stop`/`revive` 状态机语义、id 唯一/新鲜不变量、淘汰保留语音时的 `Stopped` 优先于 `Virtual` 顺序模型，以及 `active_ids_into` 的纯函数前缀写入/尾部保持/容量不足错误语义；未建模 `Vec` 分配/容量、整数宽度与 `next_id` 回绕、原地可变切片/别名、panic 边界或 Rust 实现精化 | **无** |
 | `Wire.leBytesAux` / `beBytesAux` / `fromLE` / `fromBE` / `takeN` / `dropN` / `decodeFieldsLE` / `decodeFieldsBE` / `abiV1Widths` / `fieldOffsets` / `parseWireHeader` / `validateHeader` / `checkPacketLen` / `validatePacket`（`Nat`、`List Nat`、`List (Nat × Nat)`、`Except WireError ...`） | `yue_codec::lossy_wire::{encode_prefix, encode_header, read_header, check_packet_len, ...}`；`yue_conformance/tests/wire_fields.rs` 与 `phys_abi.rs` 的独立字节模型；`yue_phys::{ABI_OFFSET_*, ABI_FIELD_WIDTHS, decode_abi_impulse_v1}` | 只建模小端/大端数值往返、字符串接编解码、字段流精确长度判定（长度等于宽度和才成功）、`YLA1` 字段宽度 22/26、前缀/头部累计偏移、26 字节头部解析、`YLA1` 校验短路顺序与八种错误变体（含长度溢出/截断/尾随与 CRC 相等判定），以及 C1 64 字节布局的宽度/累计偏移/保留零判定；未建模 Rust `to_le_bytes` / `from_le_bytes` 逐位精化、切片边界与错误返回、`f32` 位模式与有限性、CRC32 多项式数值与检错性质、Rust `parse_packet` 的无副作用精化、`FrameError`/`PhysError` 实际构造、外部后端工厂或 `yue-phys` JSON 解析器/比较器 | **无** |
 
-因此，README 里只说"346 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"371 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。
@@ -562,15 +607,15 @@ x >  ONE →  ONE
 
 ## 待证清单（按价值排序）
 
-已完成：bar 边界时间互逆见 `Yue.Time`，列表级 RLE 往返、`YRL1` 字节层、65535 拆分与错误变体/拒绝顺序见 `Yue.Rle`（33 条），Q31 饱和加/增益整数模型见 `Yue.Fixed`（11 条），实际 `mix` 的增益未削波商、64 路 `i64` 累加器安全界、出口输出界与 `mix_into` 纯函数校验/写入模型见 `Yue.Acc`（37 条），语音池容量/抢占/虚拟化/`stop`/`revive` 状态机/id 不变量与 `active_ids_into` 纯函数写入语义见 `Yue.Voice`（82 条定理）；与 Rust 的差异见上表。剩余：
+已完成：bar 边界时间互逆见 `Yue.Time`，列表级 RLE 往返、`YRL1` 字节层、65535 拆分与错误变体/拒绝顺序见 `Yue.Rle`（33 条），Q31 饱和加/增益整数模型见 `Yue.Fixed`（11 条），实际 `mix` 的增益未削波商、64 路 `i64` 累加器安全界、出口输出界与 `mix_into` 纯函数校验/写入模型见 `Yue.Acc`（37 条），语音池容量/抢占/虚拟化/`stop`/`revive` 状态机/id 不变量/淘汰顺序与 `active_ids_into` 纯函数写入语义见 `Yue.Voice`（92 条定理），HTTP 响应头字符安全边界见 `Yue.Http`（9 条），C ABI 错误码映射见 `Yue.Abi`（6 条）；与 Rust 的差异见上表。剩余：
 
 1. `mix`/`mix_into` 的 Rust 实现精化（`Yue.Acc` 已覆盖 64 路累加不溢出、出口输出界，以及校验短路/错误不改写/成功逐槽写入的纯函数模型；仍未建模 `Vec`/切片/`usize`/`u32`、排序分配或逐位实现）。
 2. 图拓扑序存在性与延迟传播（DAG 上的归纳）；执行器精化与零阶保持重采样的误差模型（PDC 补齐与分块恒等式已由 `Yue.Graph` 覆盖）；多相 FIR 重采样的卷积/累加/环形缓冲精化与频响误差模型（位置调度与输出数已由 `Yue.Resample` 覆盖）。
 3. 时间任意 `beat`/`tick` 与 `i128` 路径。
-4. 本地 CAS 的字节层布局与文件系统操作细化；远端对象存储的 HTTP 传输与校验实现细化（键值层已由 `Yue.Remote` 覆盖）。
+4. 本地 CAS 的字节层布局与文件系统操作细化；远端对象存储的 HTTP 传输与校验实现细化（键值层已由 `Yue.Remote` 覆盖，响应头字符安全边界与三位状态码判定已由 `Yue.Http` 覆盖，但不含 UTF-8/完整头部解析）。
 5. 帧容器字节层与 CRC32 性质；`FrameEncoder`/`FrameDecoder` 的预检无副作用与参考实现的精化。
 6. 有损适配容器 `YLA1` 的完整字节数组精化、CRC32 多项式数值与检错性质、错误预检无副作用；IMA ADPCM 预测器/步长表数值误差界与 `i16` 饱和精化（nibble 打包与索引上下界已由 `Yue.Adpcm` 覆盖；小端数值往返、22/26 宽度算术、字段流精确长度判定、YLA1 前缀/头部累计偏移、26 字节头部解析及 magic → version → format → reserved → config → 长度 → CRC 校验顺序与八种错误变体模型已由 `Yue.Wire` 覆盖）；C1 64 字节 ABI 的字段宽度/累计偏移/字段级编解码/保留零已由 `Yue.Wire` 覆盖，剩余的是 Rust `f32` 解码与解码器错误优先级精化。
-7. 语音池 Rust 整数宽度/溢出模型精化与 `&mut [u32]` 原地写入精化（容量、抢占、虚拟化、`stop`/`revive` 状态机、id 不变量与 `active_ids_into` 纯函数前缀/尾部/错误语义已由 `Yue.Voice` 覆盖）。
+7. 语音池 Rust 整数宽度/溢出模型精化与 `&mut [u32]` 原地写入精化（容量、抢占、虚拟化、`stop`/`revive` 状态机、id 不变量、`Stopped` 优先淘汰顺序与 `active_ids_into` 纯函数前缀/尾部/错误语义已由 `Yue.Voice` 覆盖）。
 
 ## 为什么不用 Mathlib
 

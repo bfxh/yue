@@ -108,7 +108,7 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 
 ## 形式化证明
 
-`proofs/` 当前 19 个模块、346 个定理，全部 `lake build` 通过，无 `sorry`、无自定义 `axiom`：
+`proofs/` 当前 21 个模块、371 个定理，全部 `lake build` 通过，无 `sorry`、无自定义 `axiom`：
 
 - `Yue.Basic`：`absLe` 抽象、两路/三路求和的界、削波边界与幂等。
 - `Yue.Fixed`：Q1.30 饱和加的满幅边界（`satAdd_eq_one_of_ge`/`satAdd_eq_neg_one_of_le`/`satAdd_max_max`/`satAdd_min_min`/`satAdd_min_max`）、值域内零元与削波恒等、非结合性见证（`(ONE+ONE)+(-ONE)=0 ≠ ONE=ONE+(ONE+(-ONE))`），以及 `gainQ` 增益模型的值域、零增益与单位增益（不覆盖 `i32`/`i64` 溢出、`f32` 转换或 Rust 精化）。
@@ -124,7 +124,7 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 - `Yue.Frame`：固定帧长分包的列表级往返——按容量切块后拼接还原原列表；32 位帧序号在未到最大值时严格加一、到最大值后回绕到 0（不覆盖 `YFR1` 字节头与 CRC32）。
 - `Yue.Adpcm`：IMA ADPCM 的 nibble 打包/拆包往返（偶数还原、奇数末尾补 0）与步长索引始终钳在 `[0, 88]` 的上下界（不覆盖预测器数值、饱和、误差界或 `YLA1` 容器）。
 - `Yue.Wire`：`YLA1` 小端/大端字节表往返（16/32 位特例、长度恒为 `n`、拼接权重与反转恒等式）、字段串按宽度切分与串联编解码精化（`takeFieldLE`/`takeFieldBE`/`encodeFields`/`decodeFields`）；字节级长度精化（`takeN_length_of_le`/`dropN_length`/`takeField*_none_iff`/`takeField*_some_of_le`/`takeField*_some_length`、`decodeFieldsLE_isSome_iff`/`decodeFieldsBE_isSome_iff`：解码成功当且仅当输入长度恰等于宽度和，截断与尾随字节均拒绝，成功时输出值个数等于字段个数）；`YLA1` 前缀字段宽度和 22、头部总长 26、前缀/含 CRC32 的累计偏移 `[0,4,5,6,7,8,12,14,18,22]` 与 `[0,4,5,6,7,8,12,14,18,22,26]`，以及 `parseYla1Header` 长度预检与字段还原（输入至少 26 字节才可能成功；合法字段串后接任意负载时可逐字段还原前 26 字节）；C1 64 字节 ABI 模型（`abiV1Widths` 宽度和 64、`fieldOffsets` 累计偏移 `[0,4,8,16,28,40,44,48,52,64]`、`abiV1_decode_encode` 字段级还原、`abiV1_encode_length`、`leBytesAux_eq_zero_iff` 保留零判定）；`YLA1` 校验顺序与错误变体模型（`parseWireHeader` 长度预检、`validateHeader` 按 magic → version → format → reserved → config 短路、`checkPacketLen` 溢出/截断/尾随、`checkCrc`、`validatePacket` 与 `parseAndValidate` 串联；`parseWireHeader` 的固定偏移字段抽取（`wireHeaderOfBytes_fields_at_offsets` 与 `fieldOffsets`/宽度表对齐）及 `parseAndValidate` 从原始字节起的截断→magic→version→format→reserved→config→长度→CRC 严格优先级（`parseAndValidate_*_of_bytes`），共 96 条定理；不覆盖 `u8` 数组实现、`f32` 位模式、CRC32 多项式数值、Rust 无副作用精化或外部后端工厂）。
-- `Yue.Voice`：在容量/抢占/虚拟化/状态机/`active_ids_into` 模型之上补保留上限淘汰（`dropFirstRetained` 不改变活跃计数且删一条保留项）与 id 扫描（返回未占用 id、空闲命中、占用前进）抽象模型（共 82 条；仍不建模 Rust `u32` 回绕与 `Vec` 实现）。
+- `Yue.Voice`：在容量/抢占/虚拟化/状态机/`active_ids_into` 模型之上补保留上限淘汰（`dropFirstRetained` 不改变活跃计数且删一条保留项）、Rust 实际淘汰顺序（`dropFirstState`/`dropOldestRetained` 先 `Stopped` 后 `Virtual`，活跃数不变且保留数减一）与 id 扫描（返回未占用 id、空闲命中、占用前进）抽象模型（共 92 条；仍不建模 Rust `u32` 回绕与 `Vec` 实现）。
 - `Yue.Phys`：`collectEvents` 行长度与条数上限模型（成功输出条数等于输入行数且每行 ≤ 65,536；行数超过 `MAX_EVENTS = 1,000,000` 必拒绝，共 5 条）。
 - `Yue.Auth`：常数时间标签比较的整数模型——失配累加器为 0 当且仅当两个序列逐项相等；`verifyTag` 返回 `true` 当且仅当标签与期望相等（不覆盖 SHA-256/HMAC 安全性与执行时间）。
 - `Yue.Graph`：多速率块划分 `ceil` 望远镜恒等式与单调性；PDC 补齐——任意到达时刻列表补到最大值后恰好对齐。
@@ -140,23 +140,23 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 
 `yue` 不实现物理建模。它把物理侧的输出当作**事件流**：一条 `Impulse` 携带时刻、位置、法线、能量、材质 id，`yue` 负责把它变成可混音的样本并保留来源。
 
-接口契约、版本化 C ABI 草案、golden impulse 测试向量、以及向对方仓库提 PR 的步骤，见 [`docs/integration/PHYS-AUDIO.md`](docs/integration/PHYS-AUDIO.md)；`yue-phys` 的解析/渲染/对拍/ABI 解码细节见 [`docs/specs/PHYS.md`](docs/specs/PHYS.md)；提交给 PHYS-AUDIO 的独立 C0 提案与校验脚本见 [`docs/interop/yue-c0.md`](docs/interop/yue-c0.md) 与 [`docs/interop/README.md`](docs/interop/README.md)（C0 issue 已提至 [`bfxh/BSHSQ#325`](https://github.com/bfxh/BSHSQ/issues/325)，PR [`bfxh/BSHSQ#326`](https://github.com/bfxh/BSHSQ/pull/326) 已合入 `main`（squash `acafcc3`），同一组 golden 已在 BSHSQ checkout 中校验通过；BSHSQ `7ca6734` 已补 C0 参考渲染入口，4 个合法 golden 的联合 WAV 逐字节一致、`bad_normal` 双方拒绝；64 字节 C ABI 已由 `yue-abi` 导出安全 C ABI 并通过 C 冒烟程序，尚未与 BSHSQ 实际链接）。当前 `yue` 侧已实现 **C0 解析校验**、**C1 离线参考桥 + golden 自测 + ABI 整数布局模型**与 **C ABI 导出**；C2 实时回调不做。
+接口契约、版本化 C ABI 草案、golden impulse 测试向量、以及向对方仓库提 PR 的步骤，见 [`docs/integration/PHYS-AUDIO.md`](docs/integration/PHYS-AUDIO.md)；`yue-phys` 的解析/渲染/对拍/ABI 解码细节见 [`docs/specs/PHYS.md`](docs/specs/PHYS.md)；提交给 PHYS-AUDIO 的独立 C0 提案与校验脚本见 [`docs/interop/yue-c0.md`](docs/interop/yue-c0.md) 与 [`docs/interop/README.md`](docs/interop/README.md)（C0 issue 已提至 [`bfxh/BSHSQ#325`](https://github.com/bfxh/BSHSQ/issues/325)，PR [`bfxh/BSHSQ#326`](https://github.com/bfxh/BSHSQ/pull/326) 已合入 `main`（squash `acafcc3`），同一组 golden 已在 BSHSQ checkout 中校验通过；BSHSQ `7ca6734` 已补 C0 参考渲染入口，4 个合法 golden 的联合 WAV 逐字节一致、`bad_normal` 双方拒绝；64 字节 C ABI 已由 `yue-abi` 导出安全 C ABI 并通过 C 冒烟程序，`scripts/check_bshsq_abi.sh` 已与 BSHSQ `7ca6734` 的 `vxl-phys-acoustics` 静态库实际联合链接：C 程序调用 `yue_phys_decode_impulse_v1` 解码，再交给 BSHSQ `render_c0_impulses` 渲染，单条/延迟/双事件/静音 PCM16 样例一致）。当前 `yue` 侧已实现 **C0 解析校验**、**C1 离线参考桥 + golden 自测 + ABI 整数布局模型**与 **C ABI 导出**；C2 实时回调不做。
 
 ## 状态与路线
 
 当前是 **M1 内容库（本地 CAS + 清单签名 + 远端对象存储）+ M2 图执行器（含多相 FIR 边重采样接入）+ M3 帧编码接口层（PCM16 参考帧容器 + 有损后端适配层与 IMA ADPCM 后端 + 外部工厂骨架）+ M4 PHYS-AUDIO C1 离线桥（`yue` 侧）**。
 
-- [x] 17 个 crate，297 个测试（含 17 个一致性套件 + 16 个 CLI 端到端用例；`--all-features` 编译 `external-backend` 测试）
+- [x] 17 个 crate，298 个测试（含 17 个一致性套件 + 16 个 CLI 端到端用例；`--all-features` 编译 `external-backend` 测试）
 - [x] 除 `yue-abi` 仅放行 C 导出 `no_mangle` 属性（`deny(unsafe_code)`，无 unsafe 块/函数）外，全仓 `forbid(unsafe_code)`；`missing_docs`、workspace 统一 lint
-- [x] Lean 4 证明工程可编译，346 个定理（新增 Voice 保留淘汰/id 回绕、mix 长度上限、PHYS 行/事件上限模型）
+- [x] Lean 4 证明工程可编译，371 个定理（新增 HTTP 响应头字符安全边界 `Yue.Http`、C ABI 错误码映射 `Yue.Abi`、Voice `Stopped` 优先于 `Virtual` 淘汰顺序模型，以及 Voice 保留淘汰/id 回绕、mix 长度上限、PHYS 行/事件上限模型）
 - [x] `yue-bank` 本地 CAS：内容寻址对象布局、原子写入、读回校验、清单核对、`yue store` 命令
 - [x] `yue-bank` 清单签名：流式 SHA-256、HMAC-SHA256（RFC 4231 向量）、分离式 `ManifestSignature` 与 `yue sign` / `verify-signature` 命令（规范见 `docs/specs/AUTH.md`）
 - [x] `yue-bank` 远端对象存储：`ObjectBackend` 传输抽象、`RemoteStore` 带 SHA-256 校验的推拉/清单同步、纯 std HTTP/1.1 `HttpRemote`（Bearer 令牌、超时与响应体上限、损坏字节拒绝落盘）与 `yue remote push|pull|check` 命令（规范见 `docs/specs/REMOTE.md`）
-- [x] M2 语音池：`yue-voice` 新增 `active_ids_into` 零分配活跃 id 查询（容量不足不改缓冲）；`Yue.Voice` 82 条定理覆盖容量上限、严格更低优先级抢占、`(priority, id)` 最小 victim、虚拟化、`stop`/`revive` 状态机、id 不变量、`active_ids_into` 前缀/尾部/错误语义及保留上限淘汰/id 回绕抽象模型；规范见 `docs/specs/VOICE.md`
+- [x] M2 语音池：`yue-voice` 新增 `active_ids_into` 零分配活跃 id 查询（容量不足不改缓冲）；`Yue.Voice` 92 条定理覆盖容量上限、严格更低优先级抢占、`(priority, id)` 最小 victim、虚拟化、`stop`/`revive` 状态机、id 不变量、`active_ids_into` 前缀/尾部/错误语义、保留上限淘汰顺序（先 `Stopped` 后 `Virtual`）及 id 回绕抽象模型；规范见 `docs/specs/VOICE.md`
 - [x] M2 基础：`yue-graph` 多速率 + PDC 图执行器（`Source`/`Gain`/`Mix`，默认确定性零阶保持，`process_block` 零堆分配，扇入 ≤64 编译期校验；规范见 `docs/specs/GRAPH.md`）
 - [x] M2 重采样器：`yue-resample` 多相 FIR 有理速率重采样（Q31、每相位归一化、确定性窗函数 sinc、流式 `process_into`/`flush_into` 零堆分配、错误预检不改状态；规范见 `docs/specs/RESAMPLE.md`）
 - [x] M2 FIR 接入：`ResampleMode::PolyphaseFir` 经 `compile_exec_with_resampling` / `Executor::prepare_with_resampling` 接入异速率边，前瞻延迟计入 PDC，源块增量驱动流式重采样器，热路径零分配（默认 ZOH 兼容保留）
-- [x] CI：格式、clippy、测试、文档、证明、仓库治理、C ABI 冒烟、Release 基准冒烟/制品、cargo-fuzz 构建与 nightly ASan 冒烟
+- [x] CI：格式、clippy、测试、文档、证明、仓库治理、C ABI 冒烟、Release 基准冒烟/制品、cargo-fuzz 构建/带语料短时运行与 nightly ASan 冒烟
 - [x] 性能基准：`yue-bench` 零依赖基准覆盖图执行器热路径、FIR 重采样、FFT 卷积、混音、SHA-256、RLE、语音池，CI 输出 JSON 制品并检查宽松回归上限（见 `docs/results/BENCH.md`）
 - [ ] M2 后续：更多图算子/调度、真实回调基准，以及评估是否把 FIR 设为默认边模式
 - [x] M3 接口层：`yue-codec::frame` 提供 `FrameEncoder`/`FrameDecoder`、Opus 类采样率/帧时长配置（`FrameConfig::opus_class`）与纯 std PCM16 参考帧容器 `YFR1`（26 字节头、32 位序号回绕、CRC32、严格错误预检、静音丢包补偿；规范见 `docs/specs/FRAME.md`）
@@ -166,8 +166,9 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 - [x] M4 C0 提交材料与首次提交：`docs/interop/yue-c0.md`、`interop/phys-c0/golden/impulse_*.jsonl`（5 个）与 `interop/phys-c0/validate_c0.py`（仅标准库，`--self-test` 4 通过 + 1 拒绝）；issue 已在 [`bfxh/BSHSQ#325`](https://github.com/bfxh/BSHSQ/issues/325) 创建，PR [`bfxh/BSHSQ#326`](https://github.com/bfxh/BSHSQ/pull/326) 已合入 `main`（squash `acafcc3`），C0 golden 校验已在 BSHSQ checkout（基线 `124ab29`）复跑通过；BSHSQ `7ca6734` 已补 C0 参考渲染入口（`c0::render_c0_impulses` / `scripts/render_c0.py`），4 个合法 golden 的联合 WAV 逐字节一致、`bad_normal` 双方拒绝
 - [ ] M3 后续：真实 Opus 位流兼容适配器（已有帧配置约束与 fail-closed 骨架，真实后端仍需外部实现；本仓库不引第三方运行时、不实现 Opus 码流）
 - [x] M4 C ABI 导出：新增 `yue-abi` crate、`interop/phys-c1/yue_phys_abi.h` 与 C 冒烟程序，`cargo build -p yue-abi` 生成 `libyue_abi.a` 并与 C 程序链接验证
-- [ ] M4 后续：与 BSHSQ 实际链接 64 字节 C ABI，或与 BSHSQ A1–A10 物理声学模型输出的映射对拍
-- [x] 解析器模糊与 sanitizer：`fuzz/` 提供 4 个 cargo-fuzz 目标（RLE/YLA1、清单、PHYS、lossy_wire），`crates/yue-conformance/tests/parser_fuzz_smoke.rs` 提供零依赖确定性冒烟，CI 构建 fuzz 目标并跑 nightly ASan
+- [x] M4 BSHSQ 实际链接：`interop/phys-c1/bshsq_joint/{lib.rs,joint_smoke.c,Cargo.toml.in}` 与 `scripts/check_bshsq_abi.sh` 固定 BSHSQ `7ca6734`，把 `libyue_abi.a` 与 BSHSQ `vxl-phys-acoustics` 桥接静态库、C 冒烟程序链接为同一二进制，验证 `yue` 解码结果经 BSHSQ `render_c0_impulses` 渲染的单条/延迟/双事件/静音 PCM16 与 `bad_normal` 错误码
+- [ ] M4 后续：与 BSHSQ A1–A10 物理声学模型输出的映射对拍
+- [x] 解析器模糊与 sanitizer：`fuzz/` 提供 4 个 cargo-fuzz 目标（RLE/YLA1、清单、PHYS、lossy_wire），`fuzz/corpus/` 提交 4 组种子语料，`crates/yue-conformance/tests/parser_fuzz_smoke.rs` 既做零依赖确定性冒烟也回归全部已提交语料；CI 构建 fuzz 目标、以语料短时运行（每目标 15 秒）并跑 nightly ASan
 
 路线图只写“下一步能验证什么”，不写“对标某商业产品”。
 

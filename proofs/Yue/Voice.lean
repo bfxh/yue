@@ -1474,4 +1474,162 @@ theorem scanUnused_step (candidate fuel : Nat) (used : List Nat)
     scanUnused candidate used (fuel + 1) = scanUnused (candidate + 1) used fuel := by
   simp [scanUnused, h]
 
+/-! ## 保留上限淘汰顺序：先 `Stopped` 后 `Virtual`（对齐 `evict_oldest_retained`） -/
+
+/-- 删除列表中第一条状态为 `target` 的语音。 -/
+def dropFirstState (target : PoolState) : List Voice → Option (List Voice)
+  | [] => none
+  | v :: vs =>
+      if v.state = target then some vs
+      else
+        match dropFirstState target vs with
+        | none => none
+        | some rest => some (v :: rest)
+
+/-- Rust `evict_oldest_retained` 的模型：先找最旧的 `stopped`，没有才找最旧的 `virtual`。 -/
+def dropOldestRetained (vs : List Voice) : Option (List Voice) :=
+  match dropFirstState .stopped vs with
+  | some rest => some rest
+  | none => dropFirstState .virtual vs
+
+/-- 状态为 `stopped`/`virtual` 的语音贡献 1 条保留记录。 -/
+theorem retainedCount_cons_nonactive (v : Voice) (vs : List Voice)
+    (h : v.state ≠ .active) : retainedCount (v :: vs) = retainedCount vs + 1 := by
+  simp only [retainedCount]
+  omega
+
+theorem retainedCount_cons_active (v : Voice) (vs : List Voice)
+    (h : v.state = .active) : retainedCount (v :: vs) = retainedCount vs := by
+  simp [retainedCount, h]
+
+/-- 删除任一非活跃状态不改变活跃计数。 -/
+theorem activeCount_dropFirstState (target : PoolState) (ht : target ≠ .active)
+    (vs rest : List Voice) (h : dropFirstState target vs = some rest) :
+    activeCount rest = activeCount vs := by
+  induction vs generalizing rest with
+  | nil => simp [dropFirstState] at h
+  | cons v vs ih =>
+      by_cases hv : v.state = target
+      · simp only [dropFirstState, hv, ite_true] at h
+        simp only [Option.some.injEq] at h
+        subst h
+        have hnot : v.state ≠ .active := by rw [hv]; exact ht
+        simp [activeCount, voiceActive]
+      · simp only [dropFirstState, hv, ite_false] at h
+        cases hd : dropFirstState target vs with
+        | none => simp [hd] at h
+        | some tail =>
+            simp [hd] at h
+            subst h
+            have ht' := ih tail hd
+            by_cases ha : v.state = .active
+            · simp [activeCount, voiceActive, ha, ht']
+            · simp [activeCount, voiceActive, ht']
+
+/-- 删除任一非活跃状态使保留计数恰好减一。 -/
+theorem retainedCount_dropFirstState (target : PoolState) (ht : target ≠ .active)
+    (vs rest : List Voice) (h : dropFirstState target vs = some rest) :
+    retainedCount rest + 1 = retainedCount vs := by
+  induction vs generalizing rest with
+  | nil => simp [dropFirstState] at h
+  | cons v vs ih =>
+      by_cases hv : v.state = target
+      · simp only [dropFirstState, hv, ite_true] at h
+        simp only [Option.some.injEq] at h
+        subst h
+        have hnot : v.state ≠ .active := by rw [hv]; exact ht
+        rw [retainedCount_cons_nonactive v vs hnot]
+      · simp only [dropFirstState, hv, ite_false] at h
+        cases hd : dropFirstState target vs with
+        | none => simp [hd] at h
+        | some tail =>
+            simp [hd] at h
+            subst h
+            have ht' := ih tail hd
+            by_cases ha : v.state = .active
+            · rw [retainedCount_cons_active v tail ha, retainedCount_cons_active v vs ha]
+              exact ht'
+            · rw [retainedCount_cons_nonactive v tail ha, retainedCount_cons_nonactive v vs ha]
+              omega
+
+/-- 只要列表中存在目标状态，删除模型必定返回某个更短列表。 -/
+theorem dropFirstState_exists (target : PoolState) (vs : List Voice)
+    (h : ∃ v ∈ vs, v.state = target) : ∃ rest, dropFirstState target vs = some rest := by
+  induction vs with
+  | nil => rcases h with ⟨_, hmem, _⟩; simp at hmem
+  | cons v vs ih =>
+      by_cases hv : v.state = target
+      · simp only [dropFirstState, hv, ite_true]
+        exact ⟨vs, rfl⟩
+      · rcases h with ⟨w, hw, hwt⟩
+        simp only [List.mem_cons] at hw
+        rcases hw with rfl | htail
+        · exact absurd hwt hv
+        · obtain ⟨rest, hr⟩ := ih ⟨w, htail, hwt⟩
+          simp only [dropFirstState, hv, ite_false, hr]
+          exact ⟨v :: rest, rfl⟩
+
+/-- 列表中不存在目标状态时删除模型返回 `none`（不会误删其它状态）。 -/
+theorem dropFirstState_none_of_forall (target : PoolState) (vs : List Voice)
+    (h : ∀ v ∈ vs, v.state ≠ target) : dropFirstState target vs = none := by
+  induction vs with
+  | nil => rfl
+  | cons v vs ih =>
+      have hv : v.state ≠ target := h v (by simp)
+      have htail : ∀ w ∈ vs, w.state ≠ target := fun w hw => h w (by simp [hw])
+      simp only [dropFirstState, hv, ite_false, ih htail]
+
+/-- 保留计数为正时必存在至少一条非活跃语音。 -/
+theorem retained_exists_nonactive (vs : List Voice) (h : 0 < retainedCount vs) :
+    ∃ v ∈ vs, v.state ≠ .active := by
+  induction vs with
+  | nil => simp [retainedCount] at h
+  | cons v vs ih =>
+      by_cases ha : v.state = .active
+      · rw [retainedCount_cons_active v vs ha] at h
+        obtain ⟨w, hw, hwt⟩ := ih h
+        exact ⟨w, by simp [hw], hwt⟩
+      · exact ⟨v, by simp, ha⟩
+
+/-- 有保留语音时，按“先 Stopped 后 Virtual”总能淘汰一条。 -/
+theorem dropOldestRetained_exists (vs : List Voice) (h : 0 < retainedCount vs) :
+    ∃ rest, dropOldestRetained vs = some rest := by
+  by_cases hs : ∃ v ∈ vs, v.state = .stopped
+  · obtain ⟨rest, hr⟩ := dropFirstState_exists .stopped vs hs
+    exact ⟨rest, by simp [dropOldestRetained, hr]⟩
+  · have hno : ∀ v ∈ vs, v.state ≠ .stopped := fun v hv hst => hs ⟨v, hv, hst⟩
+    obtain ⟨w, hw, hwn⟩ := retained_exists_nonactive vs h
+    have hwv : w.state = .virtual := by
+      cases hst : w.state <;> simp_all
+    have hex : ∃ v ∈ vs, v.state = .virtual := ⟨w, hw, hwv⟩
+    obtain ⟨rest, hr⟩ := dropFirstState_exists .virtual vs hex
+    have hnone := dropFirstState_none_of_forall .stopped vs hno
+    exact ⟨rest, by simp [dropOldestRetained, hnone, hr]⟩
+
+/-- 淘汰一条保留语音不改变活跃计数（无论命中 Stopped 还是 Virtual）。 -/
+theorem activeCount_dropOldestRetained (vs rest : List Voice)
+    (h : dropOldestRetained vs = some rest) : activeCount rest = activeCount vs := by
+  unfold dropOldestRetained at h
+  cases hs : dropFirstState .stopped vs with
+  | some r =>
+      simp only [hs, Option.some.injEq] at h
+      subst h
+      exact activeCount_dropFirstState .stopped (by decide) vs r hs
+  | none =>
+      simp only [hs] at h
+      exact activeCount_dropFirstState .virtual (by decide) vs rest h
+
+/-- 淘汰一条保留语音使保留计数恰好减一。 -/
+theorem retainedCount_dropOldestRetained (vs rest : List Voice)
+    (h : dropOldestRetained vs = some rest) : retainedCount rest + 1 = retainedCount vs := by
+  unfold dropOldestRetained at h
+  cases hs : dropFirstState .stopped vs with
+  | some r =>
+      simp only [hs, Option.some.injEq] at h
+      subst h
+      exact retainedCount_dropFirstState .stopped (by decide) vs r hs
+  | none =>
+      simp only [hs] at h
+      exact retainedCount_dropFirstState .virtual (by decide) vs rest h
+
 end Yue

@@ -1,0 +1,13 @@
+[package]
+name = "bshsq-yue-bridge"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+vxl-phys-acoustics = { path = "@BSHSQ_DIR@/crates/vxl-phys-acoustics" }
+
+[workspace]

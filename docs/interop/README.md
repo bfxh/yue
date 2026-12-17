@@ -57,7 +57,7 @@
   ```
 
 - 逐文件 SHA-256 与 `yue` 仓库内材料一致（`yue-c0.md` `5af50385…`、`validate_c0.py` `7c2ad8b1…`、5 个 golden 见 `interop/phys-c0/golden/`）。
-- **C1 WAV 联合对拍（已完成）**：BSHSQ `7ca6734d591cdf0376bc1f5598dee5bd69171e59` 新增 `vxl_phys_acoustics::c0::render_c0_impulses`、`crates/vxl-phys-acoustics/tests/c0_impulse.rs` 与 `scripts/render_c0.py`（复用 `validate_c0.py`，`--self-test tests/golden` 覆盖 4 个通过 golden 与 `bad_normal` 拒绝）。用 yue 的 4 个 golden 目录分别运行 `yue phys render` 与 `render_c0.py`，48 kHz / 48,000 帧 / 96,044 字节 WAV 逐字节一致（`cmp` 通过），`yue phys compare` 均输出 `ok frames=48000 max_abs=0.0 max_rel=0.000000 snr_db=inf`；`bad_normal` 双方均在渲染前拒绝（退出码 1）。该对拍只确认 C0 事件到参考脉冲 WAV 的桥，不代表 BSHSQ A1–A10 物理声学模型输出；64 字节 C ABI 仍未链接。
+- **C1 WAV 联合对拍（已完成）**：BSHSQ `7ca6734d591cdf0376bc1f5598dee5bd69171e59` 新增 `vxl_phys_acoustics::c0::render_c0_impulses`、`crates/vxl-phys-acoustics/tests/c0_impulse.rs` 与 `scripts/render_c0.py`（复用 `validate_c0.py`，`--self-test tests/golden` 覆盖 4 个通过 golden 与 `bad_normal` 拒绝）。用 yue 的 4 个 golden 目录分别运行 `yue phys render` 与 `render_c0.py`，48 kHz / 48,000 帧 / 96,044 字节 WAV 逐字节一致（`cmp` 通过），`yue phys compare` 均输出 `ok frames=48000 max_abs=0.0 max_rel=0.000000 snr_db=inf`；`bad_normal` 双方均在渲染前拒绝（退出码 1）。该对拍只确认 C0 事件到参考脉冲 WAV 的桥，不代表 BSHSQ A1–A10 物理声学模型输出；64 字节 C ABI 已由 `scripts/check_bshsq_abi.sh` 与 BSHSQ `7ca6734` 的 `vxl-phys-acoustics` 桥接静态库实际链接验证。
 
 ## 提交前核对
 

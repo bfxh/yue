@@ -62,6 +62,23 @@ jobs:
         working-directory: fuzz
         run: cargo fuzz build
 
+  fuzz-run:
+    name: cargo-fuzz short run
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: Run each target with committed corpus (short budget)
+        working-directory: fuzz
+        run: |
+          for target in rle manifest phys lossy_wire; do
+            echo "== fuzz target: $target =="
+            cargo fuzz run "$target" "corpus/$target" -- -max_total_time=15 -rss_limit_mb=2048
+          done
+
   sanitizer:
     name: AddressSanitizer smoke
     runs-on: ubuntu-latest

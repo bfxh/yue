@@ -40,7 +40,7 @@
 模型把 `pool.voices` 抽象为 `List Voice`，用 `activeCount`（逐项 `Active` 计 1）表示活跃数，
 用 `List.Nodup (vs.map Voice.id)` 表示 id 唯一、`∀ v ∈ vs, v.id < nextId` 表示 id 新鲜；
 `pickVictim`、`start`、`stop`、`revive` 按与 Rust 相同的分支与键比较递归定义
-（`hasVoiceBool`/`hasVirtualBool` 判定目标是否存在或为虚拟语音）。`active_ids_into` 用 `activeIds`（按存储顺序列出活跃 id）、`writeActiveAux`（把活跃 id 写入缓冲区前缀、保留尾部）与 `activeIdsInto`（先检查容量，失败返回 `Except.error activeCount`）建模。共 82 条定理：
+（`hasVoiceBool`/`hasVirtualBool` 判定目标是否存在或为虚拟语音）。`active_ids_into` 用 `activeIds`（按存储顺序列出活跃 id）、`writeActiveAux`（把活跃 id 写入缓冲区前缀、保留尾部）与 `activeIdsInto`（先检查容量，失败返回 `Except.error activeCount`）建模。共 92 条定理（含保留上限淘汰顺序模型 `dropFirstState`/`dropOldestRetained`：先 `Stopped` 后 `Virtual`，活跃数不变、保留数减一、存在性与不误删）：
 
 - 计数与标记：`activeCount_append_active`、`activeCount_append_virtual`、
   `activeCount_markStopped_le`、`activeCount_markStopped_of_mem_active`；

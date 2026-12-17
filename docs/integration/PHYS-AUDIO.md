@@ -26,7 +26,7 @@
 | C1 | 离线桥：同一组事件，双方各渲染一段 WAV，逐样本对拍；64 字节结构体字节解码 | `yue` 侧离线桥、golden、64 字节 ABI 解码的自测与整数布局模型（`Yue.Wire`）已实现（见 `docs/specs/PHYS.md`）；BSHSQ `7ca6734` 已补 `vxl_phys_acoustics::c0::render_c0_impulses` 与 `scripts/render_c0.py` 参考渲染入口；4 个合法 golden 的双方 WAV **逐字节一致**，`phys compare` 均为 `max_abs=0.0 / max_rel=0.000000 / snr_db=inf`，`bad_normal` 双方拒绝 |
 | C2 | 实时回调：共享时钟、逐块回调、固定延迟 | 不做（短期） |
 
-先做 C0。C0 不需要函数调用、不需要链接、不需要 ABI 兼容，最容易达成一致。C1 在 C0 之后启用，现已完成 golden 级别的联合 WAV 对拍；64 字节 C ABI 已有 `yue` 侧安全 Rust 字节解码、整数布局模型与 `yue-abi` 导出/头文件/C 冒烟，尚未与 BSHSQ 实际链接。
+先做 C0。C0 不需要函数调用、不需要链接、不需要 ABI 兼容，最容易达成一致。C1 在 C0 之后启用，现已完成 golden 级别的联合 WAV 对拍；64 字节 C ABI 已有 `yue` 侧安全 Rust 字节解码、整数布局模型与 `yue-abi` 导出/头文件/C 冒烟，并已通过 `scripts/check_bshsq_abi.sh` 与 BSHSQ `7ca6734` 的 `vxl-phys-acoustics` 桥接静态库实际链接。
 
 ## C0：Impulse 事件格式
 
@@ -96,7 +96,9 @@ typedef int (*yue_phys_emit_fn)(void *user,
 
 - PHYS-AUDIO 在离线渲染时调用 `emit`，`yue` 的适配层把事件转成内部 `Impulse`。
 - 返回值：`0` 成功；负数为错误码（`-1` 版本不支持、`-2` 字段非法、`-3` 缓冲区满）。
-- 不要求实时；C1 是离线桥。当前 `yue` 侧实现字节切片解码 `decode_abi_impulse_v1`，并由 `yue-abi` 导出 C ABI：`yue_phys_decode_impulse_v1(const uint8_t[64], uint64_t, yue_phys_impulse_v1*) -> int32_t` 与 `yue_phys_abi_version()`；返回 `0` 成功或稳定负数错误码（`-1` 长度、`-2` 版本、`-3` flags、`-4` frame、`-5` 保留区、`-6` 非有限、`-7` energy、`-8` normal）。头文件与静态断言在 `interop/phys-c1/yue_phys_abi.h`，冒烟程序 `interop/phys-c1/abi_smoke.c` 由 `scripts/check_c_abi.sh` 编译链接；尚未与 BSHSQ 实际链接。
+- 不要求实时；C1 是离线桥。当前 `yue` 侧实现字节切片解码 `decode_abi_impulse_v1`，并由 `yue-abi` 导出 C ABI：`yue_phys_decode_impulse_v1(const uint8_t[64], uint64_t, yue_phys_impulse_v1*) -> int32_t` 与 `yue_phys_abi_version()`；返回 `0` 成功或稳定负数错误码（`-1` 长度、`-2` 版本、`-3` flags、`-4` frame、`-5` 保留区、`-6` 非有限、`-7` energy、`-8` normal）。头文件与静态断言在 `interop/phys-c1/yue_phys_abi.h`，冒烟程序 `interop/phys-c1/abi_smoke.c` 由 `scripts/check_c_abi.sh` 编译链接。
+
+**与 BSHSQ 的实际链接**：`interop/phys-c1/bshsq_joint/{Cargo.toml.in,lib.rs,joint_smoke.c}` 把 BSHSQ `vxl-phys-acoustics::c0::render_c0_impulses` 封装为最小 C 桥接静态库；`scripts/check_bshsq_abi.sh`（可用 `BSHSQ_DIR=<checkout>` 复用本地仓库，否则拉取固定提交 `7ca6734d591cdf0376bc1f5598dee5bd69171e59`）构建 `libyue_abi.a`、桥接静态库并链接 `joint_smoke.c` 为同一可执行文件。C 程序先调用 `yue_phys_decode_impulse_v1` 解码 64 字节脉冲，再把 `frame/energy` 交给 BSHSQ 的 C0 渲染桥：单条 `energy=1` → PCM16 `8192`，延迟帧同理，同帧双事件 → `16384`，`energy=0` → `0`；`normal=(0,0,0)` 时 `yue` 返回 `-8`。本地运行输出 `BSHSQ joint ABI smoke passed`。该脚本验证二进制链接与 Q31 定标一致性，仍不代表 BSHSQ A1–A10 物理声学模型输出。
 
 ## Golden impulse 测试向量
 

@@ -43,6 +43,7 @@
 ## 已修复记录
 
 - 2026-12-18（工程加固）：新增 `fuzz/` 四个 cargo-fuzz 目标与零依赖确定性 `parser_fuzz_smoke`；新增 `yue-abi` 安全 C ABI 导出、`interop/phys-c1/yue_phys_abi.h` 与 `scripts/check_c_abi.sh`；新增 `yue-codec::opus` 配置约束与 fail-closed 骨架；新增 `yue-bench` 基准与 CI 回归冒烟；Lean 补 Voice 保留上限/id 回绕、mix 长度上限与 PHYS 事件上限模型（346 条定理）。
+- 2026-12-18（工程加固续）：`fuzz/corpus/` 提交 4 目标共 28 个种子文件，`parser_fuzz_smoke` 增加 `committed_fuzz_seed_corpus_is_exercised` 回归；CI 新增 `fuzz-run` 对 4 目标带语料短时运行。`scripts/check_bshsq_abi.sh` 完成 `yue-abi` 静态库与 BSHSQ `7ca6734` `vxl-phys-acoustics` 桥接库的实际链接冒烟。Lean 新增 `Yue.Http`（响应头控制/格式字符与三位状态码边界）、`Yue.Abi`（C ABI 错误码映射）及 `Yue.Voice` 淘汰顺序细化（21 模块、371 条定理）。
 
 - 2026-12-18：`yue-phys::parse_events` 对事件 JSONL 无行长度/条数上限，256 MiB 输入可放大成大量事件对象；新增 `MAX_EVENT_LINE_BYTES = 64 KiB` 与 `MAX_EVENTS = 1_000_000` 及对应错误 `EventLineTooLong`/`TooManyEvents`。`render_impulses` 的 `vec![0i64; len]` 与 `collect` 改为 `try_reserve_exact`，失败返回 `PhysError::OutOfMemory`。
 - 2026-12-18：`yue-graph::Executor::process_block` 在检查 `out` 容量和源样本范围之前就改写 `starts`/`lens`，违反“可预检错误返回前不修改状态”；改为所有预检通过后再提交块范围并加断言测试。
@@ -78,7 +79,7 @@
 
 ## 支持版本
 
-只有最新 tag 受支持；0.x 不做 backport。CI 在 Ubuntu/macOS/Windows 上跑测试，并新增 Ubuntu nightly ASan 解析器冒烟与 `cargo-fuzz` 四目标构建；fuzz 仍非长时间持续运行，属持续加固项（见 `docs/results/NEGATIVE.md`）。
+只有最新 tag 受支持；0.x 不做 backport。CI 在 Ubuntu/macOS/Windows 上跑测试，并新增 Ubuntu nightly ASan 解析器冒烟、`cargo-fuzz` 四目标构建与带提交语料的每目标 15 秒短时运行；fuzz 仍非长时间持续运行，属持续加固项（见 `docs/results/NEGATIVE.md`）。
 
 ## 安全相关设计约束
 

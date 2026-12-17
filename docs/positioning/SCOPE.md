@@ -69,7 +69,7 @@
 
 - 对外稳定的是**数据契约**（Q31 布局、清单格式、诊断原因码、C ABI 结构体），不是 Rust API。
 - Rust API 在 0.x 内可以变，但必须走 CHANGELOG + 弃用期。
-- 与 PHYS-AUDIO 的兼容从 **C0 数据契约**起步；`yue` 侧已实现 C1 离线桥与 golden 自测，C1 升级为双方确认以测试向量与联合对拍结果为准（C0 issue `bfxh/BSHSQ#325` / PR `bfxh/BSHSQ#326` 已合入，C0 golden 已在 BSHSQ checkout 校验通过；BSHSQ `7ca6734` 已补 C0 参考渲染入口，4 个合法 golden 的联合 WAV 逐字节一致、`bad_normal` 双方拒绝；该对拍只覆盖参考脉冲桥，不代表 A1–A10 物理声学模型输出，64 字节 C ABI 仍未链接）；C2 实时回调不做。
+- 与 PHYS-AUDIO 的兼容从 **C0 数据契约**起步；`yue` 侧已实现 C1 离线桥与 golden 自测，C1 升级为双方确认以测试向量与联合对拍结果为准（C0 issue `bfxh/BSHSQ#325` / PR `bfxh/BSHSQ#326` 已合入，C0 golden 已在 BSHSQ checkout 校验通过；BSHSQ `7ca6734` 已补 C0 参考渲染入口，4 个合法 golden 的联合 WAV 逐字节一致、`bad_normal` 双方拒绝；该对拍只覆盖参考脉冲桥，不代表 A1–A10 物理声学模型输出；64 字节 C ABI 已由 `scripts/check_bshsq_abi.sh` 与 BSHSQ `7ca6734` 的 `vxl-phys-acoustics` 桥接静态库实际链接验证）；C2 实时回调不做。
 
 ## 拒绝清单（PR 会被直接关）
 
