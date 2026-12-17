@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+### 安全
+
+- 安全审计修复（2026-12-18）：
+  - `yue-bank::parse_hex` 改为按字节半字节解析，修复字节长度恰为 64 的含多字节 UTF-8 字符串在非字符边界切片时的 panic；影响 `Manifest::parse`、`ManifestSignature::parse`、`yue-phys` manifest `checksum` 与 CLI `store get`。
+  - `yue-phys` 手写 JSON 解析器新增 `MAX_JSON_DEPTH = 64`（含最外层容器），超限返回新增的 `PhysError::JsonTooDeep`；manifest 未知字段与 JSONL 事件里的深层嵌套不再触发递归栈溢出。
+  - `yue-codec::write_wav` 校验声道数（`1..=2`）与非零采样率，使用 checked 算术检查 RIFF/u32 长度、数据长度与 `byte_rate`，超限返回新增的 `CodecError::TooLarge`；`read_wav` 的 chunk 结束偏移与奇数字节对齐改用 checked 加法。
+  - `yue-cli render` 拒绝 0 采样率、非有限或负时长，并把请求限制在 10,000,000 帧以内，避免 `--secs`/`--rate` 极端值触发超大分配或头部算术溢出。
+- 测试：新增 `parse_hex_rejects_non_ascii_without_slicing_panic`、`manifest_signature_validation_errors` 非 ASCII tag 分支、`json_nesting_depth_is_bounded_without_stack_overflow`、`wav_writer_rejects_invalid_or_overflowing_headers`、`render_rejects_oversized_or_invalid_inputs` 等回归测试；全仓共 **267 个 `#[test]`**（16 个一致性套件），本地 `make check` 全部通过。
+- 文档：同步 `SECURITY.md`（威胁表与已修复记录）、`docs/specs/PHYS.md`、`README.md` 与 `CHANGELOG.md`。
+
 ### 新增
 
 - PHYS-AUDIO C0 互操作：向 `bfxh/BSHSQ`（`vxl-phys-acoustics` 物理音频侧）提交 issue [`#325`](https://github.com/bfxh/BSHSQ/issues/325)，随附 `yue-c0.md`、5 个 golden 与 `validate_c0.py`；在干净 BSHSQ 检出（`124ab296f20d419d98e0a9d88400e35448b894d1`）中按 PR 布局复跑 `validate_c0.py --self-test tests/golden`，4 个合法向量通过、`bad_normal` 被拒绝，逐文件 SHA-256 与 `yue` 侧一致；同步 `docs/interop/README.md`、`docs/integration/PHYS-AUDIO.md`、`docs/specs/PHYS.md`、`docs/positioning/SCOPE.md` 与 `README.md`；文档/测试向量 PR 已通过 [`bfxh/BSHSQ#326`](https://github.com/bfxh/BSHSQ/pull/326) 合入 `main`（squash `acafcc349d3ee38cd4b00da05088eebb49d6bab2`）（C1 联合对拍随后完成，见下条）。

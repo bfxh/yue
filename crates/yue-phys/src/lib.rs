@@ -54,6 +54,11 @@ pub const NORMAL_UNIT_TOLERANCE: f64 = 1e-6;
 pub const REFERENCE_PEAK: f32 = 0.25;
 /// 渲染帧数上限，避免畸形 manifest 触发超大分配（10,000,000 样本）。
 pub const MAX_RENDER_FRAMES: u64 = 10_000_000;
+/// JSON 对象/数组嵌套深度上限（含最外层容器，共 64 层）。
+///
+/// 手写 JSON 解析器使用递归下降；超过此上限的输入在继续递归前即返回
+/// [`PhysError::JsonTooDeep`]，避免恶意深层嵌套触发栈溢出。
+pub const MAX_JSON_DEPTH: usize = 64;
 /// 最大采样率（与编解码层保持一致）。
 pub const MAX_SAMPLE_RATE: u32 = 192_000;
 /// 默认逐样本相对误差上限。
@@ -66,6 +71,8 @@ pub const DEFAULT_MIN_SNR_DB: f64 = 80.0;
 pub enum PhysError {
     /// JSON 语法错误（含尾随字符、非法转义、非法数字）。
     MalformedJson,
+    /// JSON 对象/数组嵌套超过 [`MAX_JSON_DEPTH`] 层。
+    JsonTooDeep,
     /// 缺少必需字段。
     MissingField(&'static str),
     /// 已知字段出现多次，无法确定权威值。
@@ -135,6 +142,7 @@ impl fmt::Display for PhysError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MalformedJson => f.write_str("malformed json"),
+            Self::JsonTooDeep => f.write_str("json nesting too deep"),
             Self::MissingField(name) => write!(f, "missing field: {name}"),
             Self::DuplicateField(name) => write!(f, "duplicate field: {name}"),
             Self::WrongFieldType(name) => write!(f, "wrong field type: {name}"),

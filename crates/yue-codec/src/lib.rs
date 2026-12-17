@@ -49,6 +49,8 @@ pub enum CodecError {
     BadLength,
     /// RLE 解码结果无法分配（超大头部或实际展开后的容量超限）。
     OutOfMemory,
+    /// WAV 头部或长度字段超出 RIFF / u32 可表示范围，或计算溢出。
+    TooLarge,
     /// IO 错误（只保留错误串，避免把 std 类型泄进 API）。
     Io(String),
 }
@@ -62,6 +64,7 @@ impl fmt::Display for CodecError {
             Self::BadMagic => write!(f, "bad RLE magic"),
             Self::BadLength => write!(f, "bad RLE length"),
             Self::OutOfMemory => write!(f, "RLE output allocation failed"),
+            Self::TooLarge => write!(f, "WAV exceeds RIFF/u32 size limits"),
             Self::Io(e) => write!(f, "io error: {e}"),
         }
     }
@@ -120,7 +123,10 @@ pub fn read_wav(path: impl AsRef<Path>) -> Result<Wav, CodecError> {
             bytes[pos + 7],
         ]) as usize;
         let body = pos + 8;
-        if body + size > bytes.len() {
+        let Some(end) = body.checked_add(size) else {
+            break;
+        };
+        if end > bytes.len() {
             break;
         }
         if id == b"fmt " {
@@ -141,9 +147,12 @@ pub fn read_wav(path: impl AsRef<Path>) -> Result<Wav, CodecError> {
             }
             fmt = Some((channels, bits, rate));
         } else if id == b"data" {
-            data = Some(&bytes[body..body + size]);
+            data = Some(&bytes[body..end]);
         }
-        pos = body + size + (size & 1);
+        pos = match end.checked_add(size & 1) {
+            Some(next) => next,
+            None => break,
+        };
     }
     let (channels, _, sample_rate) = fmt.ok_or(CodecError::Unsupported)?;
     let raw = data.ok_or(CodecError::Unsupported)?;
@@ -161,24 +170,41 @@ pub fn read_wav(path: impl AsRef<Path>) -> Result<Wav, CodecError> {
     })
 }
 
-/// 写 WAV（16-bit PCM）。
+/// 写 WAV（16-bit PCM）。声道数不在 `1..=2` 或采样率为 0 返回 `Unsupported`；
+/// 数据长度或 `byte_rate` 超出 RIFF/u32 范围返回 `TooLarge`，不产生部分文件。
 pub fn write_wav(path: impl AsRef<Path>, wav: &Wav) -> Result<(), CodecError> {
-    let data_len = wav.samples.len() * 2;
-    let mut out = Vec::with_capacity(44 + data_len);
+    if !(1..=2).contains(&wav.channels) || wav.sample_rate == 0 {
+        return Err(CodecError::Unsupported);
+    }
+    let data_len = wav
+        .samples
+        .len()
+        .checked_mul(2)
+        .ok_or(CodecError::TooLarge)?;
+    let riff_len = data_len.checked_add(36).ok_or(CodecError::TooLarge)?;
+    let capacity = data_len.checked_add(44).ok_or(CodecError::TooLarge)?;
+    let riff_len_u32 = u32::try_from(riff_len).map_err(|_| CodecError::TooLarge)?;
+    let data_len_u32 = u32::try_from(data_len).map_err(|_| CodecError::TooLarge)?;
+    let byte_rate = u64::from(wav.sample_rate)
+        .checked_mul(u64::from(wav.channels))
+        .and_then(|v| v.checked_mul(2))
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or(CodecError::TooLarge)?;
+    let block_align = wav.channels.checked_mul(2).ok_or(CodecError::TooLarge)?;
+    let mut out = Vec::with_capacity(capacity);
     out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&((36 + data_len) as u32).to_le_bytes());
+    out.extend_from_slice(&riff_len_u32.to_le_bytes());
     out.extend_from_slice(b"WAVE");
     out.extend_from_slice(b"fmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes());
     out.extend_from_slice(&wav.channels.to_le_bytes());
     out.extend_from_slice(&wav.sample_rate.to_le_bytes());
-    let byte_rate = wav.sample_rate * u32::from(wav.channels) * 2;
     out.extend_from_slice(&byte_rate.to_le_bytes());
-    out.extend_from_slice(&(wav.channels * 2).to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
     out.extend_from_slice(&16u16.to_le_bytes());
     out.extend_from_slice(b"data");
-    out.extend_from_slice(&(data_len as u32).to_le_bytes());
+    out.extend_from_slice(&data_len_u32.to_le_bytes());
     for &s in &wav.samples {
         out.extend_from_slice(&s.to_le_bytes());
     }
@@ -275,6 +301,33 @@ mod tests {
         let r = read_wav(&path);
         let _ = fs::remove_file(&path);
         assert_eq!(r, Err(CodecError::NotWav));
+    }
+
+    #[test]
+    fn wav_writer_rejects_invalid_or_overflowing_headers() {
+        let path = tmp("bad-header.wav");
+        let _ = fs::remove_file(&path);
+        let huge_rate = Wav {
+            sample_rate: u32::MAX,
+            channels: 2,
+            samples: Vec::new(),
+        };
+        assert_eq!(write_wav(&path, &huge_rate), Err(CodecError::TooLarge));
+        let zero_rate = Wav {
+            sample_rate: 0,
+            channels: 1,
+            samples: Vec::new(),
+        };
+        assert_eq!(write_wav(&path, &zero_rate), Err(CodecError::Unsupported));
+        for channels in [0, 3] {
+            let bad = Wav {
+                sample_rate: 48_000,
+                channels,
+                samples: Vec::new(),
+            };
+            assert_eq!(write_wav(&path, &bad), Err(CodecError::Unsupported));
+        }
+        assert!(!path.exists());
     }
 
     #[test]

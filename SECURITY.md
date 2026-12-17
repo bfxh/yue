@@ -15,13 +15,13 @@
 
 | 威胁 | 入口 | 缓解 |
 | --- | --- | --- |
-| 畸形 WAV（越界 chunk、超大帧数） | `read_wav` | 严格边界检查；长度由文件实际字节数约束；错误返回 `CodecError`，不 panic。整文件读入内存，M0 未设大小上限（已知缺口） |
-| 清单注入（重复 hash、坏行、非十六进制） | `Manifest::parse` | 逐行校验 64 hex；未知关键字/坏行返回 `BadLine`/`BadHash`；不 panic。M0 未设行长上限（已知缺口） |
+| 畸形 WAV（越界 chunk、超大帧数、头部溢出） | `read_wav` / `write_wav` | 严格边界检查，chunk 结束偏移与长度计算用 `checked_add`；`write_wav` 校验声道数/采样率并用 checked 算术限制 RIFF/u32 长度与 `byte_rate`（`Unsupported`/`TooLarge`），错误返回 `CodecError`，不 panic、不写部分文件。整文件读入内存，M0 未设大小上限（已知缺口） |
+| 清单注入（重复 hash、坏行、非十六进制、非 ASCII 边界） | `Manifest::parse` | 逐行校验 64 hex，`parse_hex` 按字节解析而非 UTF-8 字符串切片，非 ASCII 输入安全返回 `None`；未知关键字/坏行返回 `BadLine`/`BadHash`；不 panic。M0 未设行长上限（已知缺口） |
 | 资源耗尽（巨大 `len` 传给混音、超大 WAV） | `mix(contribs, len)` / `read_wav` | 调用方负责 `len` 合理性；M2 执行器加最大块长；M0 的 WAV 读取无大小上限 |
 | 整数溢出 | Q31/gain/混音 | `i64` 中间值 + 出口 clamp；`saturating_add`；测试覆盖极值 |
 | SHA-256 实现错误 | `yue-bank` | NIST 三组向量 + 空串/长串测试 |
 | 供应链 | Cargo 依赖 | 零运行时依赖；`Cargo.lock` 只含本仓库成员 |
-| 恶意物理事件（NaN/Inf、越界 frame） | C0 JSONL（未来） | 契约要求拒绝；适配层做有限性/长度检查 |
+| 恶意物理事件与深层 JSON | C0 manifest / JSONL | 契约要求拒绝 NaN/Inf、越界 frame、重复字段与非单位法线；手写 JSON 解析器限制嵌套深度 `MAX_JSON_DEPTH = 64`，超限返回 `JsonTooDeep`，防止递归栈溢出 |
 
 ## 非威胁（明确不防）
 
@@ -35,6 +35,12 @@
 - 私下联系维护者 `@bfxh`（GitHub profile 里的邮箱），不要先开 public issue。
 - 48 小时内确认；7 天内给修复计划或说明不修。
 - 修复后在本文件加一条"已修复"记录（不含利用细节），必要时发 GitHub Security Advisory。
+
+## 已修复记录
+
+- 2026-12-18：`yue-bank::parse_hex` 对字节长度为 64 的含多字节 UTF-8 字符串做非字符边界切片会 panic；改为按字节半字节解析，覆盖清单、PHYS checksum 与签名标签解析。
+- 2026-12-18：`yue-phys` 手写 JSON 解析器缺少递归深度限制，深层嵌套数组可触发栈溢出；新增 `MAX_JSON_DEPTH = 64` 与 `PhysError::JsonTooDeep`，manifest 与 JSONL 事件共用该限制。
+- 2026-12-18：`yue-cli render` 未校验时长/采样率上界，`write_wav` 未检查长度与 `byte_rate` 算术；`write_wav` 改为 checked 算术并新增 `CodecError::TooLarge`，CLI 限制 10,000,000 帧并拒绝 0 采样率、非有限或负时长。
 
 ## 支持版本
 

@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use super::PhysError;
+use super::{PhysError, MAX_JSON_DEPTH};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Json {
@@ -37,11 +37,21 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_value(&mut self) -> Result<Json, PhysError> {
+    fn parse_value(&mut self, depth: usize) -> Result<Json, PhysError> {
         self.skip_ws();
         match self.peek() {
-            Some(b'{') => self.parse_object(),
-            Some(b'[') => self.parse_array(),
+            Some(b'{') => {
+                if depth >= MAX_JSON_DEPTH {
+                    return Err(PhysError::JsonTooDeep);
+                }
+                self.parse_object(depth + 1)
+            }
+            Some(b'[') => {
+                if depth >= MAX_JSON_DEPTH {
+                    return Err(PhysError::JsonTooDeep);
+                }
+                self.parse_array(depth + 1)
+            }
             Some(b'"') => self.parse_string().map(Json::Str),
             Some(b't') => self.expect_literal(b"true", Json::Bool(true)),
             Some(b'f') => self.expect_literal(b"false", Json::Bool(false)),
@@ -60,7 +70,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_object(&mut self) -> Result<Json, PhysError> {
+    fn parse_object(&mut self, depth: usize) -> Result<Json, PhysError> {
         self.pos += 1;
         let mut entries = Vec::new();
         self.skip_ws();
@@ -79,7 +89,7 @@ impl<'a> Parser<'a> {
                 return Err(PhysError::MalformedJson);
             }
             self.pos += 1;
-            let value = self.parse_value()?;
+            let value = self.parse_value(depth)?;
             entries.push((key, value));
             self.skip_ws();
             match self.peek() {
@@ -93,7 +103,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_array(&mut self) -> Result<Json, PhysError> {
+    fn parse_array(&mut self, depth: usize) -> Result<Json, PhysError> {
         self.pos += 1;
         let mut items = Vec::new();
         self.skip_ws();
@@ -102,7 +112,7 @@ impl<'a> Parser<'a> {
             return Ok(Json::Array(items));
         }
         loop {
-            items.push(self.parse_value()?);
+            items.push(self.parse_value(depth)?);
             self.skip_ws();
             match self.peek() {
                 Some(b',') => self.pos += 1,
@@ -231,7 +241,7 @@ impl<'a> Parser<'a> {
 
 pub(crate) fn parse_json(text: &str) -> Result<Json, PhysError> {
     let mut parser = Parser::new(text);
-    let value = parser.parse_value()?;
+    let value = parser.parse_value(0)?;
     parser.skip_ws();
     if parser.pos != parser.bytes.len() {
         return Err(PhysError::MalformedJson);

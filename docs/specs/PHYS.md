@@ -23,6 +23,7 @@
 | `NORMAL_UNIT_TOLERANCE = 1e-6` | 法线长度与 1.0 的允许偏差 |
 | `REFERENCE_PEAK = 0.25f32` | 参考脉冲在 Q31 域的峰值因子 |
 | `MAX_RENDER_FRAMES = 10_000_000`、`MAX_SAMPLE_RATE = 192_000` | 防畸形 manifest 触发超大分配 |
+| `MAX_JSON_DEPTH = 64` | JSON 对象/数组嵌套深度上限（含最外层容器），超限返回 `JsonTooDeep`，防递归栈溢出 |
 | `DEFAULT_MAX_RELATIVE_ERROR = 1e-4`、`DEFAULT_MIN_SNR_DB = 80.0` | 默认对拍容差 |
 | `PhysError` | 解析、校验、ABI、WAV 对拍错误（无 `unsafe`、无 panic 路径） |
 | `PhysManifest` | C0 `manifest.json` 解析结果 |
@@ -56,8 +57,9 @@
 - 必需字段：`v`、`sample_rate`、`channels`、`frame_count`、`source`、`checksum`。
 - `delay_samples` 可选，缺省为 0；仅保存在 `PhysManifest` 里，不参与参考渲染，供调用方传给 `compare_wav` 或 CLI `--delay-ref/--delay-cand`。
 - 未知字段忽略；任何已知字段出现两次直接返回 `DuplicateField`（避免解析器与调用方对“哪个值权威”产生分歧）。
+- 手写递归下降 JSON 解析器限制对象/数组嵌套深度不超过 `MAX_JSON_DEPTH = 64`（含最外层容器）；超限在继续递归前返回 `JsonTooDeep`，因此未知字段里的深层嵌套不能触发栈溢出。
 - 配置限制：`v == 1`；`1 <= sample_rate <= 192000`；`channels == 1`；`frame_count <= 10_000_000`。不满足分别映射为 `UnsupportedVersion` 或 `InvalidConfig`。
-- `checksum` 必须恰好是 `parse_hex` 接受的 64 位十六进制（32 字节），否则 `BadChecksumField`。
+- `checksum` 必须恰好是 `parse_hex` 接受的 64 位十六进制（32 字节），否则 `BadChecksumField`；`parse_hex` 按字节解析，含非 ASCII 字符的 64 字节字符串只会被拒绝，不会触发 UTF-8 切片 panic。
 - 校验和按事件文本的**原始字节**计算，换行符、空格与字段顺序都影响结果；调用方不要先重新序列化。
 
 ### `events.jsonl`
@@ -174,11 +176,11 @@ cargo run -p yue-cli -- phys compare <ref.wav> <cand.wav> \
 
 ## 错误模型
 
-`PhysError` 变体：`MalformedJson`、`MissingField(&'static str)`、`DuplicateField(&'static str)`、`WrongFieldType(&'static str)`、`InvalidNumber(&'static str)`、`UnsupportedVersion(u32)`、`InvalidConfig(&'static str)`、`FrameOutOfRange { frame, frame_count }`、`NonFinite(&'static str)`、`EnergyOutOfRange`、`NormalNotUnit`、`NotSorted { prev, current }`、`BadChecksumField`、`ChecksumMismatch { expected, actual }`、`AbiLength { expected, got }`、`AbiBadFlags(u32)`、`AbiBadReserved`、`WavFormatMismatch`、`DelayOutOfRange { delay, frames }`、`InvalidTolerance`。实现 `std::error::Error`，所有公开结构体与函数均有文档。
+`PhysError` 变体：`MalformedJson`、`JsonTooDeep`、`MissingField(&'static str)`、`DuplicateField(&'static str)`、`WrongFieldType(&'static str)`、`InvalidNumber(&'static str)`、`UnsupportedVersion(u32)`、`InvalidConfig(&'static str)`、`FrameOutOfRange { frame, frame_count }`、`NonFinite(&'static str)`、`EnergyOutOfRange`、`NormalNotUnit`、`NotSorted { prev, current }`、`BadChecksumField`、`ChecksumMismatch { expected, actual }`、`AbiLength { expected, got }`、`AbiBadFlags(u32)`、`AbiBadReserved`、`WavFormatMismatch`、`DelayOutOfRange { delay, frames }`、`InvalidTolerance`。实现 `std::error::Error`，所有公开结构体与函数均有文档。
 
 ## 测试与治理
 
-- `yue-phys` 单元测试 8 个：bundle 解析/参考渲染、JSON 未知字段与转义/代理对、畸形 JSON/类型/重复字段、事件字段拒绝、manifest 校验和与配置、饱和与排序、64 字节 ABI 布局、`compare_wav` 延迟/阈值/稀疏噪声 SNR 分支。
+- `yue-phys` 单元测试 9 个：bundle 解析/参考渲染、JSON 未知字段与转义/代理对、畸形 JSON/类型/重复字段、事件字段拒绝、manifest 校验和与配置（含非 ASCII checksum 拒绝）、JSON 嵌套深度上限与 20,000 层嵌套不栈溢出、饱和与排序、64 字节 ABI 布局、`compare_wav` 延迟/阈值/稀疏噪声 SNR 分支。
 - `crates/yue-conformance/tests/phys_c1.rs` 4 个；`crates/yue-conformance/tests/phys_abi.rs` 4 个（C1 字节偏移与拒绝分支性质测试）；`crates/yue-cli/tests/cli.rs` 新增 `phys_render_and_compare_roundtrip` 1 个（动态生成临时 manifest/events，不提交音频素材）。
 - `interop/phys-c0/validate_c0.py` 是给 PHYS-AUDIO 仓库的最小 C0 校验脚本（仅 Python 标准库）；`--self-test interop/phys-c0/golden` 覆盖 5 个 golden（4 通过 + `bad_normal` 拒绝）。
 - `scripts/check_repo.py` 将 `yue-phys` 列入期望 crate 清单；`yue-phys` 不属于热路径 crate（含 `Vec`/`String` 解析与离线渲染分配），不受“热路径禁 `dyn`/禁隐式分配”约束，但仍零第三方依赖、无 `unsafe`。

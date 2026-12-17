@@ -149,6 +149,34 @@ fn manifest_checksum_and_config_are_enforced() {
     );
     let bad_hex = good.replace(&hex(&sha256(EVENTS.as_bytes())), "not-hex");
     assert_eq!(parse_manifest(&bad_hex), Err(PhysError::BadChecksumField));
+    let non_ascii_checksum = format!("€{}", "0".repeat(61));
+    assert_eq!(non_ascii_checksum.len(), 64);
+    let bad_utf8_hex = good.replace(&hex(&sha256(EVENTS.as_bytes())), &non_ascii_checksum);
+    assert_eq!(
+        parse_manifest(&bad_utf8_hex),
+        Err(PhysError::BadChecksumField)
+    );
+}
+
+#[test]
+fn json_nesting_depth_is_bounded_without_stack_overflow() {
+    fn nested(depth: usize) -> String {
+        format!("{}0{}", "[".repeat(depth), "]".repeat(depth))
+    }
+    let allowed = manifest(EVENTS, &format!(",\"pad\":{}", nested(MAX_JSON_DEPTH - 1)));
+    assert!(parse_manifest(&allowed).is_ok());
+    let rejected = manifest(EVENTS, &format!(",\"pad\":{}", nested(MAX_JSON_DEPTH)));
+    assert_eq!(parse_manifest(&rejected), Err(PhysError::JsonTooDeep));
+    let attack = manifest(EVENTS, &format!(",\"pad\":{}", nested(20_000)));
+    assert_eq!(parse_manifest(&attack), Err(PhysError::JsonTooDeep));
+    let event = format!(
+        "{{\"v\":1,\"frame\":0,\"position\":[0,0,1],\"normal\":[0,1,0],\
+         \"energy\":1,\"material\":\"x\",\"pad\":{}}}",
+        nested(MAX_JSON_DEPTH)
+    );
+    assert_eq!(parse_events(&event, 10), Err(PhysError::JsonTooDeep));
+    let raw = format!("{}0{}", "[".repeat(20_000), "]".repeat(20_000));
+    assert_eq!(parse_json(&raw), Err(PhysError::JsonTooDeep));
 }
 
 #[test]

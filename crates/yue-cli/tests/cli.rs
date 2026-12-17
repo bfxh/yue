@@ -61,6 +61,27 @@ fn render_then_info_roundtrip() {
 }
 
 #[test]
+fn render_rejects_oversized_or_invalid_inputs() {
+    let path = tmp("bad-render.wav");
+    let path_str = path.to_str().unwrap();
+    for extra in [
+        &["--secs", "1e300"][..],
+        &["--secs", "inf"][..],
+        &["--secs", "-1"][..],
+        &["--rate", "0"][..],
+        &["--rate", "4294967295", "--secs", "0"][..],
+    ] {
+        let mut args = vec!["render", path_str];
+        args.extend_from_slice(extra);
+        let out = run(&args);
+        assert_eq!(out.status.code(), Some(1), "args {extra:?}: {out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(!stderr.contains("panicked"), "args {extra:?}: {stderr}");
+    }
+    let _ = fs::remove_file(path);
+}
+
+#[test]
 fn doctor_finds_first_bad_hop() {
     let out = run(&["doctor"]);
     assert!(out.status.success());

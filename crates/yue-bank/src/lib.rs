@@ -251,17 +251,29 @@ pub fn hex(bytes: &[u8; 32]) -> String {
     s
 }
 
-/// 解析 64 位十六进制。
+/// 解析 64 位十六进制。按字节解析，非 ASCII 输入直接返回 `None`，不会做字符串切片。
 #[must_use]
 pub fn parse_hex(s: &str) -> Option<[u8; 32]> {
-    if s.len() != 64 {
+    let bytes = s.as_bytes();
+    if bytes.len() != 64 {
         return None;
     }
     let mut out = [0u8; 32];
     for i in 0..32 {
-        out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+        let hi = hex_nibble(bytes[i * 2])?;
+        let lo = hex_nibble(bytes[i * 2 + 1])?;
+        out[i] = (hi << 4) | lo;
     }
     Some(out)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// SHA-256 分块宽度（HMAC 的块大小）。
@@ -590,6 +602,27 @@ mod tests {
         let h = sha256(b"yue");
         assert_eq!(parse_hex(&hex(&h)), Some(h));
         assert_eq!(parse_hex("xyz"), None);
+        let uppercase = "AB".repeat(32);
+        assert_eq!(parse_hex(&uppercase), Some([0xAB; 32]));
+    }
+
+    #[test]
+    fn parse_hex_rejects_non_ascii_without_slicing_panic() {
+        for pad in 0..4 {
+            let mut euro = "0".repeat(pad);
+            euro.push('€');
+            euro.push_str(&"0".repeat(64 - pad - 3));
+            assert_eq!(euro.len(), 64);
+            assert_eq!(parse_hex(&euro), None, "pad {pad}");
+            let mut e_acute = "0".repeat(pad);
+            e_acute.push('é');
+            e_acute.push_str(&"0".repeat(64 - pad - 2));
+            assert_eq!(e_acute.len(), 64);
+            assert_eq!(parse_hex(&e_acute), None, "pad {pad}");
+        }
+        let mut non_hex = "0".repeat(63);
+        non_hex.push('g');
+        assert_eq!(parse_hex(&non_hex), None);
     }
 
     #[test]
@@ -804,6 +837,14 @@ mod tests {
         );
         assert_eq!(
             ManifestSignature::parse("yue-manifest-signature-v1\nkey-id ok\ntag ff\n").unwrap_err(),
+            SignatureError::BadTag
+        );
+        let non_ascii_tag = format!(
+            "yue-manifest-signature-v1\nkey-id ok\ntag €{}\n",
+            "0".repeat(61)
+        );
+        assert_eq!(
+            ManifestSignature::parse(&non_ascii_tag).unwrap_err(),
             SignatureError::BadTag
         );
         let mut extra = text.clone();

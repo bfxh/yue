@@ -90,7 +90,21 @@ fn cmd_render(path: &str, args: &[String]) -> ExitCode {
         .unwrap_or(0.5)
         .clamp(0.0, 1.0);
 
-    let frames = (f64::from(rate) * secs).round().max(0.0) as usize;
+    if rate == 0 {
+        eprintln!("yue: rate must be greater than zero");
+        return ExitCode::FAILURE;
+    }
+    let frames_f = f64::from(rate) * secs;
+    if !frames_f.is_finite() || frames_f < 0.0 {
+        eprintln!("yue: render duration must be finite and non-negative");
+        return ExitCode::FAILURE;
+    }
+    let frames_rounded = frames_f.round();
+    if frames_rounded > 10_000_000.0 {
+        eprintln!("yue: render too large (limit 10000000 frames)");
+        return ExitCode::FAILURE;
+    }
+    let frames = frames_rounded as usize;
     let mut samples = Vec::with_capacity(frames);
     for i in 0..frames {
         let t = i as f64 / f64::from(rate);
