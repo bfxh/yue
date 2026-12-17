@@ -2,7 +2,22 @@
 
 use yue_bank::{parse_hex, Manifest};
 use yue_codec::lossy_wire;
+use yue_codec::{FrameConfig, FrameDecoder, ImaAdpcmBackend, LossyDecoder, PcmFrameDecoder};
 use yue_phys::{decode_abi_impulse_v1, parse_events, parse_manifest};
+
+fn exercise_frame_decoders(data: &[u8]) {
+    let cfg = FrameConfig::new(48_000, 1, 8).expect("valid test config");
+    let mut pcm = PcmFrameDecoder::new(cfg).expect("pcm decoder");
+    let mut pcm_out = Vec::new();
+    let _ = pcm.decode_into(data, &mut pcm_out);
+
+    let backend = ImaAdpcmBackend::new(cfg).expect("adpcm backend");
+    let mut lossy = LossyDecoder::new(cfg, backend).expect("lossy decoder");
+    let mut lossy_out = Vec::new();
+    let _ = lossy.decode_into(data, &mut lossy_out);
+    let mut concealed = Vec::new();
+    let _ = lossy.conceal_into(&mut concealed);
+}
 
 struct Rng(u64);
 impl Rng {
@@ -34,6 +49,8 @@ fn parsers_survive_deterministic_adversarial_smoke() {
             }
         }
         let _ = yue_codec::decode_rle(&data);
+        let _ = yue_codec::decode_wav(&data);
+        exercise_frame_decoders(&data);
         let _ = decode_abi_impulse_v1(&data, 4096);
         if let Ok(text) = std::str::from_utf8(&data) {
             let _ = Manifest::parse(text);
@@ -125,10 +142,36 @@ fn committed_fuzz_seed_corpus_is_exercised() {
                         }
                     }
                 }
+                "wav" => {
+                    let _ = yue_codec::decode_wav(&data);
+                }
+                "frame" => {
+                    exercise_frame_decoders(&data);
+                }
                 other => panic!("unknown corpus target dir: {other}"),
             }
         }
     }
-    assert!(total >= 20, "expected committed seed files, got {total}");
+    assert!(total >= 30, "expected committed seed files, got {total}");
     assert!(rle_seen >= 5, "expected RLE seeds, got {rle_seen}");
+}
+
+#[test]
+fn committed_valid_frame_seeds_reach_backend_decode() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/frame");
+    let cfg = FrameConfig::new(48_000, 1, 8).expect("valid test config");
+    let yfr1 = std::fs::read(root.join("yfr1_valid")).expect("yfr1 seed");
+    let mut pcm = PcmFrameDecoder::new(cfg).expect("pcm decoder");
+    let mut out = Vec::new();
+    let info = pcm.decode_into(&yfr1, &mut out).expect("valid YFR1 seed");
+    assert_eq!(info.payload_bytes, 16);
+    assert_eq!(out.len(), 8);
+
+    let yla1 = std::fs::read(root.join("yla1_valid")).expect("yla1 seed");
+    let backend = ImaAdpcmBackend::new(cfg).expect("adpcm backend");
+    let mut lossy = LossyDecoder::new(cfg, backend).expect("lossy decoder");
+    let mut out = Vec::new();
+    let info = lossy.decode_into(&yla1, &mut out).expect("valid YLA1 seed");
+    assert_eq!(info.payload_bytes, 4);
+    assert_eq!(out.len(), 8);
 }

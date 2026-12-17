@@ -154,9 +154,15 @@ fn read_wav_bytes(path: &Path) -> Result<Vec<u8>, CodecError> {
     Ok(bytes)
 }
 
-/// 读 WAV；只接受普通文件，文件大小超过 [`MAX_WAV_BYTES`] 返回 [`CodecError::TooLarge`]。
-pub fn read_wav(path: impl AsRef<Path>) -> Result<Wav, CodecError> {
-    let bytes = read_wav_bytes(path.as_ref())?;
+/// 从内存字节解析 16-bit PCM WAV；不进行文件 IO。
+///
+/// 输入字节数超过 [`MAX_WAV_BYTES`] 返回 `TooLarge`；其余校验与 [`read_wav`]
+/// 完全一致（RIFF/WAVE、`fmt ` 16 字节 PCM、声道 1..=2、非零采样率、16 bit、
+/// `data` 样本对齐与分配上限）。
+pub fn decode_wav(bytes: &[u8]) -> Result<Wav, CodecError> {
+    if bytes.len() as u64 > MAX_WAV_BYTES {
+        return Err(CodecError::TooLarge);
+    }
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return Err(CodecError::NotWav);
     }
@@ -221,6 +227,12 @@ pub fn read_wav(path: impl AsRef<Path>) -> Result<Wav, CodecError> {
         channels,
         samples,
     })
+}
+
+/// 读 WAV；只接受普通文件，文件大小超过 [`MAX_WAV_BYTES`] 返回 [`CodecError::TooLarge`]。
+pub fn read_wav(path: impl AsRef<Path>) -> Result<Wav, CodecError> {
+    let bytes = read_wav_bytes(path.as_ref())?;
+    decode_wav(&bytes)
 }
 
 /// 写 WAV（16-bit PCM）。声道数不在 `1..=2` 或采样率为 0 返回 `Unsupported`；
@@ -473,6 +485,74 @@ mod tests {
             assert_eq!(write_wav(&path, &bad), Err(CodecError::Unsupported));
         }
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn decode_wav_matches_file_reader_and_skips_odd_chunks() {
+        let wav = Wav {
+            sample_rate: 48_000,
+            channels: 1,
+            samples: vec![-32768, -1, 0, 32767],
+        };
+        let path = tmp("decode-rt.wav");
+        write_wav(&path, &wav).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        assert_eq!(decode_wav(&bytes).unwrap(), wav);
+
+        // 奇数长度的未知 chunk 后带 1 字节补齐；fmt 可在 data 之后。
+        let mut custom = Vec::new();
+        custom.extend_from_slice(b"RIFF");
+        custom.extend_from_slice(&0u32.to_le_bytes());
+        custom.extend_from_slice(b"WAVE");
+        custom.extend_from_slice(b"JUNK");
+        custom.extend_from_slice(&3u32.to_le_bytes());
+        custom.extend_from_slice(&[1, 2, 3, 0]);
+        custom.extend_from_slice(b"data");
+        custom.extend_from_slice(&4u32.to_le_bytes());
+        for sample in [-2i16, 3] {
+            custom.extend_from_slice(&sample.to_le_bytes());
+        }
+        custom.extend_from_slice(b"fmt ");
+        custom.extend_from_slice(&16u32.to_le_bytes());
+        custom.extend_from_slice(&1u16.to_le_bytes());
+        custom.extend_from_slice(&1u16.to_le_bytes());
+        custom.extend_from_slice(&48_000u32.to_le_bytes());
+        custom.extend_from_slice(&96_000u32.to_le_bytes());
+        custom.extend_from_slice(&2u16.to_le_bytes());
+        custom.extend_from_slice(&16u16.to_le_bytes());
+        assert_eq!(
+            decode_wav(&custom).unwrap(),
+            Wav {
+                sample_rate: 48_000,
+                channels: 1,
+                samples: vec![-2, 3],
+            }
+        );
+    }
+
+    #[test]
+    fn decode_wav_rejects_invalid_headers_and_ragged_data() {
+        assert_eq!(decode_wav(b"RIFF"), Err(CodecError::NotWav));
+        let mut bad_tag = Vec::new();
+        bad_tag.extend_from_slice(b"RIFF");
+        bad_tag.extend_from_slice(&0u32.to_le_bytes());
+        bad_tag.extend_from_slice(b"WAVE");
+        bad_tag.extend_from_slice(b"fmt ");
+        bad_tag.extend_from_slice(&16u32.to_le_bytes());
+        bad_tag.extend_from_slice(&3u16.to_le_bytes());
+        bad_tag.extend_from_slice(&1u16.to_le_bytes());
+        bad_tag.extend_from_slice(&48_000u32.to_le_bytes());
+        bad_tag.extend_from_slice(&96_000u32.to_le_bytes());
+        bad_tag.extend_from_slice(&2u16.to_le_bytes());
+        bad_tag.extend_from_slice(&16u16.to_le_bytes());
+        bad_tag.extend_from_slice(b"data");
+        bad_tag.extend_from_slice(&1u32.to_le_bytes());
+        bad_tag.push(0);
+        assert_eq!(decode_wav(&bad_tag), Err(CodecError::Unsupported));
+
+        bad_tag[20..22].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(decode_wav(&bad_tag), Err(CodecError::RaggedData));
     }
 
     #[test]
