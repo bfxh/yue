@@ -24,15 +24,13 @@ Contribution {
 
 ## 为什么是 `i64`
 
-最坏情况：1024 条贡献，每条满幅 `2^30`，单条乘积上界 `2^60`，1024 条累加上界 `2^70`——超过 `i64`。
+每条贡献的 `samples` 和 `gain` 都在 `[-ONE, ONE]` 内（`Q31` 的构造/校验保证）：
 
-但实际契约是：**每条贡献的 `samples` 必须已在 `[-ONE, ONE]` 内**（`Q31` 的构造保证），单条乘积 ≤ `2^60`；1024 路累加 ≤ `2^70`… 这仍然超了。
+- 中间积 `|x * g| ≤ ONE^2 = 2^60`，加 `2^29` 后仍远小于 `i64::MAX ≈ 2^63`；
+- 算术右移 30 位后，单路增益项的绝对值 ≤ `ONE = 2^30`；
+- 64 路累加的上界是 `64 * ONE = 2^36`，距 `i64` 两端都有巨大余量（`Yue.Acc` 的 `rawGain_bounds`、`sumQ_fits_64`、`sumQ_in_i64` 与 `mix_i64_headroom`）。
 
-所以实现里的真实保护是：
-
-- `acc` 用 `i64`，每条贡献乘积 ≤ `2^60`；
-- 设计上限 **64 路**（`2^60 × 2^6 = 2^66`，仍在 `i64` 内）；
-- 超过 64 路时，先分组预混或改用 `i128`，不能直接堆到同一个 `acc`。
+设计上限是 **64 路**；超过 64 路时，先分组预混或改用 `i128`，不能直接堆到同一个 `acc`。
 
 这个数字是**契约**，不是建议。`mix`/`mix_slice` 不在运行时检查路数（调用方保证）；`mix_into`/`mix_slice_into` 会检查并把超限报告为 `MixError::TooManyVoices`。`yue-graph` 的 `compile`/`compile_exec` 在编译图时拒绝超过 64 路的扇入（`GraphError::TooManyInputs` / `ExecError::TooManyInputs`）。
 
@@ -75,4 +73,6 @@ fn mix_slice_into(contribs: &[Contribution<'_>], start: usize, out: &mut [i32]) 
 - `satAdd_comm`：饱和加法可交换。
 - `busSum_bounds`：任意长度列表经 `satAdd` 折叠后仍在范围内。
 
-Lean 模型是"逐路饱和相加"（每加一路就钳一次），Rust 实现是"全部 `i64` 累加后钳一次"。两者**不是**同一个函数：前者用于证明"最终输出有界"的弱不变量，后者用于保真。这个差异在 [`../proofs/THEOREMS.md`](../proofs/THEOREMS.md) 的"模型与实现差异"一节明确列出，不假装是精化关系。
+`proofs/Yue/Acc.lean` 补实际 `i64` 累加器的安全模型（8 条）：`rawGain_bounds` 与 `gainQ_eq_raw` 说明合法输入范围内 `gainQ` 等于未削波商 `(a*g + 2^29) / 2^30`（对应 Rust 算术右移）；`sumQ_bounds`/`sumQ_fits_64`/`sumQ_in_i64`/`mix_i64_headroom` 说明最多 64 路贡献时累加器绝对值不超过 `64 * ONE = 2^36`，严格落在 `i64` 两端范围内。它不建模 Rust `i64` 溢出语义、`Vec` 实现或 `mix_into` 校验精化。
+
+Lean 模型是"逐路饱和相加"（每加一路就钳一次），Rust 实现是"全部 `i64` 累加后钳一次"。两者**不是**同一个函数：前者用于证明"最终输出有界"的弱不变量，后者用于保真。`Yue.Acc` 只补后者 `i64` 累加不溢出的整数界，不改变"未做逐位精化"的结论。这个差异在 [`../proofs/THEOREMS.md`](../proofs/THEOREMS.md) 的"模型与实现差异"一节明确列出，不假装是精化关系。
