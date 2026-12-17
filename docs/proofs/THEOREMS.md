@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **18 个模块、287 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **18 个模块、300 个定理**。
 
 ## 逐条清单
 
@@ -228,9 +228,9 @@ x >  ONE →  ONE
 | `sampleAtBar_zero` | `0 < N → sampleAtBar N B P 0 = 0` |
 | `barOfSample_mono` | `s1 ≤ s2 → barOfSample … s1 ≤ barOfSample … s2` |
 
-### `Yue/Rle.lean`（4 条）
+### `Yue/Rle.lean`（17 条）
 
-模型：`runs : List α → List (Nat × α)` 贪心切出游程，`expand` 把每个 `(n, x)` 展开成 `n` 个 `x`。
+模型：`runs : List α → List (Nat × α)` 贪心切出游程，`expand` 把每个 `(n, x)` 展开成 `n` 个 `x`。`splitRun limit x n` 把长度 `n` 的同值游程按正上限 `limit` 拆成 `≤ limit` 的非空段，`splitRuns` 对游程列表逐条拆分。字节层用 `u16Bytes n = leBytesAux 2 n` 与 `recordBytes run value = u16Bytes run ++ u16Bytes value`；`recordsBytes` 串接 4 字节记录；`decodeRecords` 以 4 字节为一条拒绝零游程与尾部残字节；`yrl1Bytes rs = [89,82,76,49] ++ leBytesAux 4 (totalSamples rs) ++ recordsBytes rs`；`decodeYrl1` 校验魔数、count 与展开总数一致。
 
 | 定理 | 内容 |
 | --- | --- |
@@ -238,6 +238,21 @@ x >  ONE →  ONE
 | `spanEq_spec` | `spanEq x xs = (n, rest) → List.replicate n x ++ rest = xs` |
 | `expand_runs_aux` | 对长度 ≤ n 的列表的加强归纳：`expand (runs xs) = xs` |
 | `expand_runs` | 任意列表：`expand (runs xs) = xs` |
+| `expand_append` | `expand (rs ++ rest) = expand rs ++ expand rest` |
+| `replicate_add_eq` | `List.replicate a x ++ List.replicate b x = List.replicate (a+b) x` |
+| `splitRun_expand` | `0 < limit` 时按上限拆分同值游程，展开仍得到 `n` 个 `x` |
+| `splitRun_bounds` | 拆分出的每段都非空且长度不超过 `limit` |
+| `expand_splitRuns` | `0 < limit` 时对游程列表逐条拆分再展开，与原展开一致 |
+| `splitRuns_bounds` | 拆分后的每个游程都非空且不超过 `limit` |
+| `expand_splitRuns_65535` | `65535` 上限拆分后的展开仍等于原样本序列 |
+| `splitRuns_65535_bounds` | `65535` 上限拆分后的每段长度都在 `[1, 65535]` |
+| `recordBytes_length` | 单条 4 字节记录的长度恒为 4 |
+| `recordsBytes_length` | 记录字节串长度恰为 `4 * 记录数` |
+| `decodeRecords_recordsBytes` | 合法记录列表（正游程、长度/值 `< 65536`）编码再解码逐项还原；零游程与尾部残字节拒绝 |
+| `yrl1Bytes_length` | `YRL1` 字节流长度恰为 `8 + 4 * 记录数` |
+| `decodeYrl1_yrl1Bytes` | 合法记录列表且 `totalSamples < 2^32` 时，`decodeYrl1 (yrl1Bytes rs) = some rs` |
+
+该模块覆盖整数/列表模型上的游程往返、`65535` 拆分保持展开，以及 `YRL1` 字节层往返（4 字节魔数 + 4 字节小端 count + 每条 4 字节记录）；不建模 Rust `i16` 双补码位模式、`usize`/`u32` 与 `xs.len() as u32` 截断、`Vec`/切片实现、编码器与真实 `runs` 结果逐位精化或压缩率。
 
 ### `Yue/Frame.lean`（4 条）
 
@@ -458,7 +473,7 @@ x >  ONE →  ONE
 | `Doctor.diagnoseAux` | `yue_doctor::diagnose` | 非空链逻辑一致；原因码用 `Nat` 抽象，未逐码映射 | **无** |
 | `Pack.unpack5` / `Pack.packParam` | `yue_core::pack::{pack_trits, unpack_trits, ParamFrame}` | 值域、低位在前、保留码位拒绝一致（穷举 243 字节与 15360 码位测试）；无形式精化证明 | **无** |
 | `Time.sampleAtBar` / `barOfSample`（`Nat`） | `yue_time::Tempo::sample_at` / `bar_of_sample`（`i128`、`u64`） | 只覆盖 bar 边界（`beat = tick = 0`），`ticks_per_beat` 约掉；假设一小节至少一个样本；未建模 `i128` 溢出、负数截断与任意 `beat`/`tick` | **无** |
-| `Rle.runs` / `expand`（`List α`） | `yue_codec::encode_rle` / `decode_rle`（`YRL1` 字节格式） | 不含魔数、长度头、字节序、`u16` 游程上限 65535 的拆分；只证值序列层面的往返 | **无** |
+| `Rle.runs` / `expand` / `splitRun` / `splitRuns` / `recordsBytes` / `decodeRecords` / `yrl1Bytes` / `decodeYrl1`（`List α`、`List Nat`、`Nat`） | `yue_codec::{encode_rle, decode_rle}`（`YRL1` 字节格式、`i16`、`Vec<u8>`、`usize`/`u32`） | 建模列表级游程往返、按任意正上限（含 65535）拆分并保持展开、每段非空且不超限，以及魔数/4 字节 count/4 字节记录/零游程/尾随残字节拒绝的字节层往返（含 `decodeYrl1 (yrl1Bytes rs) = some rs`）；未建模 `i16` 双补码位模式、`xs.len() as u32` 截断、`Vec` 分配与切片实现、Rust 函数逐位精化或压缩率 | **无** |
 | `Bank.casLookup` / `casPut`（`Nat` 做哈希、`List Nat` 做字节） | `yue_bank::LocalStore`（`objects/xx/...` 文件） | 只建模键值语义（不覆盖、幂等、无重复键、条目数上界）；未建模 SHA-256 碰撞、目录布局、`tmp` 暂存、原子改名、`fsync`、并发与 IO 错误 | **无** |
 | `Remote.casPull`（`CasStore` 与 `List CasHash`） | `yue_bank::remote::{RemoteStore, HttpRemote, ObjectBackend}` | 只建模“按清单哈希从远端查值并写入本地、不覆盖已有键”的键值语义；未建模 SHA-256 校验、HTTP 解析/超时/响应上限、Bearer 令牌、`contains`/`put` 竞赛、清单字节数核对、并发或 Rust 实现 | **无** |
 | `Graph.padList_aligns` / `blockLen_add`（`Nat`） | `yue_graph::{compile_exec_with_resampling, Executor}`（`u64`/`u128`、`i32` 缓冲、延迟线、零阶保持/多相 FIR 边重采样） | 只建模 PDC 补齐与 `ceil` 分块长度代数；未建模拓扑排序存在性、延迟传播、跨速率到达换算的逐样本精化、延迟线/`pending` 环形缓冲、跨块 `last` 采样、预分配边界、`u64`/`u128` 溢出；两种边重采样的频响/失真也没有模型 | **无** |
@@ -469,14 +484,14 @@ x >  ONE →  ONE
 | `Voice.activeCount` / `pickVictim` / `start` / `stop` / `revive` / `activeIds` / `writeActiveAux` / `activeIdsInto`（`Nat`、`List Voice`、`List Nat`） | `yue_voice::Pool::{start, stop, revive, active_ids, active_ids_into}`（`u32`/`u8`/`u64`、`Vec`、`&mut [u32]`） | 只建模容量上限、严格更低优先级抢占、最小键 victim、虚拟化、`stop`/`revive` 状态机语义、id 唯一/新鲜不变量，以及 `active_ids_into` 的纯函数前缀写入/尾部保持/容量不足错误语义；未建模 `Vec` 分配/容量、整数宽度与 `next_id` 回绕、原地可变切片/别名、panic 边界或 Rust 实现精化 | **无** |
 | `Wire.leBytesAux` / `beBytesAux` / `fromLE` / `fromBE` / `takeN` / `dropN` / `decodeFieldsLE` / `decodeFieldsBE` / `abiV1Widths` / `fieldOffsets` / `parseWireHeader` / `validateHeader` / `checkPacketLen` / `validatePacket`（`Nat`、`List Nat`、`List (Nat × Nat)`、`Except WireError ...`） | `yue_codec::lossy_wire::{encode_prefix, encode_header, read_header, check_packet_len, ...}`；`yue_conformance/tests/wire_fields.rs` 与 `phys_abi.rs` 的独立字节模型；`yue_phys::{ABI_OFFSET_*, ABI_FIELD_WIDTHS, decode_abi_impulse_v1}` | 只建模小端/大端数值往返、字符串接编解码、字段流精确长度判定（长度等于宽度和才成功）、`YLA1` 字段宽度 22/26、前缀/头部累计偏移、26 字节头部解析、`YLA1` 校验短路顺序与八种错误变体（含长度溢出/截断/尾随与 CRC 相等判定），以及 C1 64 字节布局的宽度/累计偏移/保留零判定；未建模 Rust `to_le_bytes` / `from_le_bytes` 逐位精化、切片边界与错误返回、`f32` 位模式与有限性、CRC32 多项式数值与检错性质、Rust `parse_packet` 的无副作用精化、`FrameError`/`PhysError` 实际构造、外部后端工厂或 `yue-phys` JSON 解析器/比较器 | **无** |
 
-因此，README 里只说"287 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"300 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。
 3. 把 `mix`/`mix_into` 的整数列表模型与 Rust 实现做精化（`Yue.Acc` 已覆盖 64 路累加不溢出、出口输出界，以及校验/写入的纯函数模型；仍未建模 `Vec`/切片/`usize`/`u32`、排序分配或逐位实现精化）。
-4. 把时间模型扩展到任意 `beat`/`tick`，并覆盖 `i128` 与 `u64` 截断；把 RLE 模型扩展到字节层与 65535 拆分。
+4. 把时间模型扩展到任意 `beat`/`tick`，并覆盖 `i128` 与 `u64` 截断。
 
-前几项是 M1–M2 的证明任务，当前只完成了其中一部分（`Yue.Graph` 的 PDC 补齐与分块恒等式、`Yue.Acc` 的累加器/输出/校验写入模型），其余**未完成**。
+前几项是 M1–M2 的证明任务，当前只完成了其中一部分（`Yue.Graph` 的 PDC 补齐与分块恒等式、`Yue.Acc` 的累加器/输出/校验写入模型、`Yue.Rle` 的字节层与 65535 拆分模型），其余**未完成**。
 
 ## 明确没有证明的部分
 
@@ -486,7 +501,7 @@ x >  ONE →  ONE
 - 真实浮点 DSP 与硬件的端到端时序。
 - FFT 的浮点误差界（Rust 侧只有 `ifft(fft(x))` 的容差测试）。
 - Biquad 稳定判据与复极点位置的等价性（Rust 的 `is_stable` 是判据，不是定理）。
-- RLE 的字节容器、长度头与 65535 游程上限（Lean 只证列表级 `expand (runs xs) = xs`；字节层由 500 组随机往返测试覆盖）。
+- RLE 的 Rust `i16` 双补码位模式、`xs.len() as u32` 截断、`Vec`/切片实现、编码器与真实 `runs` 结果的逐位精化及压缩率（Lean 已证列表级 `expand (runs xs) = xs`、按任意正上限含 65535 的拆分保持展开，以及 `YRL1` 魔数/4 字节 count/4 字节记录/零游程/尾随残字节拒绝的字节层往返；字节层另由长游程边界与 500 组随机往返测试覆盖）。
 - 帧容器的 `YFR1` 字节头、小端字段、CRC32 检错与 `samples_per_channel` 上限（Lean 只证列表级固定帧长分块往返与 32 位序号回绕）；CRC32 不是密码学完整性，也没有 Opus 位流、有损压缩或丢包补偿音质模型。
 - 有损适配容器 `YLA1` 的完整字节数组布局与 Rust 字节/切片实现精化、CRC32 多项式与检错性质、字段/长度预检无副作用（Lean 已证小端/大端字节表往返、字段串编解码、字段流精确长度判定、YLA1 前缀/头部累计偏移与 26 字节头部解析，以及 magic → version → format → reserved → config → 长度 → CRC 的整数短路顺序与八种错误变体模型，但不建模 CRC32 数值或 Rust `parse_packet` 的精化）；IMA ADPCM 的预测器/步长表数值精度、量化失真/SNR、`i16` 饱和路径与跨平台位流精化（Lean 只证 nibble 打包往返与步长索引上下界）；外部后端工厂实现；不实现也不证明任何 Opus 位流兼容性。
 - PHYS-AUDIO C1 离线桥的 JSON 解析器、SHA-256 校验、浮点能量/法线合法性（含 `1e-6` 单位长度容差）、参考脉冲渲染与 WAV 相对误差/SNR 判据：只有 Rust 单元/一致性测试，没有 Lean 模型或精化证明；C1 64 字节结构体只有整数布局模型（`Yue.Wire` 的 `abiV1Widths`/`fieldOffsets`/`abiV1_decode_encode`/`abiV1_encode_length`/`leBytesAux_eq_zero_iff`）与 Rust 偏移/拒绝分支性质测试（`phys_abi.rs`），不建模 Rust `f32` 解码、错误优先级或 `Vec` 实现。
@@ -500,11 +515,11 @@ x >  ONE →  ONE
 
 ## 待证清单（按价值排序）
 
-已完成：bar 边界时间互逆见 `Yue.Time`，列表级 RLE 往返见 `Yue.Rle`，Q31 饱和加/增益整数模型见 `Yue.Fixed`（11 条），实际 `mix` 的增益未削波商、64 路 `i64` 累加器安全界、出口输出界与 `mix_into` 纯函数校验/写入模型见 `Yue.Acc`（34 条），语音池容量/抢占/虚拟化/`stop`/`revive` 状态机/id 不变量与 `active_ids_into` 纯函数写入语义见 `Yue.Voice`（76 条定理）；与 Rust 的差异见上表。剩余：
+已完成：bar 边界时间互逆见 `Yue.Time`，列表级 RLE 往返、`YRL1` 字节层与 65535 拆分见 `Yue.Rle`（17 条），Q31 饱和加/增益整数模型见 `Yue.Fixed`（11 条），实际 `mix` 的增益未削波商、64 路 `i64` 累加器安全界、出口输出界与 `mix_into` 纯函数校验/写入模型见 `Yue.Acc`（34 条），语音池容量/抢占/虚拟化/`stop`/`revive` 状态机/id 不变量与 `active_ids_into` 纯函数写入语义见 `Yue.Voice`（76 条定理）；与 Rust 的差异见上表。剩余：
 
 1. `mix`/`mix_into` 的 Rust 实现精化（`Yue.Acc` 已覆盖 64 路累加不溢出、出口输出界，以及校验短路/错误不改写/成功逐槽写入的纯函数模型；仍未建模 `Vec`/切片/`usize`/`u32`、排序分配或逐位实现）。
 2. 图拓扑序存在性与延迟传播（DAG 上的归纳）；执行器精化与零阶保持重采样的误差模型（PDC 补齐与分块恒等式已由 `Yue.Graph` 覆盖）；多相 FIR 重采样的卷积/累加/环形缓冲精化与频响误差模型（位置调度与输出数已由 `Yue.Resample` 覆盖）。
-3. 时间任意 `beat`/`tick` 与 `i128` 路径；RLE 字节层与 65535 拆分。
+3. 时间任意 `beat`/`tick` 与 `i128` 路径。
 4. 本地 CAS 的字节层布局与文件系统操作细化；远端对象存储的 HTTP 传输与校验实现细化（键值层已由 `Yue.Remote` 覆盖）。
 5. 帧容器字节层与 CRC32 性质；`FrameEncoder`/`FrameDecoder` 的预检无副作用与参考实现的精化。
 6. 有损适配容器 `YLA1` 的完整字节数组精化、CRC32 多项式数值与检错性质、错误预检无副作用；IMA ADPCM 预测器/步长表数值误差界与 `i16` 饱和精化（nibble 打包与索引上下界已由 `Yue.Adpcm` 覆盖；小端数值往返、22/26 宽度算术、字段流精确长度判定、YLA1 前缀/头部累计偏移、26 字节头部解析及 magic → version → format → reserved → config → 长度 → CRC 校验顺序与八种错误变体模型已由 `Yue.Wire` 覆盖）；C1 64 字节 ABI 的字段宽度/累计偏移/字段级编解码/保留零已由 `Yue.Wire` 覆盖，剩余的是 Rust `f32` 解码与解码器错误优先级精化。
