@@ -36,7 +36,8 @@
 
 模型把 `pool.voices` 抽象为 `List Voice`，用 `activeCount`（逐项 `Active` 计 1）表示活跃数，
 用 `List.Nodup (vs.map Voice.id)` 表示 id 唯一、`∀ v ∈ vs, v.id < nextId` 表示 id 新鲜；
-`pickVictim` 与 `start` 按与 Rust 相同的分支与键比较递归定义。共 29 条定理：
+`pickVictim`、`start`、`stop`、`revive` 按与 Rust 相同的分支与键比较递归定义
+（`hasVoiceBool`/`hasVirtualBool` 判定目标是否存在或为虚拟语音）。共 66 条定理：
 
 - 计数与标记：`activeCount_append_active`、`activeCount_append_virtual`、
   `activeCount_markStopped_le`、`activeCount_markStopped_of_mem_active`；
@@ -47,16 +48,37 @@
   `pickVictim_eq_none_of_no_eligible`、`pickVictim_min`；
 - `start` 语义：`start_started_of_slot`、`start_active_le`、`start_stolen_victim`、
   `start_virtualized_no_lower`、`start_full_no_lower_virtualizes`；
-- id 不变量：`idsFresh_snoc`、`idsUnique_append_fresh`、`idsFresh_markStopped`、
-  `start_idsUnique`、`start_idsFresh`；
-- 合成：`start_invariants`（容量、id 唯一、id 新鲜同时保持）。
+- `start` 的 id 不变量：`idsFresh_snoc`、`idsUnique_append_fresh`、`idsFresh_markStopped`、
+  `start_idsUnique`、`start_idsFresh`、`start_invariants`；
+- `stop` 语义：`hasVoiceBool_eq_true_iff`、`stop_fst_eq_true_iff`、
+  `markStopped_mem_state_of_id`、`hasVoiceBool_markStopped`、`stop_voices_of_hit`、
+  `stop_hit_marks_stopped`、`stop_activeCount_le`、`stop_activeCount_of_active_hit`；
+- `stop` 的幂等与不变量：`markStoppedVoice_idem`、`markStopped_idem`、`stop_idempotent_voices`、
+  `stop_idsUnique`、`stop_idsFresh`、`stop_invariants`；
+- `revive` 映射与计数：`hasVirtualBool_eq_true_iff`、`hasVirtualBool_markStopped_false`、
+  `reviveVoice_id`、`reviveVoice_stopped`、`revive_ids`、`idsUnique_revive`、`idsFresh_revive`、
+  `voiceActive_reviveVoice_le`、`voiceActive_reviveVoice_le_succ`、`activeCount_revive_le`、
+  `activeCount_revive_eq_add`、`activeCount_revive_le_succ`；
+- `revive` 语义：`revive_voices_of_hit`、`revive_fst_eq_true_iff`、
+  `revive_marks_active_of_mem`、`revive_activeCount_le`、`revive_activeCount_of_virtual_hit`、
+  `revive_idsUnique`、`revive_idsFresh`、`revive_full`、`revive_no_virtual`、
+  `revive_after_stop`、`revive_invariants`。
+
+关键结论：`stop` 命中后目标被标为 `Stopped`，未命中则池不变；`revive` 只有在池未满且目标为
+`Virtual` 时成功并恰使活跃数加一，保持 id/priority/frames；已 `Stopped` 的语音不会再被
+`revive` 复活；`start`/`stop`/`revive` 均保持容量上限、id 唯一与 id 新鲜（`revive` 的容量
+保持需要 id 唯一）。
 
 **没有证明**：`Vec` 分配/容量与 Rust `u8`/`u32`/`u64` 溢出、`next_id` 的 32 位回绕、
-`stop`/`revive` 的完整状态机精化、线程安全、渲染行为、优先级调度公平性或音频听感。
+`active_ids_into` 写入语义、线程安全、渲染行为、优先级调度公平性或音频听感；Rust 实现与
+Lean 模型之间没有精化证明。
 
 ## 5. 测试覆盖
 
-- `crates/yue-voice/src/lib.rs` 单测（7 个，含 `active_ids_into` 成功/容量不足不改缓冲）。
-- `crates/yue-conformance/tests/voice_event.rs`（3 个）：100 组 × 500 次随机操作检查活跃上限、
+- `crates/yue-voice/src/lib.rs` 单测（8 个，含 `active_ids_into` 成功/容量不足不改缓冲，以及
+  `stop`/`revive` 状态、容量、幂等和重复停止边界）。
+- `crates/yue-conformance/tests/voice_event.rs`（4 个）：100 组 × 500 次随机操作检查活跃上限、
   抢占只在严格更低优先级且 victim 为 `(priority, id)` 最小者、虚拟化时无低优先级可抢占、
-  `active_ids_into` 与 `active_ids` 一致及容量不足不改写；另有事件状态机随机不变量。
+  `active_ids_into` 与 `active_ids` 一致及容量不足不改写；另 100 组 × 500 次随机操作以
+  `BTreeMap` 预言机逐次核对 `start`/`stop`/`revive` 返回值、状态、活跃/虚拟计数、
+  priority/frames 与活跃 id；另有事件状态机随机不变量。
