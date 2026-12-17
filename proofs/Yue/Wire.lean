@@ -741,4 +741,483 @@ theorem parseYla1Header_encode (fs : List (Nat × Nat)) (rest : List Nat)
   rw [htake, ← hwidth]
   exact decodeFieldsLE_encode fs hbound
 
+/-! ## `YLA1` 头部校验顺序与错误变体模型
+
+对 `yue_codec::lossy_wire` / `LossyDecoder` 的错误路径给出整数模型：
+`read_header` 的长度预检先于一切字段校验；字段校验按
+magic → version → format → reserved → config 的顺序短路；随后是
+`check_packet_len`（溢出/截断先于尾随）与 CRC 校验。该模型只描述顺序与变体，
+不计算 CRC32 数值，也不建模 `FrameError::Backend`/`OutOfOrder`/`WrongFrameSize`。 -/
+
+/-- `YLA1` 头部校验可能返回的错误变体（与 Rust `FrameError` 的相关变体对应）。 -/
+inductive WireError where
+  | truncated (expected got : Nat)
+  | trailingBytes (expected got : Nat)
+  | badMagic
+  | badVersion (got : Nat)
+  | badFormat (got : Nat)
+  | badReserved (got : Nat)
+  | configMismatch
+  | badCrc (expected got : Nat)
+  deriving DecidableEq, Repr
+
+/-- 解析出的 `YLA1` 头部字段（整数模型）。 -/
+structure WireHeader where
+  magic : List Nat
+  version : Nat
+  format : Nat
+  channels : Nat
+  reserved : Nat
+  sampleRate : Nat
+  samplesPerChannel : Nat
+  frameIndex : Nat
+  payloadLen : Nat
+  crc : Nat
+  deriving DecidableEq, Repr
+
+/-- 解码器配置中参与头部一致性校验的三个字段。 -/
+structure WireConfig where
+  channels : Nat
+  sampleRate : Nat
+  samplesPerChannel : Nat
+  deriving DecidableEq, Repr
+
+/-- `YLA1` 魔数 `"YLA1"` 的字节表。 -/
+def yla1Magic : List Nat := [89, 76, 65, 49]
+
+/-- 从偏移 `i` 读取一个字节（小端字段的特例）。 -/
+def wireByteAt (bytes : List Nat) (i : Nat) : Nat :=
+  fromLE (takeN 1 (dropN i bytes))
+
+/-- 从偏移 `i` 读取 `w` 字节的小端整数字段。 -/
+def wireWordAt (bytes : List Nat) (i w : Nat) : Nat :=
+  fromLE (takeN w (dropN i bytes))
+
+/-- `read_header` 的模型：先检查输入至少 26 字节，再按文档偏移取 10 个字段。 -/
+def parseWireHeader (bytes : List Nat) : Except WireError WireHeader :=
+  if bytes.length < yla1HeaderBytes then
+    .error (.truncated yla1HeaderBytes bytes.length)
+  else
+    .ok {
+      magic := takeN 4 bytes,
+      version := wireByteAt bytes 4,
+      format := wireByteAt bytes 5,
+      channels := wireByteAt bytes 6,
+      reserved := wireByteAt bytes 7,
+      sampleRate := wireWordAt bytes 8 4,
+      samplesPerChannel := wireWordAt bytes 12 2,
+      frameIndex := wireWordAt bytes 14 4,
+      payloadLen := wireWordAt bytes 18 4,
+      crc := wireWordAt bytes 22 4
+    }
+
+/-- 输入不足 26 字节时，`read_header` 模型返回精确的 `Truncated { expected := 26, got := len }`。 -/
+theorem parseWireHeader_error_of_short (bytes : List Nat)
+    (h : bytes.length < yla1HeaderBytes) :
+    parseWireHeader bytes = .error (.truncated yla1HeaderBytes bytes.length) := by
+  unfold parseWireHeader
+  simp [h]
+
+/-- 输入至少 26 字节时，`read_header` 模型必定成功解析出头部。 -/
+theorem parseWireHeader_ok_of_ge (bytes : List Nat)
+    (h : yla1HeaderBytes ≤ bytes.length) :
+    ∃ hdr, parseWireHeader bytes = .ok hdr := by
+  unfold parseWireHeader
+  have hnot : ¬ bytes.length < yla1HeaderBytes := by omega
+  simp [hnot]
+
+/-- `read_header` 模型成功当且仅当输入长度至少 26 字节。 -/
+theorem parseWireHeader_isOk_iff (bytes : List Nat) :
+    (∃ hdr, parseWireHeader bytes = .ok hdr) ↔ yla1HeaderBytes ≤ bytes.length := by
+  constructor
+  · intro hok
+    rcases hok with ⟨hdr, hhdr⟩
+    unfold parseWireHeader at hhdr
+    by_cases hshort : bytes.length < yla1HeaderBytes
+    · simp [hshort] at hhdr
+    · omega
+  · intro hge
+    exact parseWireHeader_ok_of_ge bytes hge
+
+/-- 魔数校验：合法返回 `none`，否则返回 `BadMagic`。 -/
+def checkMagic (h : WireHeader) : Option WireError :=
+  if h.magic = yla1Magic then none else some .badMagic
+
+/-- 版本校验：只接受版本 1。 -/
+def checkVersion (h : WireHeader) : Option WireError :=
+  if h.version = 1 then none else some (.badVersion h.version)
+
+/-- 格式号校验：与解码器期待的后端格式号一致才算通过。 -/
+def checkFormat (expected : Nat) (h : WireHeader) : Option WireError :=
+  if h.format = expected then none else some (.badFormat h.format)
+
+/-- 保留字节校验：必须为 0。 -/
+def checkReserved (h : WireHeader) : Option WireError :=
+  if h.reserved = 0 then none else some (.badReserved h.reserved)
+
+/-- 配置校验：声道数、采样率、每声道样本数三者同时一致。 -/
+def checkConfig (cfg : WireConfig) (h : WireHeader) : Option WireError :=
+  if h.channels = cfg.channels ∧ h.sampleRate = cfg.sampleRate ∧
+      h.samplesPerChannel = cfg.samplesPerChannel then
+    none
+  else
+    some .configMismatch
+
+/-- 头部字段校验入口：magic → version → format → reserved → config 短路顺序。 -/
+def validateHeader (cfg : WireConfig) (expectedFormat : Nat) (h : WireHeader) :
+    Option WireError :=
+  match checkMagic h with
+  | some e => some e
+  | none =>
+      match checkVersion h with
+      | some e => some e
+      | none =>
+          match checkFormat expectedFormat h with
+          | some e => some e
+          | none =>
+              match checkReserved h with
+              | some e => some e
+              | none => checkConfig cfg h
+
+/-- 魔数错误优先级最高：魔数不合法时，其余字段任意也返回 `BadMagic`。 -/
+theorem validateHeader_bad_magic (cfg : WireConfig) (expectedFormat : Nat)
+    (h : WireHeader) (hm : h.magic ≠ yla1Magic) :
+    validateHeader cfg expectedFormat h = some .badMagic := by
+  simp [validateHeader, checkMagic, hm]
+
+/-- 魔数合法但版本不合法时，返回带实际版本的 `BadVersion`。 -/
+theorem validateHeader_bad_version (cfg : WireConfig) (expectedFormat : Nat)
+    (h : WireHeader) (hm : h.magic = yla1Magic) (hv : h.version ≠ 1) :
+    validateHeader cfg expectedFormat h = some (.badVersion h.version) := by
+  simp [validateHeader, checkMagic, checkVersion, hm, hv]
+
+/-- 魔数与版本合法但格式号不匹配时，返回带实际格式号的 `BadFormat`。 -/
+theorem validateHeader_bad_format (cfg : WireConfig) (expectedFormat : Nat)
+    (h : WireHeader) (hm : h.magic = yla1Magic) (hv : h.version = 1)
+    (hf : h.format ≠ expectedFormat) :
+    validateHeader cfg expectedFormat h = some (.badFormat h.format) := by
+  simp [validateHeader, checkMagic, checkVersion, checkFormat, hm, hv, hf]
+
+/-- 前三个字段合法但保留字节非零时，返回 `BadReserved`。 -/
+theorem validateHeader_bad_reserved (cfg : WireConfig) (expectedFormat : Nat)
+    (h : WireHeader) (hm : h.magic = yla1Magic) (hv : h.version = 1)
+    (hf : h.format = expectedFormat) (hr : h.reserved ≠ 0) :
+    validateHeader cfg expectedFormat h = some (.badReserved h.reserved) := by
+  simp [validateHeader, checkMagic, checkVersion, checkFormat, checkReserved, hm, hv, hf, hr]
+
+/-- 前四个字段合法但配置不一致时，返回 `ConfigMismatch`。 -/
+theorem validateHeader_bad_config (cfg : WireConfig) (expectedFormat : Nat)
+    (h : WireHeader) (hm : h.magic = yla1Magic) (hv : h.version = 1)
+    (hf : h.format = expectedFormat) (hr : h.reserved = 0)
+    (hc : ¬ (h.channels = cfg.channels ∧ h.sampleRate = cfg.sampleRate ∧
+      h.samplesPerChannel = cfg.samplesPerChannel)) :
+    validateHeader cfg expectedFormat h = some .configMismatch := by
+  simp [validateHeader, checkMagic, checkVersion, checkFormat, checkReserved,
+    checkConfig, hm, hv, hf, hr, hc]
+
+/-- 头部校验通过当且仅当五个字段检查全部通过。 -/
+theorem validateHeader_none_iff (cfg : WireConfig) (expectedFormat : Nat)
+    (h : WireHeader) :
+    validateHeader cfg expectedFormat h = none ↔
+      h.magic = yla1Magic ∧ h.version = 1 ∧ h.format = expectedFormat ∧
+        h.reserved = 0 ∧ h.channels = cfg.channels ∧
+        h.sampleRate = cfg.sampleRate ∧
+        h.samplesPerChannel = cfg.samplesPerChannel := by
+  unfold validateHeader checkMagic checkVersion checkFormat checkReserved checkConfig
+  by_cases hm : h.magic = yla1Magic
+  · by_cases hv : h.version = 1
+    · by_cases hf : h.format = expectedFormat
+      · by_cases hr : h.reserved = 0
+        · by_cases hc : h.channels = cfg.channels ∧ h.sampleRate = cfg.sampleRate ∧
+              h.samplesPerChannel = cfg.samplesPerChannel
+          · rcases hc with ⟨hc1, hc2, hc3⟩
+            simp [hm, hv, hf, hr, hc1, hc2, hc3]
+          · simp [hm, hv, hf, hr, hc]
+        · simp [hm, hv, hf, hr]
+      · simp [hm, hv, hf]
+    · simp [hm, hv]
+  · simp [hm]
+
+/-- CRC 校验模型：相等返回 `none`，否则返回带期望值与实际值的 `BadCrc`。 -/
+def checkCrc (expected actual : Nat) : Option WireError :=
+  if expected = actual then none else some (.badCrc expected actual)
+
+/-- CRC 校验通过当且仅当期望值等于实际值。 -/
+theorem checkCrc_none_iff (expected actual : Nat) :
+    checkCrc expected actual = none ↔ expected = actual := by
+  unfold checkCrc
+  by_cases h : expected = actual <;> simp [h]
+
+/-- CRC 期望值不等于实际值时返回 `BadCrc expected actual`。 -/
+theorem checkCrc_some_of_ne (expected actual : Nat) (h : expected ≠ actual) :
+    checkCrc expected actual = some (.badCrc expected actual) := by
+  unfold checkCrc
+  simp [h]
+
+/-- 数据包长度校验模型：`maxWord` 抽象平台 `usize` 上界。 -/
+def checkPacketLen (maxWord packetLen payloadLen : Nat) : Except WireError Nat :=
+  if maxWord < yla1HeaderBytes + payloadLen then
+    .error (.truncated maxWord packetLen)
+  else if packetLen < yla1HeaderBytes + payloadLen then
+    .error (.truncated (yla1HeaderBytes + payloadLen) packetLen)
+  else if yla1HeaderBytes + payloadLen < packetLen then
+    .error (.trailingBytes (yla1HeaderBytes + payloadLen) packetLen)
+  else
+    .ok (yla1HeaderBytes + payloadLen)
+
+/-- `26 + payload_len` 超过平台字长上限（加法溢出）时返回 `Truncated`。 -/
+theorem checkPacketLen_overflow_truncated (maxWord packetLen payloadLen : Nat)
+    (h : maxWord < yla1HeaderBytes + payloadLen) :
+    checkPacketLen maxWord packetLen payloadLen =
+      .error (.truncated maxWord packetLen) := by
+  unfold checkPacketLen
+  simp [h]
+
+/-- 未溢出但包短于声明总长时返回精确的 `Truncated`。 -/
+theorem checkPacketLen_short_truncated (maxWord packetLen payloadLen : Nat)
+    (hmax : yla1HeaderBytes + payloadLen ≤ maxWord)
+    (hshort : packetLen < yla1HeaderBytes + payloadLen) :
+    checkPacketLen maxWord packetLen payloadLen =
+      .error (.truncated (yla1HeaderBytes + payloadLen) packetLen) := by
+  unfold checkPacketLen
+  have hnot : ¬ maxWord < yla1HeaderBytes + payloadLen := by omega
+  simp [hnot, hshort]
+
+/-- 未溢出且包长于声明总长时返回精确的 `TrailingBytes`。 -/
+theorem checkPacketLen_long_trailing (maxWord packetLen payloadLen : Nat)
+    (hmax : yla1HeaderBytes + payloadLen ≤ maxWord)
+    (hlong : yla1HeaderBytes + payloadLen < packetLen) :
+    checkPacketLen maxWord packetLen payloadLen =
+      .error (.trailingBytes (yla1HeaderBytes + payloadLen) packetLen) := by
+  unfold checkPacketLen
+  have hnot1 : ¬ maxWord < yla1HeaderBytes + payloadLen := by omega
+  have hnot2 : ¬ packetLen < yla1HeaderBytes + payloadLen := by omega
+  simp [hnot1, hnot2, hlong]
+
+/-- 未溢出且包长恰好等于声明总长时返回总长。 -/
+theorem checkPacketLen_ok (maxWord packetLen payloadLen : Nat)
+    (hmax : yla1HeaderBytes + payloadLen ≤ maxWord)
+    (heq : packetLen = yla1HeaderBytes + payloadLen) :
+    checkPacketLen maxWord packetLen payloadLen =
+      .ok (yla1HeaderBytes + payloadLen) := by
+  unfold checkPacketLen
+  have hnot1 : ¬ maxWord < yla1HeaderBytes + payloadLen := by omega
+  have hnot2 : ¬ packetLen < yla1HeaderBytes + payloadLen := by omega
+  have hnot3 : ¬ yla1HeaderBytes + payloadLen < packetLen := by omega
+  simp [hnot1, hnot2, hnot3]
+
+/-- 长度校验成功当且仅当无溢出、包长恰为 `26 + payload_len` 且返回该总长。 -/
+theorem checkPacketLen_ok_iff (maxWord packetLen payloadLen total : Nat) :
+    checkPacketLen maxWord packetLen payloadLen = .ok total ↔
+      yla1HeaderBytes + payloadLen ≤ maxWord ∧
+        packetLen = yla1HeaderBytes + payloadLen ∧
+        total = yla1HeaderBytes + payloadLen := by
+  constructor
+  · intro h
+    unfold checkPacketLen at h
+    by_cases hmax : maxWord < yla1HeaderBytes + payloadLen
+    · simp [hmax] at h
+    · by_cases hshort : packetLen < yla1HeaderBytes + payloadLen
+      · simp [hmax, hshort] at h
+      · by_cases hlong : yla1HeaderBytes + payloadLen < packetLen
+        · simp [hmax, hshort, hlong] at h
+        · have hpacket : packetLen = yla1HeaderBytes + payloadLen := by omega
+          have hle : yla1HeaderBytes + payloadLen ≤ maxWord := by omega
+          simp only [hmax, hshort, hlong, ↓reduceIte, Except.ok.injEq] at h
+          exact ⟨hle, hpacket, h.symm⟩
+  · intro h
+    rcases h with ⟨hmax, hpacket, htotal⟩
+    subst htotal
+    exact checkPacketLen_ok maxWord packetLen payloadLen hmax hpacket
+
+/-- 完整数据包校验模型：头部字段顺序 → 长度 → CRC。 -/
+def validatePacket (maxWord : Nat) (cfg : WireConfig) (expectedFormat packetLen actualCrc : Nat)
+    (h : WireHeader) : Except WireError Nat :=
+  match validateHeader cfg expectedFormat h with
+  | some e => .error e
+  | none =>
+      match checkPacketLen maxWord packetLen h.payloadLen with
+      | .error e => .error e
+      | .ok total =>
+          match checkCrc h.crc actualCrc with
+          | some e => .error e
+          | none => .ok total
+
+/-- 魔数错误仍然先于长度与 CRC 返回。 -/
+theorem validatePacket_magic_priority (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (h : WireHeader)
+    (hm : h.magic ≠ yla1Magic) :
+    validatePacket maxWord cfg expectedFormat packetLen actualCrc h =
+      .error .badMagic := by
+  unfold validatePacket
+  rw [validateHeader_bad_magic cfg expectedFormat h hm]
+
+/-- 魔数合法时，版本错误先于格式、保留字节、配置、长度与 CRC。 -/
+theorem validatePacket_version_priority (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (h : WireHeader)
+    (hm : h.magic = yla1Magic) (hv : h.version ≠ 1) :
+    validatePacket maxWord cfg expectedFormat packetLen actualCrc h =
+      .error (.badVersion h.version) := by
+  unfold validatePacket
+  rw [validateHeader_bad_version cfg expectedFormat h hm hv]
+
+/-- 魔数与版本合法时，格式错误先于其余校验。 -/
+theorem validatePacket_format_priority (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (h : WireHeader)
+    (hm : h.magic = yla1Magic) (hv : h.version = 1)
+    (hf : h.format ≠ expectedFormat) :
+    validatePacket maxWord cfg expectedFormat packetLen actualCrc h =
+      .error (.badFormat h.format) := by
+  unfold validatePacket
+  rw [validateHeader_bad_format cfg expectedFormat h hm hv hf]
+
+/-- 前三项合法时，保留字节错误先于配置、长度与 CRC。 -/
+theorem validatePacket_reserved_priority (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (h : WireHeader)
+    (hm : h.magic = yla1Magic) (hv : h.version = 1)
+    (hf : h.format = expectedFormat) (hr : h.reserved ≠ 0) :
+    validatePacket maxWord cfg expectedFormat packetLen actualCrc h =
+      .error (.badReserved h.reserved) := by
+  unfold validatePacket
+  rw [validateHeader_bad_reserved cfg expectedFormat h hm hv hf hr]
+
+/-- 前四项合法时，配置不一致先于长度与 CRC。 -/
+theorem validatePacket_config_priority (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (h : WireHeader)
+    (hm : h.magic = yla1Magic) (hv : h.version = 1)
+    (hf : h.format = expectedFormat) (hr : h.reserved = 0)
+    (hc : ¬ (h.channels = cfg.channels ∧ h.sampleRate = cfg.sampleRate ∧
+      h.samplesPerChannel = cfg.samplesPerChannel)) :
+    validatePacket maxWord cfg expectedFormat packetLen actualCrc h =
+      .error .configMismatch := by
+  unfold validatePacket
+  rw [validateHeader_bad_config cfg expectedFormat h hm hv hf hr hc]
+
+/-- 头部全合法时，长度截断（含溢出）先于 CRC 返回。 -/
+theorem validatePacket_truncated_priority (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (h : WireHeader) (e : WireError)
+    (hok : validateHeader cfg expectedFormat h = none)
+    (hlen : checkPacketLen maxWord packetLen h.payloadLen = .error e) :
+    validatePacket maxWord cfg expectedFormat packetLen actualCrc h = .error e := by
+  unfold validatePacket
+  rw [hok]
+  simp [hlen]
+
+/-- 头部全合法时，尾随字节错误先于 CRC 返回。 -/
+theorem validatePacket_trailing_priority (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (h : WireHeader)
+    (hok : validateHeader cfg expectedFormat h = none)
+    (hlong : yla1HeaderBytes + h.payloadLen ≤ maxWord ∧
+      yla1HeaderBytes + h.payloadLen < packetLen) :
+    validatePacket maxWord cfg expectedFormat packetLen actualCrc h =
+      .error (.trailingBytes (yla1HeaderBytes + h.payloadLen) packetLen) := by
+  unfold validatePacket
+  rw [hok]
+  rw [checkPacketLen_long_trailing maxWord packetLen h.payloadLen hlong.1 hlong.2]
+
+/-- 头部与长度都合法但 CRC 不匹配时，返回带期望/实际值的 `BadCrc`。 -/
+theorem validatePacket_bad_crc (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (h : WireHeader)
+    (hok : validateHeader cfg expectedFormat h = none)
+    (hl : checkPacketLen maxWord packetLen h.payloadLen =
+      .ok (yla1HeaderBytes + h.payloadLen))
+    (hcrc : h.crc ≠ actualCrc) :
+    validatePacket maxWord cfg expectedFormat packetLen actualCrc h =
+      .error (.badCrc h.crc actualCrc) := by
+  unfold validatePacket
+  rw [hok, hl]
+  unfold checkCrc
+  simp [hcrc]
+
+/-- 全部校验通过时返回 `26 + payload_len`。 -/
+theorem validatePacket_ok_of_all (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (h : WireHeader)
+    (hok : validateHeader cfg expectedFormat h = none)
+    (hpacket : packetLen = yla1HeaderBytes + h.payloadLen)
+    (hmax : yla1HeaderBytes + h.payloadLen ≤ maxWord)
+    (hcrc : h.crc = actualCrc) :
+    validatePacket maxWord cfg expectedFormat packetLen actualCrc h =
+      .ok (yla1HeaderBytes + h.payloadLen) := by
+  unfold validatePacket
+  rw [hok]
+  rw [checkPacketLen_ok maxWord packetLen h.payloadLen hmax hpacket]
+  unfold checkCrc
+  simp [hcrc]
+
+/-- 完整校验成功当且仅当头部五项、长度、CRC 全部合法且返回声明总长。 -/
+theorem validatePacket_ok_iff (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc total : Nat) (h : WireHeader) :
+    validatePacket maxWord cfg expectedFormat packetLen actualCrc h = .ok total ↔
+      h.magic = yla1Magic ∧ h.version = 1 ∧ h.format = expectedFormat ∧
+        h.reserved = 0 ∧ h.channels = cfg.channels ∧
+        h.sampleRate = cfg.sampleRate ∧
+        h.samplesPerChannel = cfg.samplesPerChannel ∧
+        yla1HeaderBytes + h.payloadLen ≤ maxWord ∧
+        packetLen = yla1HeaderBytes + h.payloadLen ∧
+        h.crc = actualCrc ∧
+        total = yla1HeaderBytes + h.payloadLen := by
+  constructor
+  · intro hmain
+    unfold validatePacket at hmain
+    cases hh : validateHeader cfg expectedFormat h with
+    | some e => simp [hh] at hmain
+    | none =>
+        cases hl : checkPacketLen maxWord packetLen h.payloadLen with
+        | error e => simp [hh, hl] at hmain
+        | ok got =>
+            cases hc : checkCrc h.crc actualCrc with
+            | some e => simp [hh, hl, hc] at hmain
+            | none =>
+                have hgot : got = total := by
+                  simpa [hh, hl, hc] using hmain
+                have hhok := (validateHeader_none_iff cfg expectedFormat h).mp hh
+                have hlok :=
+                  (checkPacketLen_ok_iff maxWord packetLen h.payloadLen got).mp hl
+                have hcok := (checkCrc_none_iff h.crc actualCrc).mp hc
+                rcases hhok with ⟨hm, hver, hf, hr, hc1, hc2, hc3⟩
+                rcases hlok with ⟨hmax, hpacket, htotal'⟩
+                refine ⟨hm, hver, hf, hr, hc1, hc2, hc3, hmax, hpacket, hcok, ?_⟩
+                omega
+  · intro hall
+    rcases hall with ⟨hm, hver, hf, hr, hc1, hc2, hc3, hmax, hpacket, hcrc, htotal⟩
+    have hok : validateHeader cfg expectedFormat h = none :=
+      (validateHeader_none_iff cfg expectedFormat h).mpr ⟨hm, hver, hf, hr, hc1, hc2, hc3⟩
+    rw [htotal]
+    exact validatePacket_ok_of_all maxWord cfg expectedFormat packetLen actualCrc h
+      hok hpacket hmax hcrc
+
+/-- `read_header` + 完整校验的串联模型：长度预检 → 字段抽取 → 字段校验 → 长度 → CRC。 -/
+def parseAndValidate (maxWord : Nat) (cfg : WireConfig) (expectedFormat packetLen actualCrc : Nat)
+    (bytes : List Nat) : Except WireError (WireHeader × Nat) :=
+  match parseWireHeader bytes with
+  | .error e => .error e
+  | .ok hdr =>
+      match validatePacket maxWord cfg expectedFormat packetLen actualCrc hdr with
+      | .error e => .error e
+      | .ok total => .ok (hdr, total)
+
+/-- 输入不足 26 字节时，长度预检先于任何字段校验，精确返回 `Truncated 26 len`。 -/
+theorem parseAndValidate_short_truncated (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (bytes : List Nat)
+    (h : bytes.length < yla1HeaderBytes) :
+    parseAndValidate maxWord cfg expectedFormat packetLen actualCrc bytes =
+      .error (.truncated yla1HeaderBytes bytes.length) := by
+  unfold parseAndValidate
+  rw [parseWireHeader_error_of_short bytes h]
+
+/-- 串联校验成功当且仅当头部解析成功且完整校验成功。 -/
+theorem parseAndValidate_isOk_iff (maxWord : Nat) (cfg : WireConfig)
+    (expectedFormat packetLen actualCrc : Nat) (bytes : List Nat) :
+    (∃ result, parseAndValidate maxWord cfg expectedFormat packetLen actualCrc bytes =
+        .ok result) ↔
+      ∃ hdr total, parseWireHeader bytes = .ok hdr ∧
+        validatePacket maxWord cfg expectedFormat packetLen actualCrc hdr = .ok total := by
+  unfold parseAndValidate
+  cases hp : parseWireHeader bytes with
+  | error e => simp
+  | ok hdr =>
+      cases hv : validatePacket maxWord cfg expectedFormat packetLen actualCrc hdr with
+      | error e => simp [hv]
+      | ok total => simp [hv]
+
 end Yue
