@@ -1,0 +1,62 @@
+# 语音池规范（VOICE）
+
+本文规定 `yue-voice` 的离散状态与不变量：活跃上限、严格更低优先级抢占、虚拟化、
+`active_ids_into` 零分配查询，以及 Lean 模型 `Yue/Voice.lean` 的证明边界。
+
+## 1. 模型
+
+- `VoiceState`：`Active`（正在渲染）、`Virtual`（不渲染但保留位置）、`Stopped`。
+- `Voice { id: u32, priority: u8, state: VoiceState, frames: u64 }`：`priority` 越大越重要，
+  `id` 由 `Pool` 单调分配（`next_id` 从 1 开始）。
+- `Pool { max_active, voices, next_id }`：`Pool::new(max_active)` 把 0 钳到 1。
+
+## 2. 操作语义
+
+- `start(priority, frames)`：
+  1. 若 `active() < max_active`：追加一条 `Active` 语音，返回 `Started(id)`。
+  2. 否则，在 `Active` 且 `priority < 新 priority` 的语音中选 `(priority, id)` 字典序最小者；
+     找到则把 victim 标为 `Stopped`，追加新的 `Active` 语音，返回 `Stolen { id, victim }`。
+  3. 否则追加一条 `Virtual` 语音，返回 `Virtualized(id)`（同优先级与更高优先级都不会被抢占）。
+- `stop(id)`：把命中的语音标为 `Stopped`；未命中返回 `false`。
+- `revive(id)`：仅当有空位且目标为 `Virtual` 时改回 `Active` 并返回 `true`。
+- `active_ids()`：分配一个 `Vec<u32>`，返回活跃 id 升序列表（离线/控制路径）。
+- `active_ids_into(out)`：零堆分配版本，按存储顺序（未发生 32 位 id 回绕时即升序）
+  写入活跃 id；先检查容量，不足时返回 `Err(needed)` 且不修改 `out`。
+
+## 3. 不变量
+
+1. 任意成功操作后 `active() ≤ max_active`。
+2. 已有语音 id 唯一，且都小于 `next_id`（在 `next_id` 不发生 32 位回绕的前提下）。
+3. 抢占只发生在池满且存在严格更低优先级活跃语音时；victim 是 `(priority, id)` 最小者。
+4. 被抢占的 victim 在新状态中为 `Stopped`；新语音为 `Active`，活跃数保持 `max_active`。
+5. 池满且不存在更低优先级时，新语音一定被虚拟化，不改变已有语音状态。
+6. `active_ids_into` 失败时不写 `out`；成功写入数量等于 `active()`。
+
+## 4. Lean 模型 `Yue/Voice.lean`
+
+模型把 `pool.voices` 抽象为 `List Voice`，用 `activeCount`（逐项 `Active` 计 1）表示活跃数，
+用 `List.Nodup (vs.map Voice.id)` 表示 id 唯一、`∀ v ∈ vs, v.id < nextId` 表示 id 新鲜；
+`pickVictim` 与 `start` 按与 Rust 相同的分支与键比较递归定义。共 29 条定理：
+
+- 计数与标记：`activeCount_append_active`、`activeCount_append_virtual`、
+  `activeCount_markStopped_le`、`activeCount_markStopped_of_mem_active`；
+- id 与标记辅助：`bool_eq_false_of_not_true`、`markStoppedVoice_id`、`markStopped_ids`、
+  `idsUnique_markStopped`、`markStopped_eq_self`；
+- 抢占选择：`eligibleBool_eq_true_iff`、`keyLeBool_eq_true_iff`、`keyLe_trans`、`keyLe_total`、
+  `pickVictim_mem`、`pickVictim_eligible`、`pickVictim_none_all`、
+  `pickVictim_eq_none_of_no_eligible`、`pickVictim_min`；
+- `start` 语义：`start_started_of_slot`、`start_active_le`、`start_stolen_victim`、
+  `start_virtualized_no_lower`、`start_full_no_lower_virtualizes`；
+- id 不变量：`idsFresh_snoc`、`idsUnique_append_fresh`、`idsFresh_markStopped`、
+  `start_idsUnique`、`start_idsFresh`；
+- 合成：`start_invariants`（容量、id 唯一、id 新鲜同时保持）。
+
+**没有证明**：`Vec` 分配/容量与 Rust `u8`/`u32`/`u64` 溢出、`next_id` 的 32 位回绕、
+`stop`/`revive` 的完整状态机精化、线程安全、渲染行为、优先级调度公平性或音频听感。
+
+## 5. 测试覆盖
+
+- `crates/yue-voice/src/lib.rs` 单测（7 个，含 `active_ids_into` 成功/容量不足不改缓冲）。
+- `crates/yue-conformance/tests/voice_event.rs`（3 个）：100 组 × 500 次随机操作检查活跃上限、
+  抢占只在严格更低优先级且 victim 为 `(priority, id)` 最小者、虚拟化时无低优先级可抢占、
+  `active_ids_into` 与 `active_ids` 一致及容量不足不改写；另有事件状态机随机不变量。
