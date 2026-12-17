@@ -7,7 +7,7 @@ cd proofs
 lake build          # 首次会下载 Lean 4.36.0
 ```
 
-当前 18 个模块、261 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
+当前 18 个模块、287 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
 
 ## 目录
 
@@ -19,7 +19,7 @@ proofs/
 └── Yue/
     ├── Basic.lean      # ONE、absLe、clip、求和界
     ├── Fixed.lean      # Q31 饱和加边界/非结合性与 gainQ 单位元/零元/值域（11 条）
-    ├── Acc.lean        # mix 实际 i64 累加器安全模型：gainQ 未削波商、64 路求和余量（8 条）
+    ├── Acc.lean        # mix 实际 i64 累加器安全模型、输出界与 mix_into 校验/写入模型（34 条）
     ├── Mix.lean        # satAdd、busSum
     ├── State.lean      # 4 状态 × 3 命令
     ├── Doctor.lean     # 诊断扫描
@@ -85,6 +85,9 @@ proofs/
 25. **`omega` 看不见 `ONE` 的正性，Int 除法用 `Int.add_mul_ediv_right`**：`ONE` 是 `def` 不是字面量，`omega` 不会自动知道 `0 < ONE`；凡是要在 `satAdd_eq_one_of_ge` 里由 `ONE ≤ a + b` 推出 `¬ a + b < -ONE`，先放 `have hpos : (0 : Int) < ONE := one_pos`，或 `unfold ONE` 展开成数字。满幅分支不要硬 `simp` 展开成嵌套 `if`，得到 `x = ONE` / `x = -ONE` 后直接 `rw` 再加 `clip_one` / `clip_neg_one` 最稳。`Int` 的 `/` 是向下取整；证 `((a * ONE + HALF) / ONE = a)` 时先把分子改成 `HALF + a * ONE`，用 `Int.add_mul_ediv_right HALF a hONE_ne_zero` 拆成 `HALF / ONE + a`，再用 `decide` 化掉 `HALF / ONE = 0`，避免自己找 `Int.ediv` 的整除引理。
 
 26. **乘法区间界用 `Int.mul_le_mul_of_nonpos_left/right` 分符号讨论，`Nat` 提升用 `Int.natCast_add`**：证 `absLe_mul` 时不能直接让 `omega` 猜 `a*b` 的界，先按 `0 ≤ b` / `b ≤ 0` 分支，用 `Int.mul_le_mul_of_nonneg_right`、`Int.mul_le_mul_of_nonpos_left/right` 一步步放缩，最后用 `Int.neg_mul`/`Int.mul_neg` 对齐符号；`Int` 的除法界用 `Int.le_ediv_iff_mul_le` 与 `Int.ediv_le_iff_le_mul`（配合 `one_pos`）。`List.length_cons` 转成 `Int` 时不能写 `Nat.cast_add`（core 里没有），用 `show ... ((xs.length + 1 : Nat) : Int) * ONE` 再 `rw [Int.natCast_add, Int.natCast_one, Int.add_mul, Int.one_mul, Int.add_comm]`。另外 `absLe_mul` 不需要 `0 ≤ B` 的假设，留着会报 `unusedVariables` 警告，直接删掉参数。
+
+
+27. **自定义谓词做 `decide` 要先展开成可判定表达式；`decide_eq_true_eq` 不是 `Iff`**：`absLe` 是自定义 `def`，直接 `decide (absLe x b)` 找不到 `Decidable` 实例，写成 `decide (-b ≤ x ∧ x ≤ b)`；把布尔等式转成命题等价用 `decide_eq_true_iff`（`decide_eq_true_eq` 是命题等式，`exact` 到 `↔` 目标会卡在类型类）。`by_cases h : b = true` 的负分支不要用 `cases b <;> simp_all` 硬猜，直接 `cases h' : b`，`true` 分支用 `absurd h' h` 得到 `b = false`；`List.getElem? = some x` 的成员证明用 `List.mem_of_getElem?`。校验/写入类证明先按布尔条件三分支（`prevOk`/`absLeB`/`samplesOk`），每个分支用对应的 `validateFrom_*` 等式重写，避免 `simp` 把 `¬ b = true` 留成难消的条件。
 
 ## 加新定理的流程
 
