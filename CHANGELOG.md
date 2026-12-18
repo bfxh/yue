@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- `yue-resample` 质量档位与 WAV 重采样 CLI（2026-12-18）：新增 `ResampleQuality`（`Draft`/`Standard`/`High`/`Ultra`）、`Resampler::plan_quality`、`quality_work_samples`、`with_quality`，仅按档位缩放默认抽头数（`Standard` 与 `new` 逐样本一致，封顶 128）；新增 `yue resample <in.wav> <out.wav> --rate N [--quality ...] [--half-len N]`，支持单声道/立体声、4096 帧分块流式处理与 `flush`，校验参数冲突、未知选项和超相位比例。新增 3 个 `yue-resample` 单元测试与 3 个 CLI 端到端测试。
+
 ### 修复
 
 - `yue-resample`：先在 `u128` 上判断下一个中心是否就绪，再转为 `u64`；从已就绪窗口的右端回推抽头位置。修正长流接近 `u64::MAX` 时的中间加法溢出、错误样本及输出已写入后误报 `PositionOverflow`。不改变 API 或正常区间的结果。

@@ -72,6 +72,7 @@ cargo fmt --all --check
 
 # 命令行
 cargo run -p yue-cli -- render /tmp/tone.wav --rate 48000 --freq 440 --secs 1.0 --amp 0.5
+cargo run -p yue-cli -- resample /tmp/tone.wav /tmp/tone-24k.wav --rate 24000 --quality high
 cargo run -p yue-cli -- info /tmp/tone.wav
 cargo run -p yue-cli -- hash /tmp/tone.wav
 cargo run -p yue-cli -- doctor

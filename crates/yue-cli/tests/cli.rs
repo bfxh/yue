@@ -94,6 +94,177 @@ fn render_rejects_oversized_or_invalid_inputs() {
 }
 
 #[test]
+fn resample_wav_preserves_stereo_and_scales_quality() {
+    let input = tmp("resample-stereo-in.wav");
+    let output = tmp("resample-stereo-out.wav");
+    let frames = 9000usize;
+    let mut samples = Vec::with_capacity(frames * 2);
+    for i in 0..frames {
+        let t = i as f64 / 16_000.0;
+        let left = ((std::f64::consts::TAU * 440.0 * t).sin() * 9000.0).round() as i16;
+        let right = ((std::f64::consts::TAU * 880.0 * t).sin() * 6000.0).round() as i16;
+        samples.push(left);
+        samples.push(right);
+    }
+    yue_codec::write_wav(
+        &input,
+        &yue_codec::Wav {
+            sample_rate: 16_000,
+            channels: 2,
+            samples,
+        },
+    )
+    .unwrap();
+
+    let out = run(&[
+        "resample",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        "--rate",
+        "12000",
+        "--quality",
+        "high",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let printed = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        printed.contains("rate=12000 channels=2 frames=6750 half_len=64 taps=129 quality=high"),
+        "{printed}"
+    );
+    let wav = yue_codec::read_wav(&output).unwrap();
+    assert_eq!(wav.sample_rate, 12_000);
+    assert_eq!(wav.channels, 2);
+    assert_eq!(wav.frames(), 6750);
+    let left_rms: f64 = wav
+        .samples
+        .iter()
+        .step_by(2)
+        .skip(128)
+        .map(|&x| f64::from(x).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    let right_rms: f64 = wav
+        .samples
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .skip(128)
+        .map(|&x| f64::from(x).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    assert!(left_rms > 1_000.0, "left rms {left_rms}");
+    assert!(right_rms > 1_000.0, "right rms {right_rms}");
+    assert!(left_rms > right_rms);
+
+    let out = run(&[
+        "resample",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        "--rate",
+        "12000",
+        "--half-len",
+        "8",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let printed = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        printed.contains("frames=6750 half_len=8 taps=17 quality=custom"),
+        "{printed}"
+    );
+    let custom = yue_codec::read_wav(&output).unwrap();
+    assert_eq!(custom.frames(), 6750);
+    let _ = fs::remove_file(input);
+    let _ = fs::remove_file(output);
+}
+
+#[test]
+fn resample_cli_matches_single_block_library_output() {
+    let input = tmp("resample-chunk-in.wav");
+    let output = tmp("resample-chunk-out.wav");
+    let source_rate = 44_100u32;
+    let target_rate = 48_000u32;
+    let frames = 10_000usize;
+    let samples: Vec<i16> = (0..frames)
+        .map(|i| (((i * 37) % 2001) as i32 - 1000) as i16)
+        .collect();
+    yue_codec::write_wav(
+        &input,
+        &yue_codec::Wav {
+            sample_rate: source_rate,
+            channels: 1,
+            samples: samples.clone(),
+        },
+    )
+    .unwrap();
+    let out = run(&[
+        "resample",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        "--rate",
+        &target_rate.to_string(),
+        "--quality",
+        "standard",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+
+    let mut resampler = yue_resample::Resampler::new(target_rate, source_rate).unwrap();
+    let input_q: Vec<i32> = samples.iter().map(|&x| i32::from(x) << 15).collect();
+    let cap = resampler.output_capacity(input_q.len()).unwrap();
+    let mut expected_q = vec![0i32; cap];
+    let n = resampler.process_into(&input_q, &mut expected_q).unwrap();
+    expected_q.truncate(n);
+    let total = ((frames as u128 * u128::from(resampler.up()))
+        .div_ceil(u128::from(resampler.down()))) as usize;
+    let mut tail = vec![0i32; total - expected_q.len()];
+    let m = resampler.flush_into(&mut tail).unwrap();
+    expected_q.extend_from_slice(&tail[..m]);
+    let expected: Vec<i16> = expected_q
+        .iter()
+        .map(|&x| ((i64::from(x) + 16_384) >> 15).clamp(-32_768, 32_767) as i16)
+        .collect();
+
+    let wav = yue_codec::read_wav(&output).unwrap();
+    assert_eq!(wav.sample_rate, target_rate);
+    assert_eq!(wav.channels, 1);
+    assert_eq!(wav.samples, expected);
+    let _ = fs::remove_file(input);
+    let _ = fs::remove_file(output);
+}
+
+#[test]
+fn resample_cli_rejects_bad_options_without_panicking() {
+    let input = tmp("resample-bad-in.wav");
+    let output = tmp("resample-bad-out.wav");
+    let wav = yue_codec::Wav {
+        sample_rate: 48_000,
+        channels: 1,
+        samples: vec![0; 64],
+    };
+    yue_codec::write_wav(&input, &wav).unwrap();
+    let input = input.to_str().unwrap();
+    let output = output.to_str().unwrap();
+    for extra in [
+        &[][..],
+        &["--rate", "0"][..],
+        &["--rate", "abc"][..],
+        &["--rate", "24000", "--quality", "max"][..],
+        &["--rate", "24000", "--quality", "high", "--half-len", "16"][..],
+        &["--rate", "24000", "--half-len", "0"][..],
+        &["--rate", "24000", "--bogus", "1"][..],
+        &["--rate", "48001"][..],
+    ] {
+        let mut args = vec!["resample", input, output];
+        args.extend_from_slice(extra);
+        let out = run(&args);
+        assert_eq!(out.status.code(), Some(1), "args {extra:?}: {out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(!stderr.contains("panicked"), "args {extra:?}: {stderr}");
+        assert!(!stderr.is_empty(), "args {extra:?}");
+    }
+    let _ = fs::remove_file(output);
+}
+
+#[test]
 fn doctor_finds_first_bad_hop() {
     let out = run(&["doctor"]);
     assert!(out.status.success());

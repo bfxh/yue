@@ -157,6 +157,49 @@ fn default_half(up: u32, down: u32) -> usize {
     half as usize
 }
 
+/// 重采样抽头质量档位。
+///
+/// 档位只改变默认单边抽头数 `half_len`（从而改变系数表大小、CPU 开销与滤波质量），
+/// 不改变比例、输出时间轴、输出样本数或流式语义。`Standard` 与 [`Resampler::new`]
+/// 完全一致。达到 [`MAX_HALF_LEN`] 封顶后，相邻高档位可能得到相同的实际抽头数，
+/// 以 [`Resampler::half_len`] 为准。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResampleQuality {
+    /// 默认抽头数的一半（至少 1），适合预览或低开销场景。
+    Draft,
+    /// 默认构造器的抽头数，与 [`Resampler::new`] 相同。
+    Standard,
+    /// 默认抽头数的 2 倍（封顶 [`MAX_HALF_LEN`]）。
+    High,
+    /// 默认抽头数的 4 倍（封顶 [`MAX_HALF_LEN`]）。
+    Ultra,
+}
+
+impl ResampleQuality {
+    /// 档位的稳定小写名称，供命令行与报告使用。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Standard => "standard",
+            Self::High => "high",
+            Self::Ultra => "ultra",
+        }
+    }
+
+    /// 解析档位名称（`draft` / `standard` / `high` / `ultra`，区分大小写）。
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "draft" => Some(Self::Draft),
+            "standard" => Some(Self::Standard),
+            "high" => Some(Self::High),
+            "ultra" => Some(Self::Ultra),
+            _ => None,
+        }
+    }
+}
+
 /// 预计算系数的有理速率多相 FIR 重采样器。
 #[derive(Clone, Debug)]
 pub struct Resampler {
@@ -172,7 +215,7 @@ pub struct Resampler {
     flushed: bool,
 }
 
-fn validate_default_plan(up: u32, down: u32) -> Result<(u32, u32, usize), ResampleError> {
+fn reduced_ratio(up: u32, down: u32) -> Result<(u32, u32), ResampleError> {
     if up == 0 || down == 0 {
         return Err(ResampleError::ZeroRatio);
     }
@@ -182,17 +225,36 @@ fn validate_default_plan(up: u32, down: u32) -> Result<(u32, u32, usize), Resamp
     if u > MAX_PHASES {
         return Err(ResampleError::RatioTooLarge { up: u, down: d });
     }
-    let half = default_half(u, d);
+    Ok((u, d))
+}
+
+fn validate_count(up: u32, half: usize) -> Result<(usize, usize), ResampleError> {
     let taps = half
         .checked_mul(2)
         .and_then(|x| x.checked_add(1))
         .ok_or(ResampleError::PositionOverflow)?;
-    let count = (u as usize)
+    let count = (up as usize)
         .checked_mul(taps)
         .ok_or(ResampleError::PositionOverflow)?;
     if count > MAX_COEFFICIENTS {
         return Err(ResampleError::CoefficientsTooLarge { count });
     }
+    Ok((taps, count))
+}
+
+fn quality_half(base: usize, quality: ResampleQuality) -> usize {
+    match quality {
+        ResampleQuality::Draft => (base / 2).max(1),
+        ResampleQuality::Standard => base,
+        ResampleQuality::High => base.saturating_mul(2).min(MAX_HALF_LEN),
+        ResampleQuality::Ultra => base.saturating_mul(4).min(MAX_HALF_LEN),
+    }
+}
+
+fn validate_default_plan(up: u32, down: u32) -> Result<(u32, u32, usize), ResampleError> {
+    let (u, d) = reduced_ratio(up, down)?;
+    let half = default_half(u, d);
+    validate_count(u, half)?;
     Ok((u, d, half))
 }
 
@@ -207,20 +269,50 @@ impl Resampler {
         validate_default_plan(up, down)
     }
 
+    /// 按质量档位校验抽头配置，返回约分后的 `(up, down, half_len)`，不分配系数表。
+    ///
+    /// `Standard` 与 [`Resampler::plan_default`] 返回完全相同的三元组。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Resampler::plan_default`]。
+    pub fn plan_quality(
+        up: u32,
+        down: u32,
+        quality: ResampleQuality,
+    ) -> Result<(u32, u32, usize), ResampleError> {
+        let (u, d, base) = validate_default_plan(up, down)?;
+        let half = quality_half(base, quality);
+        validate_count(u, half)?;
+        Ok((u, d, half))
+    }
+
     /// 默认配置下系数表与环形历史缓冲合计占用的 `i32` 样本数（不分配）。
     ///
     /// # Errors
     ///
     /// 同 [`Resampler::plan_default`]。
     pub fn default_work_samples(up: u32, down: u32) -> Result<usize, ResampleError> {
-        let (u, _, half) = validate_default_plan(up, down)?;
-        let taps = half
-            .checked_mul(2)
-            .and_then(|x| x.checked_add(1))
-            .ok_or(ResampleError::PositionOverflow)?;
-        let coeffs = (u as usize)
-            .checked_mul(taps)
-            .ok_or(ResampleError::PositionOverflow)?;
+        let (u, _d, half) = validate_default_plan(up, down)?;
+        Self::work_samples_for(u, half)
+    }
+
+    /// 指定质量档位下系数表与环形历史缓冲合计占用的 `i32` 样本数（不分配）。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Resampler::plan_default`]。
+    pub fn quality_work_samples(
+        up: u32,
+        down: u32,
+        quality: ResampleQuality,
+    ) -> Result<usize, ResampleError> {
+        let (u, _d, half) = Self::plan_quality(up, down, quality)?;
+        Self::work_samples_for(u, half)
+    }
+
+    fn work_samples_for(up: u32, half: usize) -> Result<usize, ResampleError> {
+        let (taps, coeffs) = validate_count(up, half)?;
         coeffs
             .checked_add(taps)
             .ok_or(ResampleError::PositionOverflow)
@@ -236,21 +328,29 @@ impl Resampler {
         Self::with_half_len_reduced(u, d, half)
     }
 
+    /// 按质量档位构造重采样器。
+    ///
+    /// `Standard` 与 [`Resampler::new`] 的系数表与输出逐样本一致。
+    ///
+    /// # Errors
+    ///
+    /// 比例为 0、约分后 `up > MAX_PHASES`、系数表过大时返回 [`ResampleError`]。
+    pub fn with_quality(
+        up: u32,
+        down: u32,
+        quality: ResampleQuality,
+    ) -> Result<Self, ResampleError> {
+        let (u, d, half) = Self::plan_quality(up, down, quality)?;
+        Self::with_half_len_reduced(u, d, half)
+    }
+
     /// 指定单边抽头数构造（总抽头 `2*half_len+1`）。
     ///
     /// # Errors
     ///
     /// 同上；`half_len` 必须在 `1..=MAX_HALF_LEN`。
     pub fn with_half_len(up: u32, down: u32, half_len: usize) -> Result<Self, ResampleError> {
-        if up == 0 || down == 0 {
-            return Err(ResampleError::ZeroRatio);
-        }
-        let g = gcd(up, down);
-        let u = up / g;
-        let d = down / g;
-        if u > MAX_PHASES {
-            return Err(ResampleError::RatioTooLarge { up: u, down: d });
-        }
+        let (u, d) = reduced_ratio(up, down)?;
         if half_len == 0 || half_len > MAX_HALF_LEN {
             return Err(ResampleError::InvalidHalfLen(half_len));
         }
@@ -258,16 +358,7 @@ impl Resampler {
     }
 
     fn with_half_len_reduced(up: u32, down: u32, half: usize) -> Result<Self, ResampleError> {
-        let taps = half
-            .checked_mul(2)
-            .and_then(|x| x.checked_add(1))
-            .ok_or(ResampleError::PositionOverflow)?;
-        let count = (up as usize)
-            .checked_mul(taps)
-            .ok_or(ResampleError::PositionOverflow)?;
-        if count > MAX_COEFFICIENTS {
-            return Err(ResampleError::CoefficientsTooLarge { count });
-        }
+        let (taps, count) = validate_count(up, half)?;
         let cut = if up >= down {
             0.5
         } else {
@@ -936,5 +1027,100 @@ mod tests {
         assert!(out[..n].iter().all(|&x| (-ONE..=ONE).contains(&x)));
         assert!(tail[..m].iter().all(|&x| (-ONE..=ONE).contains(&x)));
         assert!(out[..n].iter().any(|&x| x != 0));
+    }
+
+    fn stream_all(mut r: Resampler, input: &[i32]) -> Vec<i32> {
+        let cap = r.output_capacity(input.len()).unwrap();
+        let mut out = vec![0; cap];
+        let n = r.process_into(input, &mut out).unwrap();
+        out.truncate(n);
+        let total =
+            ((input.len() as u128 * u128::from(r.up())).div_ceil(u128::from(r.down()))) as usize;
+        let remaining = total - out.len();
+        let mut tail = vec![0; remaining];
+        let m = r.flush_into(&mut tail).unwrap();
+        assert_eq!(m, remaining);
+        out.extend_from_slice(&tail[..m]);
+        assert_eq!(out.len(), total);
+        out
+    }
+
+    #[test]
+    fn quality_presets_scale_taps_and_keep_output_shape() {
+        let cases = [
+            (147u32, 160u32, [16usize, 32, 64, 128]),
+            (160, 147, [8, 16, 32, 64]),
+            (1, 2, [16, 32, 64, 128]),
+            (1, 24, [64, 128, 128, 128]),
+        ];
+        let qualities = [
+            ResampleQuality::Draft,
+            ResampleQuality::Standard,
+            ResampleQuality::High,
+            ResampleQuality::Ultra,
+        ];
+        for (up, down, expected) in cases {
+            let input = vec![ONE / 2; 64];
+            for (quality, want_half) in qualities.iter().zip(expected) {
+                let (u, d, half) = Resampler::plan_quality(up, down, *quality).unwrap();
+                assert_eq!((u, d), (up, down));
+                assert_eq!(half, want_half, "ratio {up}/{down} {quality:?}");
+                let r = Resampler::with_quality(up, down, *quality).unwrap();
+                assert_eq!(r.half_len(), half);
+                assert_eq!(r.taps(), 2 * half + 1);
+                let work = Resampler::quality_work_samples(up, down, *quality).unwrap();
+                assert_eq!(work, (u as usize) * r.taps() + r.taps());
+                let out = stream_all(r, &input);
+                let total = ((64u128 * u128::from(u)).div_ceil(u128::from(d))) as usize;
+                assert_eq!(out.len(), total);
+                assert!(out.iter().all(|&x| (-ONE..=ONE).contains(&x)));
+            }
+        }
+    }
+
+    #[test]
+    fn quality_standard_matches_default_constructor_exactly() {
+        let input = sine(0.03, 257);
+        for (up, down) in [(160u32, 147u32), (147, 160), (1, 2), (3, 7)] {
+            let default = stream_all(Resampler::new(up, down).unwrap(), &input);
+            let standard = stream_all(
+                Resampler::with_quality(up, down, ResampleQuality::Standard).unwrap(),
+                &input,
+            );
+            assert_eq!(default, standard, "ratio {up}/{down}");
+            assert_eq!(
+                Resampler::plan_quality(up, down, ResampleQuality::Standard),
+                Resampler::plan_default(up, down)
+            );
+            assert_eq!(
+                Resampler::quality_work_samples(up, down, ResampleQuality::Standard),
+                Resampler::default_work_samples(up, down)
+            );
+        }
+    }
+
+    #[test]
+    fn quality_names_roundtrip_and_invalid_plans_match_default() {
+        for q in [
+            ResampleQuality::Draft,
+            ResampleQuality::Standard,
+            ResampleQuality::High,
+            ResampleQuality::Ultra,
+        ] {
+            assert_eq!(ResampleQuality::parse(q.as_str()), Some(q));
+        }
+        assert_eq!(ResampleQuality::parse("High"), None);
+        assert_eq!(ResampleQuality::parse("max"), None);
+        for (up, down) in [(0, 1), (1, 0), (u32::MAX, 1)] {
+            assert_eq!(
+                Resampler::plan_quality(up, down, ResampleQuality::High),
+                Resampler::plan_default(up, down)
+            );
+            assert!(Resampler::with_quality(up, down, ResampleQuality::High).is_err());
+        }
+        assert_eq!(
+            Resampler::with_half_len(1, 1, 0).unwrap_err(),
+            ResampleError::InvalidHalfLen(0)
+        );
     }
 }

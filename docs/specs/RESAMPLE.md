@@ -15,6 +15,14 @@
   系数表 `up * (2*half_len+1) ≤ MAX_COEFFICIENTS = 1,048,576`。
 - 默认 `half_len = min(128, 16 * max(1, ceil(down/up)))`：下采样倍数越大，抽头越多以维持阻带；
   当 `down/up > 8` 时默认值被 128 封顶，阻带质量可能不足，调用方可显式指定 `with_half_len`（上限同样 128）。
+- 质量档位 `ResampleQuality` 只缩放默认抽头数，不改变比例、时间轴或输出样本数：
+  `Draft` 为默认的一半（至少 1），`Standard` 等于默认值（与 `new` 逐样本一致），
+  `High` 为默认的 2 倍，`Ultra` 为默认的 4 倍；后两者都封顶到 128。
+  对应接口为 `Resampler::plan_quality`、`quality_work_samples`、`with_quality`；
+  实际抽头数以 `Resampler::half_len()` 为准，档位名称可由 `ResampleQuality::parse/as_str` 互转。
+- 命令行 WAV 转换：`yue resample <in.wav> <out.wav> --rate N [--quality draft|standard|high|ultra] [--half-len N]`。
+  支持单声道/立体声，按 4096 帧分块调用流式接口并 `flush`，输出帧数为
+  `ceil(输入帧数 * 目标采样率 / 输入采样率)`；`--quality` 与 `--half-len` 互斥。
 
 ## 2. 系数设计（确定性、离线构造）
 
@@ -65,7 +73,7 @@
 
 ## 5. 测试覆盖
 
-`crates/yue-resample/src/lib.rs` 18 个单元测试：
+`crates/yue-resample/src/lib.rs` 21 个单元测试：
 
 - 比例校验/约分、`48000/44100 -> 160/147`、默认抽头与前瞻；
 - 各相位 Q31 系数和恰好为 `ONE`，零相位系数关于中心对称；
@@ -82,7 +90,11 @@
 - 最大抽头 128 与最大相位 2048 系数表仍归一化到 `ONE`；
 - 极端系数全部取 `ONE` 边界时累加/舍入/削波不溢出 `i128` 并饱和到合法 `i32` 范围；
 - 最大抽头 DC 增益仍为 `ONE`；
-- 在接近 `u64::MAX` 的常值前缀状态，最后有效抽头不回绕，下一未就绪中心不影响当前块；真正的计数溢出仍在预检时拒绝。
+- 在接近 `u64::MAX` 的常值前缀状态，最后有效抽头不回绕，下一未就绪中心不影响当前块；真正的计数溢出仍在预检时拒绝；
+- 四档质量缩放的抽头/工作集/输出总数与边界封顶、`Standard` 与 `new` 逐样本一致、档位名称解析与非法比例错误一致。
+
+`crates/yue-cli/tests/cli.rs` 新增 3 个端到端测试：立体声 16→12 kHz 分块、质量档位与 `--half-len` 输出校验；
+44.1→48 kHz 长输入 CLI 输出与库单块输出逐样本一致；非法参数、未知选项与超相位比例返回失败且不 panic。
 
 `crates/yue-conformance/tests/resample_stream.rs`（2 个测试）：固定种子随机化测试遍历 `up,down ∈ 1..=6`
 全部 36 组比例，随机抽头数、随机 Q31 输入和随机分块，验证分块输出与整块输出逐样本一致，

@@ -1,4 +1,4 @@
-//! `yue` 命令行：内容哈希、WAV 信息、正弦渲染、链路诊断演示、本地 CAS。
+//! `yue` 命令行：内容哈希、WAV 信息、正弦渲染、重采样、链路诊断演示、本地 CAS。
 
 #![forbid(unsafe_code)]
 
@@ -13,6 +13,7 @@ use yue_bank::{
 use yue_codec::{read_wav, write_wav, Wav};
 use yue_core::UnknownReason;
 use yue_doctor::{diagnose, explain, Hop};
+use yue_resample::{ResampleError, ResampleQuality, Resampler, MAX_HALF_LEN};
 
 fn usage() -> ExitCode {
     eprintln!(
@@ -21,6 +22,7 @@ fn usage() -> ExitCode {
          yue hash <file>\n  \
          yue info <file.wav>\n  \
          yue render <out.wav> [--rate N] [--freq HZ] [--secs S] [--amp A]\n  \
+         yue resample <in.wav> <out.wav> --rate N [--quality draft|standard|high|ultra] [--half-len N]\n  \
          yue doctor\n  \
          yue store put <root> <file>\n  \
          yue store get <root> <hash> <out>\n  \
@@ -195,6 +197,231 @@ fn cmd_render(path: &str, args: &[String]) -> ExitCode {
     match write_wav(path, &wav) {
         Ok(()) => {
             println!("wrote {path} frames={}", wav.frames());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("yue: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+const RESAMPLE_CHUNK_FRAMES: usize = 4096;
+
+struct ResampleArgs {
+    rate: u32,
+    quality: ResampleQuality,
+    half_len: Option<usize>,
+}
+
+fn parse_resample_args(args: &[String]) -> Result<ResampleArgs, String> {
+    let mut rate = None;
+    let mut quality = None;
+    let mut half_len = None;
+    let mut i = 0;
+    while i < args.len() {
+        let name = args[i].as_str();
+        if !matches!(name, "--rate" | "--quality" | "--half-len") {
+            return Err(format!("unknown option: {name}"));
+        }
+        let value = args
+            .get(i + 1)
+            .ok_or_else(|| format!("missing value for {name}"))?;
+        match name {
+            "--rate" => {
+                if rate.is_some() {
+                    return Err("duplicate --rate".to_string());
+                }
+                let parsed = value
+                    .parse::<u32>()
+                    .map_err(|_| "invalid --rate".to_string())?;
+                if parsed == 0 {
+                    return Err("rate must be greater than zero".to_string());
+                }
+                rate = Some(parsed);
+            }
+            "--quality" => {
+                if quality.is_some() {
+                    return Err("duplicate --quality".to_string());
+                }
+                let parsed = ResampleQuality::parse(value)
+                    .ok_or_else(|| format!("unknown quality: {value}"))?;
+                quality = Some(parsed);
+            }
+            "--half-len" => {
+                if half_len.is_some() {
+                    return Err("duplicate --half-len".to_string());
+                }
+                let parsed = value
+                    .parse::<usize>()
+                    .map_err(|_| "invalid --half-len".to_string())?;
+                if parsed == 0 || parsed > MAX_HALF_LEN {
+                    return Err(format!("half-len must be in 1..={MAX_HALF_LEN}"));
+                }
+                half_len = Some(parsed);
+            }
+            _ => unreachable!(),
+        }
+        i += 2;
+    }
+    if quality.is_some() && half_len.is_some() {
+        return Err("use either --quality or --half-len, not both".to_string());
+    }
+    let rate = rate.ok_or_else(|| "missing --rate".to_string())?;
+    Ok(ResampleArgs {
+        rate,
+        quality: quality.unwrap_or(ResampleQuality::Standard),
+        half_len,
+    })
+}
+
+fn pcm16_to_q31(x: i16) -> i32 {
+    i32::from(x) << 15
+}
+
+fn q31_to_pcm16(x: i32) -> i16 {
+    ((i64::from(x) + 16_384) >> 15).clamp(-32_768, 32_767) as i16
+}
+
+fn resample_wav(wav: &Wav, opts: &ResampleArgs) -> Result<(Wav, usize, usize), String> {
+    let channels = usize::from(wav.channels);
+    let frames = wav.frames();
+    if channels == 0 || wav.samples.len() != frames * channels {
+        return Err("ragged WAV sample buffer".to_string());
+    }
+    if wav.sample_rate == 0 {
+        return Err("input sample rate must be greater than zero".to_string());
+    }
+    let make = || -> Result<Resampler, ResampleError> {
+        if let Some(half_len) = opts.half_len {
+            Resampler::with_half_len(opts.rate, wav.sample_rate, half_len)
+        } else {
+            Resampler::with_quality(opts.rate, wav.sample_rate, opts.quality)
+        }
+    };
+    let mut resamplers = Vec::new();
+    resamplers
+        .try_reserve_exact(channels)
+        .map_err(|_| "out of memory".to_string())?;
+    for _ in 0..channels {
+        resamplers.push(make().map_err(|e| e.to_string())?);
+    }
+    let up = resamplers[0].up();
+    let down = resamplers[0].down();
+    let out_frames_u128 = (frames as u128 * u128::from(up)).div_ceil(u128::from(down));
+    let out_frames =
+        usize::try_from(out_frames_u128).map_err(|_| "output is too large".to_string())?;
+    let out_sample_count = out_frames
+        .checked_mul(channels)
+        .ok_or_else(|| "output is too large".to_string())?;
+    let mut out_samples = Vec::new();
+    out_samples
+        .try_reserve_exact(out_sample_count)
+        .map_err(|_| "out of memory".to_string())?;
+    out_samples.resize(out_sample_count, 0i16);
+
+    let max_chunk_frames = RESAMPLE_CHUNK_FRAMES.min(frames);
+    let out_capacity = if max_chunk_frames == 0 {
+        0
+    } else {
+        let cap = (max_chunk_frames as u128 * u128::from(up)).div_ceil(u128::from(down)) + 1;
+        usize::try_from(cap).map_err(|_| "output is too large".to_string())?
+    };
+    let mut in_q = Vec::new();
+    in_q.try_reserve_exact(max_chunk_frames)
+        .map_err(|_| "out of memory".to_string())?;
+    in_q.resize(max_chunk_frames, 0i32);
+    let mut out_q = Vec::new();
+    out_q
+        .try_reserve_exact(out_capacity)
+        .map_err(|_| "out of memory".to_string())?;
+    out_q.resize(out_capacity, 0i32);
+
+    let mut produced = Vec::new();
+    produced
+        .try_reserve_exact(channels)
+        .map_err(|_| "out of memory".to_string())?;
+    produced.resize(channels, 0usize);
+    let mut frame_start = 0usize;
+    while frame_start < frames {
+        let len = RESAMPLE_CHUNK_FRAMES.min(frames - frame_start);
+        for (c, resampler) in resamplers.iter_mut().enumerate() {
+            for (i, slot) in in_q[..len].iter_mut().enumerate() {
+                let src = (frame_start + i) * channels + c;
+                *slot = pcm16_to_q31(wav.samples[src]);
+            }
+            let capacity = resampler.output_capacity(len).map_err(|e| e.to_string())?;
+            if capacity > out_q.len() {
+                return Err("internal resample buffer bound exceeded".to_string());
+            }
+            let written = resampler
+                .process_into(&in_q[..len], &mut out_q[..capacity])
+                .map_err(|e| e.to_string())?;
+            if written != capacity {
+                return Err("internal resampler capacity mismatch".to_string());
+            }
+            let next = produced[c]
+                .checked_add(written)
+                .ok_or_else(|| "output index overflow".to_string())?;
+            for (k, &sample) in out_q[..written].iter().enumerate() {
+                let dst = (produced[c] + k) * channels + c;
+                out_samples[dst] = q31_to_pcm16(sample);
+            }
+            produced[c] = next;
+        }
+        frame_start += len;
+    }
+    for (c, resampler) in resamplers.iter_mut().enumerate() {
+        let remaining = out_frames
+            .checked_sub(produced[c])
+            .ok_or_else(|| "internal output length mismatch".to_string())?;
+        let mut tail = Vec::new();
+        tail.try_reserve_exact(remaining)
+            .map_err(|_| "out of memory".to_string())?;
+        tail.resize(remaining, 0i32);
+        let written = resampler.flush_into(&mut tail).map_err(|e| e.to_string())?;
+        if written != remaining {
+            return Err("internal flush length mismatch".to_string());
+        }
+        for (k, &sample) in tail[..written].iter().enumerate() {
+            let dst = (produced[c] + k) * channels + c;
+            out_samples[dst] = q31_to_pcm16(sample);
+        }
+    }
+    let half_len = resamplers[0].half_len();
+    let taps = resamplers[0].taps();
+    Ok((
+        Wav {
+            sample_rate: opts.rate,
+            channels: wav.channels,
+            samples: out_samples,
+        },
+        half_len,
+        taps,
+    ))
+}
+
+fn cmd_resample(input: &str, output: &str, args: &[String]) -> ExitCode {
+    let result = (|| -> Result<String, String> {
+        let opts = parse_resample_args(args)?;
+        let wav = read_wav(input).map_err(|e| e.to_string())?;
+        let (out, half_len, taps) = resample_wav(&wav, &opts)?;
+        write_wav(output, &out).map_err(|e| e.to_string())?;
+        let mode = if opts.half_len.is_some() {
+            "custom"
+        } else {
+            opts.quality.as_str()
+        };
+        Ok(format!(
+            "wrote {output} rate={} channels={} frames={} half_len={half_len} taps={taps} quality={mode}",
+            out.sample_rate,
+            out.channels,
+            out.frames()
+        ))
+    })();
+    match result {
+        Ok(message) => {
+            println!("{message}");
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -675,6 +902,10 @@ fn main() -> ExitCode {
                 usage()
             }
         }
+        Some("resample") => match (args.get(1), args.get(2)) {
+            (Some(input), Some(output)) => cmd_resample(input, output, &args[3..]),
+            _ => usage(),
+        },
         Some("doctor") => cmd_doctor(),
         Some("store") => cmd_store(&args[1..]),
         Some("remote") => cmd_remote(&args[1..]),
