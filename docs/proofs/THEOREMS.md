@@ -254,6 +254,31 @@ x >  ONE →  ONE
 | `chunkOutput_add` / `process_chunk_preserves_state` | 分块输出数可加，处理分块只推进输入数并保持下一输出序号一致 |
 
 该模块不建模 Blackman 窗 sinc 系数生成、浮点频响/混叠/群延迟、环形缓冲索引或 Rust 逐位实现。
+
+### 独立研究：多相 FIR 解析界（不计入主工程条数）
+
+[研究工程](../../research/resample-error-bound/) 固定 Lean / Mathlib v4.36.0，未接入主工程或 CI。符号及待证目标见 [SPEC](../../research/resample-error-bound/SPEC.md)。下表的“已证”仅指实数、复数与整数模型；浮点对拍不构成数值证书。
+
+| 里程碑 | 已证 | 带假设或未证 |
+| --- | --- | --- |
+| [M1](../../research/resample-error-bound/Fir/M1.lean) | [零相位](../../research/resample-error-bound/Fir/ZeroPhase.lean) `sine_tail` / `rect_formula` / `zero_phase_rate`：边缘外显式 `O(1/(2K+1))`；`continuous_proto`、`response_deriv`、`cell_bound`、`sinc_truncation`：`2K+1` 项矩形截断，单元误差 `E=‖H(v)−b‖+r‖D(v)‖+r²Σ|h|x²` | 闭式要求 `a=0,0<β≤1`。单元法要求 `a∈[0,1)`，`(K+1)r≤1`。未认证具体网格的浮点取值。 |
+| [M2](../../research/resample-error-bound/Fir/M2.lean) | `window_bounds`、`window_deriv`、`slope_bound`（含 ±1），`translation`、`shifted_bound`、`blackman_band`、`phase_slope`、`slope_cell` | 相位斜率界要求复误差 < 1；不是常群延迟证明。 |
+| [M3](../../research/resample-error-bound/Fir/M3.lean) | `schedule`、`period`、`tone_factor`、`tone_bound`、`alias_stop`、`sideband_bound`、`band_bound`：去载波后每个归一化 DFT 分量也受相位最大值约束 | 正比率、线性稳态单音；全带要给出单元覆盖。有限多频点及边界见后文；不外推到连续谱。 |
+| [M4](../../research/resample-error-bound/Fir/M4.lean) | `sin23_error`（实数多项式），`quant_error`、`shift_error`、`dc_loss`、`table_error`、`quantized_band`、`output_error`、`generated_output`、`scheduled_band`、`tone_output_error` | `LocalErrors` 分列原型、窗与乘积误差。最近偶数模型中的合法行无夹取，尚未逐位精化到 Rust。 |
+| [逐操作误差](../../research/resample-error-bound/Fir/PrototypeError.lean) | `loop_exact`、`loop_roundoff`、`sinPiF_error`、`window_budget`、`argument_gap`、`concrete_errors`、`concrete_raw`、`concrete_output`：单个原始系数误差 ≤ `1/2500000`；输出误差 ≤ DC 偏差 + 中心夹取损失 + `1/4800` | `Arithmetic` 三项基础条件；合法的相位、比率、抽头数与样本。未形式化具体平台的正确舍入。 |
+| [固定表证书](../../research/resample-error-bound/Fir/Halfband.lean) | `checks_sound`、`mirror_response`、`halfband_checks`、`halfband_pass`、`halfband_stop`、`halfband_mass`、`halfband_output`：65 个整数的连续带内复增益误差和带外幅度分别 ≤ `1/3000` | 固定 `48→24 kHz`，绝对频率 0–9 和 15–24 kHz。与 Rust 表逐项对拍，不是跨平台精化。 |
+| [多相功率判据](../../research/resample-error-bound/Fir/Power.lean) | `autocorrelation`、`power_sound`、`row_derivative`、`pass_power`、`row_pass`：非对称整数抽头的全带平方模和导数界 | 仿射余弦区间须覆盖目标带，逐相位检查长度、DC 及残差。 |
+| [147 相](../../research/resample-error-bound/Fir/Downsample.lean) / [160 相](../../research/resample-error-bound/Fir/Upsample.lean) | `down_all_phases`、`up_all_phases`、`down_scheduled`、`up_scheduled`、`down_folded_stop`：两张默认表的通带纹波 ≤1/3900、1/1100，降采样保护阻带幅度 ≤1/100 | 限定为 48→44.1 kHz 的 0–18、23.625–24 kHz，以及 44.1→48 kHz 的 0–18.375 kHz。与 Rust 的表一致性为数值复核。 |
+| [调度与镜像](../../research/resample-error-bound/Fir/Images.lean) | `certify_rate`、`rate_output`、`carrier_bound`、`noncarrier_bound`：每输出、载波及实际非零镜像的界，传播到舍入削波输出 | 频谱为稳态单音的一周期归一化 DFT，非宽带总功率。 |
+| [有限 binary64](../../research/resample-error-bound/Fir/Binary64.lean) / [最近偶数](../../research/resample-error-bound/Fir/Even.lean) | `nearest64_arithmetic`、`tie_parity`、`preferred_unique`、`even_arithmetic`、`even_raw`、`even_output`：在所定义的最近偶数实值模型中推出三条运算条件和 M4 具体界 | 未证明机器位级精化、异常与溢出语义；正负零合并。 |
+| [中心无夹取](../../research/resample-error-bound/Fir/NoClamp.lean) | `side_split`、`lobe_pair_bound`、`sinc_tail_bound`、`real_center_bound`、`center_margin`：实数调整中心 ≤5/3（绝对值），定点调整中心绝对值 ≤7·2²⁸。`generated_sum`、`generated_dc`、`no_center_loss`：精确归一化且稳态常值恒等 | `LegalRow`、`Arithmetic`；最近偶数模型已推出后者。非首尾稳态才能将整窗视为常值。 |
+| [定宽构表与乘加](../../research/resample-error-bound/Fir/Machine.lean) | `machine_even_q`、`machine_table`、`machine_acc_prefix`、`machine_bias`、`machine_output`：缩放、两种中点规则、Int32/Int64 表处理、128 位补码乘加、移位与削波与整数式相等 | K≤128，按模型次序运算；未抽取机器指令。 |
+| [调度与环形历史](../../research/resample-error-bound/Fir/Stream.lean) | `ring_window`、`clock_guard`、`drain_exact`、`frames_flush`、`blocks_result`、`next128_exact`、`read64_eq`、`attempts_exact`：任意分块的发出时刻、环形覆盖写、定宽索引与双端补零点积一致 | `StreamOK` 限制含 flush 的计数与总输出在 u64 内；实际分配和调用者缓冲充分性另需保证。 |
+| [生成器全流误差](../../research/resample-error-bound/Fir/Pipeline.lean) | `stream_result`、`stream_dc`、`stream_energy`：每项相对同样削波的精确实数中心补偿参考 ≤1/4800，任意输出集合平方误差和 ≤ 项数/4800² | 合法输入；对未补偿实数行另加 DC 偏差。不是理想砖墙的统一 1/4800 界。 |
+| [有限谱](../../research/resample-error-bound/Fir/Wideband.lean) / [生成表](../../research/resample-error-bound/Fir/Design.lean) | `wide_down_alias`、`wide_gram`、`wide_grouped_energy`、`wide_orthogonal`、`wide_stream`、`design_rate`、`design_energy`：任意窗线性能量、同旋转分组、频率单元与实际削波输出界 | 有限频点；更紧界需 `WideAligned`，逐音平方和还需组间不同。首尾单列缺样误差。 |
+
+复核：在研究目录执行 `lake build`、`python audit.py`、`python verify.py`、`python bank_source.py --check`。建立独立的 221 条公开定理清单，审计仅允许 Lean 标准的 `propext`、`Quot.sound`、`Classical.choice`。各阶段单独复核命令与假设详见 [README](../../research/resample-error-bound/README.md)。
+
 ### `Yue/Time.lean`（26 条）
 
 模型：`sampleAtBar N B P b = (b * (B * P) + N - 1) / N`，`barOfSample N B P s = (s * N) / (B * P)`，其中 `N = bpm.num`、`B = beats_per_bar`、`P = 60 * bpm.den * sample_rate`；任意拍/分拍模型为 `sampleAtTick N B T P bar beat tick = (((bar*B+beat)*T+tick)*P + N*T - 1) / (N*T)`（`Nat` 精确整数上取整），并定义 `u64Max = 2^64-1` 与 `sampleAtTickCapped = min (sampleAtTick ...) u64Max`。
@@ -835,9 +860,9 @@ x >  ONE →  ONE
 | `Http.unsafeHeaderChar` / `allSafeChars` / `status3`（`Nat`、`List Nat`、`Bool`） | `yue_bank::remote::{is_unsafe_log_char, read_head}`（`char`、UTF-8 文本、`split("\r\n")`） | 只建模逐字符控制/格式字符拒绝（C0/C1 控制、零宽/双向格式、分隔符、BOM）、拼接拒绝与三位 ASCII 十进制状态码判定；未建模 UTF-8 解码、字节长度上限、状态行版本/原因短语、头部行解析或 IO | **无** |
 | `Abi.AbiResult` / `physToAbi`（九类返回码与 `PhysErrorTag`） | `yue_abi::{phys_error_code, yue_phys_decode_impulse_v1}`（`i32`、`#[repr(C)]`、原始指针前置条件） | 只建模错误码常量取值、互异性、负数性与 `PhysError` 分支到码值的匹配顺序（含回退 `-1`）；未建模结构体布局、指针/对齐、Rust `match` 实现或解码校验路径 | **无** |
 | `AbiDecode.abiField` / `abiReservedOk` / `abiPositionFinite` / `abiNormalFinite` / `abiDecode` / `AbiDecodeError` / `AbiDecoded`（`List Nat`、`Nat`、`Bool`、`Except`） | `yue_phys::decode_abi_impulse_v1`（`&[u8]`、`u32`/`u64`/`f32`、`PhysError`、`normal_is_unit`） | 只建模 C1 64 字节字段偏移抽取、保留区全零、错误短路优先级（长度 → 版本 → flags → frame → 保留区 → position/normal/energy 有限性 → energy 范围 → normal 单位长度）与成功前置条件；浮点有限性/范围/单位长度是任意布尔谓词，不建模 `f32` 位模式、`1e-6` 容差、浮点平方和/开方、切片边界或 Rust 实现精化 | **无** |
-| `Graph.padList_aligns` / `blockLen_add`（`Nat`） | `yue_graph::{compile_exec_with_resampling, Executor}`（`u64`/`u128`、`i32` 缓冲、延迟线、零阶保持/多相 FIR 边重采样） | 只建模 PDC 补齐与 `ceil` 分块长度代数；拓扑序存在性、可达无环、最长路径与汇点总延迟由 `Yue.GraphTopo` 抽象覆盖；未建模跨速率到达换算的逐样本精化、延迟线/`pending` 环形缓冲、跨块 `last` 采样、预分配边界、`u64`/`u128` 溢出；两种边重采样的频响/失真也没有模型 | **无** |
+| `Graph.padList_aligns` / `blockLen_add`（`Nat`） | `yue_graph::{compile_exec_with_resampling, Executor}`（`u64`/`u128`、`i32` 缓冲、延迟线、零阶保持/多相 FIR 边重采样） | 只建模 PDC 补齐与 `ceil` 分块长度代数；拓扑序存在性、可达无环、最长路径与汇点总延迟由 `Yue.GraphTopo` 抽象覆盖；未建模跨速率到达换算的逐样本精化、延迟线/`pending` 环形缓冲、跨块 `last` 采样、预分配边界、`u64`/`u128` 溢出；图级频响与失真未证，独立 FIR 见研究工程 | **无** |
 | `Auth.ctEqAux` / `verifyTag`（`List Nat`） | `yue_bank::{verify_hmac_sha256, ManifestSignature::verify}`（固定 32 字节 `u8` 标签） | 只建模固定长度字节序列的“是否相等”累加器语义；未建模 `u8` 位运算、HMAC-SHA256 计算、SHA-256 压缩函数、常数时间执行（编译器是否重排）与校验失败时的错误返回 | **无** |
-| `Resample.phaseAt` / `centerAt` / `outCount` / `latencyOut`（`Nat`） | `yue_resample::Resampler` 与 `yue_graph` 的 FIR 边（`u32`/`u64`、Q31 `i32`、`i128` 累加、固定环形历史、Blackman-windowed sinc 系数、`pending` 输出队列） | 只建模有理位置调度（相位/整数中心/周期/单调）、总输出数代数与 `ceil` 延迟取整的次可加性；`Yue.ResampleFir` 另覆盖 257 抽头点积的 `i128` 界、削波输出 `i32` 界、常值输入归一化恒等，以及 `readyCount`/`centerAvailable` 分块与 flush 调度模型；未建模系数生成与 `sin_pi` 浮点逼近、Q31 量化误差、环形缓冲/`pending` 索引、跨块消费与 PDC 的逐样本 Rust 精化、错误预检与 `u64`/`u128` 溢出；频响/混叠/群延迟没有解析界 | **无** |
+| `Resample.phaseAt` / `centerAt` / `outCount` / `latencyOut`（`Nat`） | `yue_resample::Resampler` 与 `yue_graph` 的 FIR 边（`u32`/`u64`、Q31 `i32`、`i128` 累加、固定环形历史、Blackman-windowed sinc 系数、`pending` 输出队列） | 主工程只建模有理调度、延迟取整、点积位宽及分块与 flush；独立研究工程另证明窗系数与频响界、定宽构表、计数及环形状态模型到数学输出的等式。未形式化 Rust 源码、`pending` 队列、图侧消费和 PDC 精化 | **无源码精化** |
 | `Frame.splitFuel` / `splitFrames` / `nextIndex`（`List α`、`Nat`） | `yue_codec::frame::{PcmFrameEncoder, PcmFrameDecoder}`（`Vec<u8>`、小端 `u8`/`u16`/`u32`、CRC32、`samples_per_channel` 上限） | 只建模固定容量分块拼接与 32 位序号回绕；未建模 `YFR1` 字节头与字段偏移、长度/配置/保留字节校验、CRC32 多项式与检错性质、`Vec` 追加与截断、错误时不改输出缓冲/不推进序号、trait 对象或后端编码器 | **无** |
 | `FrameWire.parseYfr1` / `decodeYfr1` / `yfrField` / `yfrConfigOk` / `FrameWireError` / `YfrParsed`（`List Nat`、`Nat`、`Except`） | `yue_codec::frame::{parse_packet, PcmFrameDecoder::decode_into, PcmFrameEncoder::encode_into}`（`&[u8]`、`u8`/`u16`/`u32`、CRC32、`Vec`） | 只建模 YFR1 26 字节头的字段抽取（`fromLE`/`takeN`/`dropN`）、配置/载荷长度、总长度、抽象 CRC 与帧序号的短路优先级/成功前置条件；CRC32 可由 `Yue.Crc32.crc32Parts` 实例化；未建模 Rust 小端编码/切片/`Vec` 追加、`FrameEncoder`/`FrameDecoder` trait 实现或逐位精化 | **无** |
 | `LossyDecode.imaPayloadBytes` / `decodeYla1` / `decodeYla1Ima` / `LossyDecoded` / `LossyDecodeError`（`List Nat`、`Nat`、`Except`） | `yue_codec::adapter::LossyDecoder::decode_into` 与 `ImaAdpcmBackend::{payload_bytes, decode_payload}`（`&[u8]`、`Vec`、`FrameError`） | 只建模 IMA 载荷字节数 `ceil(s/2)`、容器错误包装、序号优先于载荷长度、载荷长度优先于成功及成功前置条件；CRC32 可由 `Yue.Crc32.crc32Parts` 实例化，状态机无副作用另由 `Yue.FrameState` 建模；未建模 Rust 小端编码/切片/`Vec` 追加、后端 `decode_payload` 的预测器/`i16` 饱和/步长表、输出样本数检查或 trait 实现 | **无** |
@@ -868,7 +893,7 @@ x >  ONE →  ONE
 - PHYS-AUDIO C1 离线桥的 JSON 解析器、SHA-256 校验、浮点能量/法线合法性（含 `1e-6` 单位长度容差）、参考脉冲渲染与 WAV 相对误差/SNR 判据：只有 Rust 单元/一致性测试，没有 Lean 模型或精化证明；C1 64 字节结构体有整数布局模型（`Yue.Wire` 的 `abiV1Widths`/`fieldOffsets`/`abiV1_decode_encode`/`abiV1_encode_length`/`leBytesAux_eq_zero_iff`）与字节级错误优先级/成功前置条件模型（`Yue.AbiDecode`，浮点有限性/范围/法线单位长度为抽象布尔谓词），另有 Rust 偏移/拒绝分支性质测试（`phys_abi.rs`）；不建模 Rust `f32` 位模式解码、`1e-6` 容差、浮点舍入、切片边界或 `Vec` 实现。
 - `Tempo::sample_at` 的 Rust 逐位实现精化（Lean 已把模型扩到任意 `beat`/`tick` 的 `Nat` 精确上取整、monotonic、ceil 上下界与 `u64` 截顶，并给出旧 `i128` 中间溢出见证；Rust 侧用 `i128` 快速路径加溢出时的 `Wide256` 精确二分修复并由 `time_exact.rs` 极端回归锁定，但不建模 `Wide256` 逐位实现或负数截断；任意 `beat`/`tick` 的整数反推关系已由 `Yue.Time` 覆盖为 `{bar, bar+1}` 并以边界充要条件区分）。
 - 图执行器内存实现与跨速率逐样本精化（拓扑序存在性、可达无环、最长路径与汇点总延迟的整数模型已由 `Yue.GraphTopo` 覆盖，PDC 补齐与分块恒等式由 `Yue.Graph` 覆盖；Rust 侧有随机 DAG/DFS 最长路 oracle 对拍与分块一致性测试；仍不含延迟线、重采样与缓冲区实现）。
-- 零阶保持重采样的频响、混叠与失真界；`yue-resample` 多相 FIR 的频响/阻带衰减/混叠/群延迟/量化误差界、跨平台系数确定性与 Rust 环形缓冲逐位精化（Lean 已证相位/中心调度、总输出数代数、`ceil` 延迟取整充足性，以及 `Yue.ResampleFir` 的点积 `i128` 界、削波 `i32` 界、常值增益和分块/flush 调度模型；不证图执行器 `pending` 队列与 PDC 精化）。
+- 零阶保持重采样的频响、混叠与失真；多相 FIR 研究工程模型到真实 Rust 编译与执行的逐位精化、异常浮点行为、任意连续谱的混叠功率以及图执行器 `pending` 队列与 PDC 精化。不能把有限频带和有限谱的结论当作无限制的音质保证。
 - 语音池 `Vec`/整数溢出、`next_id` 32 位回绕、原地可切片写入/别名与 Rust 精化（容量、抢占、虚拟化、`stop`/`revive` 状态机、id 不变量与 `active_ids_into` 纯函数前缀/尾部/错误语义已由 `Yue.Voice` 覆盖；Rust 侧另有 100 组 × 500 次随机操作、`BTreeMap` 预言机对拍，以及 60 组 × 300 次随机 `active_ids_into` 尾部保持与短缓冲不变性测试）。
 - SHA-256 与 HMAC-SHA256 的密码学安全性（抗碰撞、PRF/不可伪造性）、Rust 实现与 FIPS 180-4 / RFC 2104 的逐位精化，以及常数时间执行（只有 NIST/RFC 4231 测试向量与流式对拍；Lean 只证比较函数返回值语义）。
 - 本地 CAS 的文件系统布局、原子改名、`fsync` 与并发行为（只有单进程测试，没有形式模型）。
@@ -879,15 +904,15 @@ x >  ONE →  ONE
 已完成：bar 边界时间互逆、任意 `beat`/`tick` 精确上取整/单调/ceil 上下界/`u64` 截顶、溢出见证及反推 `{bar, bar+1}` 边界充要关系见 `Yue.Time`（26 条），IMA 数值安全见 `Yue.AdpcmState`（21 条），图拓扑与最长延迟见 `Yue.GraphTopo`（23 条），多相 FIR 数值界与调度见 `Yue.ResampleFir`（21 条），列表级 RLE 往返、`YRL1` 字节层、65535 拆分与错误变体/拒绝顺序见 `Yue.Rle`（33 条），Q31 饱和加/增益整数模型见 `Yue.Fixed`（11 条），实际 `mix` 的增益未削波商、64 路 `i64` 累加器安全界、出口输出界与 `mix_into` 纯函数校验/写入模型见 `Yue.Acc`（37 条），语音池容量/抢占/虚拟化/`stop`/`revive` 状态机/id 不变量/淘汰顺序与 `active_ids_into` 纯函数写入语义见 `Yue.Voice`（92 条定理），HTTP 响应头字符安全边界见 `Yue.Http`（9 条），C ABI 错误码映射见 `Yue.Abi`（6 条），C1 64 字节 ABI 解码错误优先级与成功前置条件见 `Yue.AbiDecode`（23 条，浮点部分为抽象谓词），`YLA1` 解码容器错误→序号→IMA 载荷长度优先级、载荷公式边界与成功前置条件见 `Yue.LossyDecode`（41 条），显式 IEEE CRC32 递推/标准向量/线性/单比特检错及抽象 `crc` 桥接见 `Yue.Crc32`（29 条），YFR1/YLA1/编码器状态机与失败无副作用见 `Yue.FrameState`（25 条），`FrameConfig::validate` 边界与载荷上界见 `Yue.FrameConfig`（15 条）；与 Rust 的差异见上表。剩余：
 
 1. `mix`/`mix_into` 的 Rust 实现精化（`Yue.Acc` 已覆盖 64 路累加不溢出、出口输出界，以及校验短路/错误不改写/成功逐槽写入的纯函数模型；仍未建模 `Vec`/切片/`usize`/`u32`、排序分配或逐位实现）。
-2. 图执行器内存状态/逐位精化与零阶保持重采样的误差模型（PDC 补齐与分块恒等式由 `Yue.Graph` 覆盖，拓扑序存在性、无环可达、最长路径与总延迟由 `Yue.GraphTopo` 覆盖）；多相 FIR 的浮点系数生成、频响/混叠误差模型与环形缓冲 Rust 逐位精化（位置调度与输出数由 `Yue.Resample` 覆盖，数值界/削波/分块调度由 `Yue.ResampleFir` 覆盖）。
+2. 图执行器内存状态/逐位精化与零阶保持重采样的误差模型（PDC 补齐与分块恒等式由 `Yue.Graph` 覆盖，拓扑序存在性、无环可达、最长路径与总延迟由 `Yue.GraphTopo` 覆盖）；将独立 FIR 研究工程的生成器、定宽算术和环形模型与 Rust 源码及目标平台逐位连接。
 3. `Tempo::sample_at` 的 Rust `Wide256`/二分与 `bar_of_sample` 任意 `beat`/`tick` 互逆精化（整数模型已有）。
 4. 本地 CAS 的字节层布局与文件系统操作细化；远端对象存储的 HTTP 传输与校验实现细化（键值层已由 `Yue.Remote` 覆盖，响应头字符安全边界与三位状态码判定已由 `Yue.Http` 覆盖，但不含 UTF-8/完整头部解析）。
 5. Rust 帧容器字节缓冲/trait 实现与逐位精化（CRC32 多项式/检错、`FrameConfig` 边界、状态机无副作用均已建模）。
 6. 有损适配容器 `YLA1` 的完整字节数组与 Rust 实现精化；IMA ADPCM 的 Rust 位级实现与量化 SNR（nibble 打包与索引上下界由 `Yue.Adpcm` 覆盖，步长表界/增量界/`i16` 饱和/预测器与索引不变量/任意 nibble 序列状态保持由 `Yue.AdpcmState` 覆盖；小端数值往返、22/26 宽度算术、字段流精确长度判定、YLA1 前缀/头部累计偏移、26 字节头部解析及 magic → version → format → reserved → config → 长度 → CRC 校验顺序与八种错误变体模型已由 `Yue.Wire` 覆盖；解码容器错误→序号→IMA 载荷长度优先级、`ceil(s/2)` 边界与成功前置条件已由 `Yue.LossyDecode` 覆盖，Rust 侧由 `lossy_decode.rs` 2 个性质测试锁定）；C1 64 字节 ABI 的字段宽度/累计偏移/字段级编解码/保留零已由 `Yue.Wire` 覆盖，解码错误优先级与成功前置条件的整数模型已由 `Yue.AbiDecode` 覆盖，剩余的是 Rust `f32` 位模式解码、`1e-6` 法线容差与逐位精化。
 7. 语音池 Rust 整数宽度/溢出模型精化与 `&mut [u32]` 原地写入精化（容量、抢占、虚拟化、`stop`/`revive` 状态机、id 不变量、`Stopped` 优先淘汰顺序与 `active_ids_into` 纯函数前缀/尾部/错误语义已由 `Yue.Voice` 覆盖）。
 
-## 为什么不用 Mathlib
+## 为什么主工程不用 Mathlib
 
 - 目标之一是**零第三方依赖**；Mathlib 会把证明工程变成数百 MB 的依赖树。
-- 当前定理只需要 `Int`/`List`/`String` 的基础引理，Lean core 足够。
+- `proofs/` 下的定理只需要 `Int`/`List`/`String` 等基础引理，Lean core 足够。涉及实分析的 FIR 证明留在独立研究工程，不计入主工程定理数。
 - 代价：`le_max_left`、`min_eq_right` 这类名字在 core 里不存在，`omega` 也不会自动展开 `ONE` 这样的定义；证明里用 `simp only [ONE]`、`by_cases`、`decide` 显式处理。这些坑写在 `proofs/README.md`，避免后来者重复踩。

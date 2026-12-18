@@ -389,15 +389,13 @@ impl Resampler {
             .ok_or(ResampleError::PositionOverflow)?;
         let q128 = a / u128::from(self.up);
         let r = (a % u128::from(self.up)) as usize;
-        let q = u64::try_from(q128).map_err(|_| ResampleError::PositionOverflow)?;
-        let need = q
-            .checked_add(self.half as u64)
-            .ok_or(ResampleError::PositionOverflow)?;
-        if need < self.in_count {
-            Ok(Some((q, r)))
-        } else {
-            Ok(None)
+        // The next *future* centre can be beyond u64, even though this block
+        // fits. Test readiness before narrowing. u64 * u32 + 128 fits in u128.
+        if q128 + self.half as u128 >= u128::from(self.in_count) {
+            return Ok(None);
         }
+        let q = u64::try_from(q128).map_err(|_| ResampleError::PositionOverflow)?;
+        Ok(Some((q, r)))
     }
 
     fn push_sample(&mut self, x: i32) {
@@ -424,11 +422,17 @@ impl Resampler {
 
     fn compute_at(&self, q: u64, r: usize) -> i32 {
         let base = r * self.taps;
-        let k = self.half as u64;
+        // For a ready output, q + half < in_count. Index backwards from this
+        // endpoint: the equivalent (q + j) - half can overflow before subtraction.
+        let end = q + self.half as u64;
         let mut acc = 0i128;
         for j in 0..self.taps {
-            let qj = q + j as u64;
-            let sample = if qj < k { 0 } else { self.sample_at(qj - k) };
+            let back = (self.taps - 1 - j) as u64;
+            let sample = if end < back {
+                0
+            } else {
+                self.sample_at(end - back)
+            };
             acc += i128::from(sample) * i128::from(self.coeffs[base + j]);
         }
         let v = (acc + (1i128 << 29)) >> 30;
@@ -877,6 +881,45 @@ mod tests {
                 assert_eq!(x, ONE, "ratio {up}/{down}");
             }
         }
+    }
+
+    // Reachable state after a constant prefix, without processing 2^64 samples.
+    fn near_limit(down: u32, half: usize, q: u64) -> Resampler {
+        let mut r = Resampler::with_half_len(1, down, half).unwrap();
+        r.in_count = q + half as u64;
+        r.next_out = q / u64::from(down);
+        assert_eq!(r.next_out, r.ready_after(r.in_count).unwrap());
+        r.ring_pos = (r.in_count % r.taps as u64) as usize;
+        r.ring.fill(ONE / 2);
+        r
+    }
+
+    #[test]
+    fn last_ready_taps_do_not_wrap() {
+        let mut r = near_limit(2, 4, u64::MAX - 5);
+        let mut out = [0];
+        assert_eq!(r.output_capacity(1), Ok(1));
+        assert_eq!(r.process_into(&[ONE / 2], &mut out), Ok(1));
+        assert_eq!(out, [ONE / 2]);
+        assert_eq!(r.in_count, u64::MAX);
+        let before = r.next_out;
+        assert_eq!(
+            r.process_into(&[0], &mut out),
+            Err(ResampleError::PositionOverflow)
+        );
+        assert_eq!(r.next_out, before);
+        assert_eq!(r.in_count, u64::MAX);
+    }
+
+    #[test]
+    fn future_center_does_not_invalidate_a_completed_block() {
+        let mut r = near_limit(4, 1, u64::MAX - 3);
+        let mut out = [0];
+        assert_eq!(r.process_into(&[ONE / 2], &mut out), Ok(1));
+        assert_eq!(out, [ONE / 2]);
+        assert_eq!(r.next_center(), Ok(None));
+        assert_eq!(r.flush_into(&mut []), Ok(0));
+        assert_eq!(r.in_count, u64::MAX);
     }
 
     #[test]

@@ -140,4 +140,5 @@ pos = floor(k * dst.den * src.num / (dst.num * src.den))
   `crates/yue-conformance/tests/graph_executor.rs` 用固定种子随机 DAG（单速率、多速率 ZOH、多速率 FIR 各 40 组）验证不同分块方式输出逐样本一致。
 - Rust（续）：`crates/yue-conformance/tests/graph_latency.rs`（4 个测试）用独立 DFS 判环与记忆化最长路 oracle 对拍任意节点下标排列的随机 DAG 及任意随机有环/无环图，核对 `Compile` 的 `order`/`pad`/`arrival`/`total` 与 `GraphError::Cycle`。
 - Lean：`proofs/Yue/Graph.lean` 证明 PDC 补齐与块划分望远镜恒等式；`proofs/Yue/GraphTopo.lean` 证明拓扑序存在性（`range_is_topo`）、无环可达（`topo_no_cycle`）、最长路径取得（`arrival_attained`）、`padFor` 对齐与汇点总延迟取得（`totalLatency_attained`）；`proofs/Yue/Resample.lean` 的 `ceilDivR_add_ge`/`outCount_latency_gap` 与 `Yue.ResampleFir` 的调度模型覆盖 FIR 边输出充足性与分块/flush 状态。
-- **未证明**：图执行器内存实现的精化（延迟线、`pending` 环形缓冲容量界、跨块 `last` 采样、预分配边界、`u64`/`u128` 溢出、FIR 流式状态机与 Rust 逐位精化）；零阶保持与多相 FIR 的频响/失真/混叠/群延迟/量化误差界；真实实时回调时序与性能。
+- **未证明**：图执行器内存实现的精化（延迟线、`pending` 环形缓冲容量界、跨块 `last` 采样、预分配边界、`u64`/`u128` 溢出、FIR 流式状态机与 Rust 逐位精化）；整个执行图含重采样边的频响、失真与延迟误差界；真实实时回调时序与性能。
+- [独立 FIR 研究工程](../../research/resample-error-bound/) 的频带、定宽及流式定理只针对独立重采样器模型，不包含图上的混合、链路累计误差或 PDC 队列。
