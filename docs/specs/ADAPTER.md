@@ -103,6 +103,7 @@ pub trait LossyBackend {
 - 丢包补偿 `conceal_payload` 追加一帧全零样本并把声道状态归零。
 - 载荷长度：`ImaAdpcmBackend::payload_bytes(config) = ceil(sample_count / 2)`；相对 PCM16 为 4:1。
 - 错误码：`IMA_ERR_PAYLOAD_SIZE = 0x0101`（载荷长度与配置不符）。
+- 数值安全：`proofs/Yue/AdpcmState.lean`（21 条）建模 89 项步长表正且有界、`imaDelta ≤ 4 * step`、更新前中间值落在 `i32`、`i16` 饱和、预测器 `[-32768, 32767]` 与索引 `[0, 88]` 不变量，以及任意 nibble 序列编解码保持不变量（不建模量化失真/SNR 或 Rust 位级实现）。
 
 ## 5. 错误模型补充
 
@@ -150,14 +151,14 @@ Lean 模块 `proofs/Yue/Wire.lean`（96 条定理）：
 - `validatePacket_*_priority`（magic/version/format/reserved/config/truncated/trailing）、`validatePacket_bad_crc`、`validatePacket_ok_of_all`、`validatePacket_ok_iff`：完整校验顺序模型——头部字段 → 长度（溢出/截断/尾随）→ CRC，以及成功充要条件。
 - `parseAndValidate_short_truncated` / `parseAndValidate_isOk_iff`：`read_header` 长度预检先于所有字段校验；串联校验成功当且仅当头部解析与完整校验都成功。
 
-**没有证明**：完整 `u8` 数组布局与 Rust `Vec`/切片实现精化、`to_le_bytes`/`from_le_bytes` 逐位精化、Rust `parse_packet`/`decode_into`/`encode_into` 的逐位实现精化（校验顺序、错误变体、CRC32 递推/检错、状态机失败无副作用、序号/IMA 载荷长度优先级与成功前置条件已由 `Yue.Wire`/`Yue.FrameWire`/`Yue.LossyDecode`/`Yue.Crc32`/`Yue.FrameState` 覆盖整数模型）、外部工厂实现、IMA 预测器/步长表的数值误差界、音频失真或 SNR、`i16` 饱和路径，以及任何 Opus 位流性质。
+**没有证明**：完整 `u8` 数组布局与 Rust `Vec`/切片实现精化、`to_le_bytes`/`from_le_bytes` 逐位精化、Rust `parse_packet`/`decode_into`/`encode_into` 的逐位实现精化（校验顺序、错误变体、CRC32 递推/检错、状态机失败无副作用、序号/IMA 载荷长度优先级与成功前置条件已由 `Yue.Wire`/`Yue.FrameWire`/`Yue.LossyDecode`/`Yue.Crc32`/`Yue.FrameState` 覆盖整数模型）、外部工厂实现、音频失真或 SNR、Rust `i16` 位级实现精化（步长表界、增量界、`i16` 饱和与任意 nibble 序列状态不变量已由 `Yue.AdpcmState` 覆盖），以及任何 Opus 位流性质。
 
 ## 7. 测试覆盖
 
-- `crates/yue-codec/src/adapter_tests.rs` 单测（11 个）：载荷长度公式、静音精确往返、奇数样本补零、独立参考 nibble 对拍、适配器逐帧往返与序号、编码失败无副作用、解码错误映射与隔离、丢包补偿、`reset` 归位、构造配置校验、截断/尾随字节拒绝。
+- `crates/yue-codec/src/adapter_tests.rs` 单测（13 个）：载荷长度公式、静音精确往返、奇数样本补零、独立参考 nibble 对拍、适配器逐帧往返与序号、编码失败无副作用、解码错误映射与隔离、丢包补偿、`reset` 归位、构造配置校验、截断/尾随字节拒绝，以及 IMA 小状态穷举/随机参考模型对拍与全 nibble 序列编解码状态不变量回归。
 - `crates/yue-codec/src/lossy_wire.rs` 单测（4 个）：固定偏移逐字节布局、编码/解析字段往返、各字段校验错误变体、长度边界与 `payload_len = u32::MAX` 溢出。
 - `crates/yue-codec/src/external.rs` 单测（5 个，仅 `--all-features`）：外部格式区间边界、工厂打开编解码端并用格式号 200 往返、工厂不支持/非法配置预检、返回实例格式不符拒绝、`Box` 后端逐方法委托；另有一个 `# Example` doctest（最小 `ByteBackend` + 工厂，验证输出包头的格式号）。
-- `crates/yue-codec/src/{adapter_tests.rs,lossy_wire.rs,external.rs}` 合计 20 个单测 + 1 个 doctest。
+- `crates/yue-codec/src/{adapter_tests.rs,lossy_wire.rs,external.rs}` 合计 22 个单测 + 1 个 doctest。
 - `crates/yue-conformance/tests/frame_adapter.rs`（5 个）：4 组独立 Python 参考实现生成的 golden 码流与解码 PCM 逐字节对拍；全部 60 组 Opus 类配置三帧正弦往返（含压缩比与 SNR 下限）；跨帧状态连续性；丢包+字节篡改隔离；后端错误码/输出长度/`UnsupportedConfig` 映射与无副作用。
 - `crates/yue-conformance/tests/frame_adapter_wire.rs`（9 个）：硬编码 26 字节头布局对拍、边界字段组合往返、头部每个字节 × 3 种掩码篡改全部拒绝且不改输出、所有截断长度与尾随字节精确错误、校验顺序优先级与 `u32::MAX` 载荷长度拒绝、`check_packet_len` 纯函数边界表、`read_header` 逐长度 0..25 先于字段校验返回精确 `Truncated` 且 26 字节畸形头可读出原始字段、`magic → version → format → reserved → config → 长度 → CRC` 完整逐级短路（含 `BadCrc` 期望/实际值）、三类配置字段不一致均返回 `ConfigMismatch`。
 - `crates/yue-conformance/tests/wire_fields.rs`（5 个）：1..=4 字节宽度大端/小端与反转往返；200 组随机字段串 LE/BE 编解码往返及截断/尾随拒绝；`encode_header` 26 字节与手写 `YLA1` 字段 LE 拼接逐字节一致并解析复核；300 组随机宽度/字节下小端与大端字段流仅当字节数等于宽度和时接受（截断/尾随均拒绝）；100 组随机 26 字节头逐长度 0..25 返回 `Truncated`、逐字段按文档偏移读取且尾随字节不影响头部解析。

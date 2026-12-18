@@ -124,3 +124,4 @@ Lean 模块 `proofs/Yue/Frame.lean`（4 条定理）：
 - `crates/yue-conformance/tests/frame_wire.rs`（2 个）：YFR1 硬编码头部偏移/长度与小端字段核对；叠加多项错误的包验证截断头→魔数→版本→格式→保留→配置→载荷长度→截断/尾随→CRC→`OutOfOrder` 的拒绝顺序，并验证合法包输出样本。
 - `crates/yue-conformance/tests/frame_config.rs`（2 个）：`FrameConfig::validate` 六类越界组合与六类公开字段非法配置拒绝、最大合法配置 PCM/IMA 往返；PCM/有损编码器错误长度与后端失败不污染输出/序号/后端状态，成功保留前缀、序号回绕与 `reset`。
 - `crates/yue-conformance/tests/frame_state.rs`（2 个）：YFR1/YLA1 解码坏 CRC/乱序/截短失败不改输出与期待序号，成功追加样本并推进/回绕，`conceal` 追加静音与序号推进，后端补偿失败不污染状态。
+- `fuzz/fuzz_targets/frame_codec.rs` 状态化目标：从输入构造合法 `FrameConfig` 与起始序号（含 `u32::MAX-1`/`u32::MAX`），交替驱动 `LossyEncoder`/`LossyDecoder` 的编码、解码、截断/翻转/尾随损坏拒绝、补偿、reset、重放旧包与任意字节输入，断言成功前缀保留、序号 `+1`/回绕、失败不改输出/期待序号及补偿追加零。

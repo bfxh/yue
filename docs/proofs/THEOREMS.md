@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **27 个模块、541 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **30 个模块、614 个定理**。
 
 ## 逐条清单
 
@@ -198,6 +198,23 @@ x >  ONE →  ONE
 | `blockLen_zero` | `blockLen n d t 0 = 0` |
 | `blockLen_add` | `0 < d → blockLen n d t a + blockLen n d (t+a) b = blockLen n d t (a+b)`（分块望远镜恒等式） |
 
+### `Yue/GraphTopo.lean`（23 条）
+
+模型：`arrival lat inputs i` 按 ranked 节点序计算每个节点的最长到达时间，`pathLat` 表示从源到节点的路径权值，`padFor` 为对齐到最大到达时间的补量，`TopoOrder` 表示按节点序每条非源输入都来自更小下标，`ReachNontrivial` 表示非平凡可达关系。
+
+| 定理 | 内容 |
+| --- | --- |
+| `maxAB_le` / `le_inputMax` / `inputMax_le` / `inputMax_attained` / `inputMax_congr` | 输入最大值是上界且能取得、函数逐点相等时不变 |
+| `ranked_valid` / `arrival_eq` | ranked 图上按定义计算的到达时间一致 |
+| `pathLat_le_arrival` / `arrival_attained` | 任意路径权值不超过到达时间，且最长路径权值能取得 |
+| `padFor_aligns` / `padFor_le_max` | `padFor` 对齐到最大到达时间且补量不超过最大值 |
+| `idxOf_range` / `range_is_topo` | 下标列表 `range n` 构成拓扑序 |
+| `ranked_reach_lt` / `ranked_no_cycle` / `topo_reach_lt` / `topo_no_cycle` | 按拓扑序可达节点下标严格增大，因此无环 |
+| `mem_sinkList` / `maxList_attained` | 汇点列表刻画及最大值可取得 |
+| `sink_le_totalLatency` / `totalLatency_attained` | 汇点到达时间不超过总延迟且总延迟能取得 |
+| `ranked_highest_is_sink` / `ranked_totalLatency_attained` | 最高下标节点是汇点，ranked 图总延迟由汇点取得 |
+
+该模块只覆盖拓扑序/可达/最长路径/汇点总延迟的 `Nat` 模型；不建模 Rust 执行器内存状态、跨速率重采样逐样本精化或资源预算。
 ### `Yue/Resample.lean`（12 条）
 
 模型：`phaseAt up down n = (n * down) % up`，`centerAt up down n = (n * down) / up`，
@@ -219,7 +236,25 @@ x >  ONE →  ONE
 | `outCount_down_one` | `outCount up 1 len = len * up` |
 | `outCount_latency_gap` | `0 < down → half ≤ len → outCount up down len ≤ outCount up down (len - half) + latencyOut up down half`（图侧 FIR 边延迟取整的输出充足性代数） |
 
-### `Yue/Time.lean`（18 条）
+### `Yue/ResampleFir.lean`（21 条）
+
+模型：`ONE = 2^30`，`firMaxAbs` 是 257 抽头 Q31 点积的绝对值上界，`firOut` 将累加值加四舍五入偏移后右移并削波到 `[-ONE, ONE]`；`readyCount up down half len = outCount up down (len - half)` 表示已输入 `len` 样本时可中心对齐产出的输出数。
+
+| 定理 | 内容 |
+| --- | --- |
+| `firMaxAbs_lt_i128` / `firMaxAbs_add_half_le` | 257 抽头极值界与加四舍五入偏移后仍严格落在 `i128` 范围 |
+| `int_natAbs_le_of_absLe` / `absLe_of_int_natAbs_le` | 绝对值界与 `natAbs` 界互相转换 |
+| `dot_natAbs_le` / `firAcc_bounded` | 点积与任意 257 项 FIR 累加的绝对值不超过 `firMaxAbs` |
+| `firAcc_fits_i128` / `firAcc_add_half_fits_i128` | 累加值及加偏移后的整数均可用 `i128` 表示 |
+| `firOut_bounds` / `firOut_fits_i32` | 削波输出在 `[-ONE, ONE]` 且落在 `i32` 范围 |
+| `dot_replicate` / `mul_one_add_half_div` / `firOut_dc_gain` | 归一化系数（和 `ONE`）对常值合法输入输出恒等 |
+| `add_lt_iff_lt_sub` / `lt_ceilDivR_iff` | 中心可用性与取整不等式的基础引理 |
+| `centerAvailable_iff_lt_readyCount` / `readyCount_mono` | 中心可取当且仅当输出序号小于 `readyCount`，且 `readyCount` 对长度单调 |
+| `readyCount_after_flush` / `flush_reaches_outCount` | flush 后 `readyCount = outCount`，追加 flush 可使所有输出可产出 |
+| `chunkOutput_add` / `process_chunk_preserves_state` | 分块输出数可加，处理分块只推进输入数并保持下一输出序号一致 |
+
+该模块不建模 Blackman 窗 sinc 系数生成、浮点频响/混叠/群延迟、环形缓冲索引或 Rust 逐位实现。
+### `Yue/Time.lean`（26 条）
 
 模型：`sampleAtBar N B P b = (b * (B * P) + N - 1) / N`，`barOfSample N B P s = (s * N) / (B * P)`，其中 `N = bpm.num`、`B = beats_per_bar`、`P = 60 * bpm.den * sample_rate`；任意拍/分拍模型为 `sampleAtTick N B T P bar beat tick = (((bar*B+beat)*T+tick)*P + N*T - 1) / (N*T)`（`Nat` 精确整数上取整），并定义 `u64Max = 2^64-1` 与 `sampleAtTickCapped = min (sampleAtTick ...) u64Max`。
 
@@ -244,6 +279,12 @@ x >  ONE →  ONE
 | `sampleAtTickCapped_eq_of_le` | 精确结果不超过 `u64Max` 时截顶结果等于精确值 |
 | `sampleAtTickCapped_eq_max` | 精确结果超过 `u64Max` 时截顶结果等于 `u64Max` |
 | `sampleAtTick_overflow_witness` | 极端 `bpm.num = 10^18`、`den = 1`、`T = max` 等参数下展开分子超出 `i128` 最大值，但精确结果 `98_956_046_476_800` 仍在 `u64` 内且截顶结果等于精确值（旧 `i128` 实现会错误饱和） |
+| `sampleAtTick_le_nextBar` / `bar_le_barOfSample_sampleAtTick` | 任意 `(bar, beat, tick)` 的样本点落在 `bar` 与 `bar+1` 小节边界之间 |
+| `barOfSample_sampleAtTick_le_succ` / `barOfSample_sampleAtTick_range` | 任意 `beat`/`tick` 下 `barOfSample (sampleAtTick ...)` 只能是 `bar` 或 `bar+1` |
+| `barOfSample_sampleAtTick_eq_bar_of_lt_next` | 样本点严格小于下一小节边界时反推小节恰为 `bar` |
+| `barOfSample_sampleAtTick_eq_succ_of_eq_next` | 样本点恰等于下一小节边界时反推小节为 `bar+1` |
+| `barOfSample_sampleAtTick_eq_succ_iff` | 反推结果为 `bar+1` 当且仅当样本点等于下一小节边界 |
+| `sampleAtTick_boundary_witness` | 边界见证：末分拍上取整恰落到下一小节边界 |
 
 ### `Yue/Rle.lean`（33 条）
 
@@ -398,7 +439,24 @@ x >  ONE →  ONE
 | `nextStepIndex_zero_low` | 索引为 0 且低 3 位 `< 4` 时钳在 0 |
 | `nextStepIndex_max_high` | 索引为 88 且低 3 位 `≥ 4` 时钳在 88 |
 
-该模块只覆盖 nibble 打包往返与步长索引上下界；不建模预测器累加、`i16` 饱和、步长表数值、误差/信噪比、`YLA1` 容器、CRC32 或 trait 适配器。
+该模块覆盖 nibble 打包往返与步长索引上下界；预测器/步长表数值、`i16` 饱和与任意 nibble 序列状态保持见下节 `Yue.AdpcmState`，仍不建模音频误差/信噪比、`YLA1` 容器、CRC32 或 trait 适配器。
+
+### `Yue/AdpcmState.lean`（21 条）
+
+模型：`imaStepTable` 为标准 89 项 IMA 步长表，`imaDelta step nibble` 为步长增量，`clampI16` 为 `i16` 饱和，`ImaValid pred idx` 表示预测器在 `[-32768, 32767]` 且索引在 `[0, 88]`；`decodeStep`/`encodeStep` 与 `runDecode`/`runEncode` 建模逐 nibble 状态转移。
+
+| 定理 | 内容 |
+| --- | --- |
+| `imaStepTable_length` / `imaStepTable_all_le` / `imaStepTable_all_pos` | 步长表恰 89 项，每项在 `[7, 32767]` |
+| `imaStepAt_le_max` / `imaStepAt_pos` / `imaStepAt_zero` / `imaStepAt_max` | 任意索引取步长有界且为正，首项 7、末项 32767 |
+| `imaDelta_le` | 任意 nibble 的增量 `≤ 4 * step` |
+| `clampI16_bounds` / `clampI16_eq_of_bounds` | `i16` 饱和结果恒在 `[-32768, 32767]`，区间内保持不变 |
+| `rawPredictor_fits_i32` / `updatePredictor_bounds` | 合法状态下预测器更新前中间值落在 `i32`，更新后满足 `ImaValid` |
+| `encodeCode_le7` / `encodeNibble_le15` | 编码码位 `≤ 7`，带符号 nibble `≤ 15` |
+| `imaValid_zero` / `decodeStep_preserves` / `encodeStep_preserves` | 零态合法，单步编解码均保持预测器/索引不变量 |
+| `runEncode_preserves` / `runDecode_preserves` / `runEncode_from_zero_valid` / `runDecode_from_zero_valid` | 任意 nibble 序列编解码运行保持不变量，零态出发恒合法 |
+
+该模块是整数数值安全模型，不建模 Rust `i16`/`i32` 位模式逐位实现对拍、浮点误差或感知 SNR。
 
 ### `Yue/Phys.lean`（5 条）
 
@@ -767,7 +825,7 @@ x >  ONE →  ONE
 | `State.step` | `yue_event::step` | 12 种组合逐项一致（人工核对 + Rust 穷举测试），但无形式精化 | **无** |
 | `Doctor.diagnoseAux` | `yue_doctor::diagnose` | 非空链逻辑一致；原因码用 `Nat` 抽象，未逐码映射 | **无** |
 | `Pack.unpack5` / `Pack.packParam` | `yue_core::pack::{pack_trits, unpack_trits, ParamFrame}` | 值域、低位在前、保留码位拒绝一致（穷举 243 字节与 15360 码位测试）；无形式精化证明 | **无** |
-| `Time.sampleAtBar` / `barOfSample` / `sampleAtTick` / `sampleAtTickCapped`（`Nat`） | `yue_time::Tempo::sample_at` / `bar_of_sample`（`i128` 快速路径 + `i128` 溢出时 `Wide256` 精确二分、`u64` 饱和） | 建模 bar 边界互逆、任意 `(bar, beat, tick)` 的 `Nat` 精确上取整、monotonic、ceil 上下界与 `u64` 截顶，并给出旧 `i128` 中间溢出见证；未建模 Rust `i128`/`Wide256` 逐位实现、负数截断、`bar_of_sample` 对任意 `beat`/`tick` 的完整互逆或 Rust 精化 | **无** |
+| `Time.sampleAtBar` / `barOfSample` / `sampleAtTick` / `sampleAtTickCapped`（`Nat`） | `yue_time::Tempo::sample_at` / `bar_of_sample`（`i128` 快速路径 + `i128` 溢出时 `Wide256` 精确二分、`u64` 饱和） | 建模 bar 边界互逆、任意 `(bar, beat, tick)` 的 `Nat` 精确上取整、monotonic、ceil 上下界与 `u64` 截顶，并证明任意拍/分拍反推小节只能为 `bar` 或 `bar+1`（严格小于/等于下一小节边界精确区分），给出旧 `i128` 中间溢出见证；未建模 Rust `i128`/`Wide256` 逐位实现、负数截断或 Rust 精化 | **无** |
 | `Crc32.crc32` / `crc32Parts` / `crcState` / `xorBytes` / `flipByteAt`（`Nat`、`List Nat`） | `yue_codec::frame::crc32_parts` 与 `lossy_wire`/帧容器中的 CRC32 校验 | 建模 IEEE 802.3 多项式递推、空串/`"123456789"` 向量、32 位状态界、状态可组合、异或线性与单比特翻转检出，并桥接抽象 `crc head payload = crc32 (head ++ payload)`；不建模 Rust `u8` 实现精化或密码学完整性 | **无** |
 | `FrameState.decodeYfr1Step` / `decodeYla1Step` / `concealStep` / `encodeStep`（`FrameState`、`EncodeState`、`Except`） | `PcmFrameEncoder/Decoder`、`LossyEncoder/Decoder`、`ImaAdpcmBackend` 的 `encode_into`/`decode_into`/`conceal_into` | 建模失败不改输出/序号、成功追加并序号 `+1`/`u32::MAX` 回绕、conceal 追加静音、编码成功追加整帧与失败不污染；未建模 Rust `Vec`/切片、后端内部状态/错误码、`payload_len` 超 `u32` 或 trait 对象精化 | **无** |
 | `FrameConfigModel.Valid` / `sampleCount` / `payloadBytes`（`Nat`） | `yue_codec::frame::FrameConfig::{new, validate, sample_count, payload_bytes}` | 建模 `1..=192000`、声道 `1..=2`、每声道样本 `1..=5760`、总样本 ≤ 11520、PCM 载荷 ≤ 23040 `< 2^32` 与越界组合拒绝；未建模 `opus_class` 换算、公开字段 struct literal 的入口校验或 Rust 精化 | **无** |
@@ -777,24 +835,24 @@ x >  ONE →  ONE
 | `Http.unsafeHeaderChar` / `allSafeChars` / `status3`（`Nat`、`List Nat`、`Bool`） | `yue_bank::remote::{is_unsafe_log_char, read_head}`（`char`、UTF-8 文本、`split("\r\n")`） | 只建模逐字符控制/格式字符拒绝（C0/C1 控制、零宽/双向格式、分隔符、BOM）、拼接拒绝与三位 ASCII 十进制状态码判定；未建模 UTF-8 解码、字节长度上限、状态行版本/原因短语、头部行解析或 IO | **无** |
 | `Abi.AbiResult` / `physToAbi`（九类返回码与 `PhysErrorTag`） | `yue_abi::{phys_error_code, yue_phys_decode_impulse_v1}`（`i32`、`#[repr(C)]`、原始指针前置条件） | 只建模错误码常量取值、互异性、负数性与 `PhysError` 分支到码值的匹配顺序（含回退 `-1`）；未建模结构体布局、指针/对齐、Rust `match` 实现或解码校验路径 | **无** |
 | `AbiDecode.abiField` / `abiReservedOk` / `abiPositionFinite` / `abiNormalFinite` / `abiDecode` / `AbiDecodeError` / `AbiDecoded`（`List Nat`、`Nat`、`Bool`、`Except`） | `yue_phys::decode_abi_impulse_v1`（`&[u8]`、`u32`/`u64`/`f32`、`PhysError`、`normal_is_unit`） | 只建模 C1 64 字节字段偏移抽取、保留区全零、错误短路优先级（长度 → 版本 → flags → frame → 保留区 → position/normal/energy 有限性 → energy 范围 → normal 单位长度）与成功前置条件；浮点有限性/范围/单位长度是任意布尔谓词，不建模 `f32` 位模式、`1e-6` 容差、浮点平方和/开方、切片边界或 Rust 实现精化 | **无** |
-| `Graph.padList_aligns` / `blockLen_add`（`Nat`） | `yue_graph::{compile_exec_with_resampling, Executor}`（`u64`/`u128`、`i32` 缓冲、延迟线、零阶保持/多相 FIR 边重采样） | 只建模 PDC 补齐与 `ceil` 分块长度代数；未建模拓扑排序存在性、延迟传播、跨速率到达换算的逐样本精化、延迟线/`pending` 环形缓冲、跨块 `last` 采样、预分配边界、`u64`/`u128` 溢出；两种边重采样的频响/失真也没有模型 | **无** |
+| `Graph.padList_aligns` / `blockLen_add`（`Nat`） | `yue_graph::{compile_exec_with_resampling, Executor}`（`u64`/`u128`、`i32` 缓冲、延迟线、零阶保持/多相 FIR 边重采样） | 只建模 PDC 补齐与 `ceil` 分块长度代数；拓扑序存在性、可达无环、最长路径与汇点总延迟由 `Yue.GraphTopo` 抽象覆盖；未建模跨速率到达换算的逐样本精化、延迟线/`pending` 环形缓冲、跨块 `last` 采样、预分配边界、`u64`/`u128` 溢出；两种边重采样的频响/失真也没有模型 | **无** |
 | `Auth.ctEqAux` / `verifyTag`（`List Nat`） | `yue_bank::{verify_hmac_sha256, ManifestSignature::verify}`（固定 32 字节 `u8` 标签） | 只建模固定长度字节序列的“是否相等”累加器语义；未建模 `u8` 位运算、HMAC-SHA256 计算、SHA-256 压缩函数、常数时间执行（编译器是否重排）与校验失败时的错误返回 | **无** |
-| `Resample.phaseAt` / `centerAt` / `outCount` / `latencyOut`（`Nat`） | `yue_resample::Resampler` 与 `yue_graph` 的 FIR 边（`u32`/`u64`、Q31 `i32`、`i128` 累加、固定环形历史、Blackman-windowed sinc 系数、`pending` 输出队列） | 只建模有理位置调度（相位/整数中心/周期/单调）、总输出数代数与 `ceil` 延迟取整的次可加性；未建模系数生成与 `sin_pi` 浮点逼近、Q31 量化、`i128` 累加/舍入/饱和、环形缓冲/`pending` 索引、`process_into`/`flush_into` 状态机、跨块消费与 PDC 的逐样本精化、错误预检与 `u64`/`u128` 溢出；频响/混叠/群延迟/量化误差没有解析界 | **无** |
+| `Resample.phaseAt` / `centerAt` / `outCount` / `latencyOut`（`Nat`） | `yue_resample::Resampler` 与 `yue_graph` 的 FIR 边（`u32`/`u64`、Q31 `i32`、`i128` 累加、固定环形历史、Blackman-windowed sinc 系数、`pending` 输出队列） | 只建模有理位置调度（相位/整数中心/周期/单调）、总输出数代数与 `ceil` 延迟取整的次可加性；`Yue.ResampleFir` 另覆盖 257 抽头点积的 `i128` 界、削波输出 `i32` 界、常值输入归一化恒等，以及 `readyCount`/`centerAvailable` 分块与 flush 调度模型；未建模系数生成与 `sin_pi` 浮点逼近、Q31 量化误差、环形缓冲/`pending` 索引、跨块消费与 PDC 的逐样本 Rust 精化、错误预检与 `u64`/`u128` 溢出；频响/混叠/群延迟没有解析界 | **无** |
 | `Frame.splitFuel` / `splitFrames` / `nextIndex`（`List α`、`Nat`） | `yue_codec::frame::{PcmFrameEncoder, PcmFrameDecoder}`（`Vec<u8>`、小端 `u8`/`u16`/`u32`、CRC32、`samples_per_channel` 上限） | 只建模固定容量分块拼接与 32 位序号回绕；未建模 `YFR1` 字节头与字段偏移、长度/配置/保留字节校验、CRC32 多项式与检错性质、`Vec` 追加与截断、错误时不改输出缓冲/不推进序号、trait 对象或后端编码器 | **无** |
 | `FrameWire.parseYfr1` / `decodeYfr1` / `yfrField` / `yfrConfigOk` / `FrameWireError` / `YfrParsed`（`List Nat`、`Nat`、`Except`） | `yue_codec::frame::{parse_packet, PcmFrameDecoder::decode_into, PcmFrameEncoder::encode_into}`（`&[u8]`、`u8`/`u16`/`u32`、CRC32、`Vec`） | 只建模 YFR1 26 字节头的字段抽取（`fromLE`/`takeN`/`dropN`）、配置/载荷长度、总长度、抽象 CRC 与帧序号的短路优先级/成功前置条件；CRC32 可由 `Yue.Crc32.crc32Parts` 实例化；未建模 Rust 小端编码/切片/`Vec` 追加、`FrameEncoder`/`FrameDecoder` trait 实现或逐位精化 | **无** |
 | `LossyDecode.imaPayloadBytes` / `decodeYla1` / `decodeYla1Ima` / `LossyDecoded` / `LossyDecodeError`（`List Nat`、`Nat`、`Except`） | `yue_codec::adapter::LossyDecoder::decode_into` 与 `ImaAdpcmBackend::{payload_bytes, decode_payload}`（`&[u8]`、`Vec`、`FrameError`） | 只建模 IMA 载荷字节数 `ceil(s/2)`、容器错误包装、序号优先于载荷长度、载荷长度优先于成功及成功前置条件；CRC32 可由 `Yue.Crc32.crc32Parts` 实例化，状态机无副作用另由 `Yue.FrameState` 建模；未建模 Rust 小端编码/切片/`Vec` 追加、后端 `decode_payload` 的预测器/`i16` 饱和/步长表、输出样本数检查或 trait 实现 | **无** |
-| `Adpcm.packNibbles` / `unpackNibbles` / `nextStepIndex`（`List Nat`、`Nat`） | `yue_codec::adapter::{ImaAdpcmBackend, LossyEncoder, LossyDecoder}`（`Vec<u8>`、`i32` 预测器、`i16` 饱和、`YLA1` 头与 CRC32、错误阶段映射） | 只建模 nibble 打包往返与步长索引上下界；未建模预测器/步长表数值、饱和、`Vec` 实现与模型精化、`YLA1` 字节头、CRC32、错误预检无副作用、trait 适配器或 Opus 位流 | **无** |
+| `Adpcm.packNibbles` / `unpackNibbles` / `nextStepIndex`（`List Nat`、`Nat`） | `yue_codec::adapter::{ImaAdpcmBackend, LossyEncoder, LossyDecoder}`（`Vec<u8>`、`i32` 预测器、`i16` 饱和、`YLA1` 头与 CRC32、错误阶段映射） | 只建模 nibble 打包往返与步长索引上下界；`Yue.AdpcmState` 另覆盖 89 项步长表界、增量上界、`i16` 饱和、预测器/索引不变量与任意 nibble 序列编解码保持；未建模 Rust 位级实现精化、音频量化误差/SNR、`Vec` 实现、`YLA1` 字节头、CRC32、错误预检无副作用、trait 适配器或 Opus 位流 | **无** |
 | `Voice.activeCount` / `pickVictim` / `start` / `stop` / `revive` / `dropFirstState` / `dropOldestRetained` / `activeIds` / `writeActiveAux` / `activeIdsInto`（`Nat`、`List Voice`、`List Nat`） | `yue_voice::Pool::{start, stop, revive, evict_oldest_retained, active_ids, active_ids_into}`（`u32`/`u8`/`u64`、`Vec`、`&mut [u32]`） | 只建模容量上限、严格更低优先级抢占、最小键 victim、虚拟化、`stop`/`revive` 状态机语义、id 唯一/新鲜不变量、淘汰保留语音时的 `Stopped` 优先于 `Virtual` 顺序模型，以及 `active_ids_into` 的纯函数前缀写入/尾部保持/容量不足错误语义；未建模 `Vec` 分配/容量、整数宽度与 `next_id` 回绕、原地可变切片/别名、panic 边界或 Rust 实现精化 | **无** |
 | `Wire.leBytesAux` / `beBytesAux` / `fromLE` / `fromBE` / `takeN` / `dropN` / `decodeFieldsLE` / `decodeFieldsBE` / `abiV1Widths` / `fieldOffsets` / `parseWireHeader` / `validateHeader` / `checkPacketLen` / `validatePacket`（`Nat`、`List Nat`、`List (Nat × Nat)`、`Except WireError ...`） | `yue_codec::lossy_wire::{encode_prefix, encode_header, read_header, check_packet_len, ...}`；`yue_conformance/tests/wire_fields.rs` 与 `phys_abi.rs` 的独立字节模型；`yue_phys::{ABI_OFFSET_*, ABI_FIELD_WIDTHS, decode_abi_impulse_v1}` | 只建模小端/大端数值往返、字符串接编解码、字段流精确长度判定（长度等于宽度和才成功）、`YLA1` 字段宽度 22/26、前缀/头部累计偏移、26 字节头部解析、`YLA1` 校验短路顺序与八种错误变体（含长度溢出/截断/尾随与 CRC 相等判定），以及 C1 64 字节布局的宽度/累计偏移/保留零判定；未建模 Rust `to_le_bytes` / `from_le_bytes` 逐位精化、切片边界与错误返回、`f32` 位模式与有限性、CRC32 多项式数值与检错性质、Rust `parse_packet` 的无副作用精化、`FrameError`/`PhysError` 实际构造、外部后端工厂或 `yue-phys` JSON 解析器/比较器 | **无** |
 
-因此，README 里只说"541 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"614 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。
 3. 把 `mix`/`mix_into` 的整数列表模型与 Rust 实现做精化（`Yue.Acc` 已覆盖 64 路累加不溢出、出口输出界，以及校验/写入的纯函数模型；仍未建模 `Vec`/切片/`usize`/`u32`、排序分配或逐位实现精化）。
-4. 把时间模型扩展到任意 `beat`/`tick`，并覆盖 `i128` 与 `u64` 截断。
+4. 把任意 `beat`/`tick` 时间模型与 Rust `i128`/`Wide256`/二分及 `u64` 截断路径做逐位精化（整数模型的任意拍/分拍互逆已由 `Yue.Time` 覆盖）。
 
-前几项是 M1–M2 的证明任务，当前只完成了其中一部分（`Yue.Graph` 的 PDC 补齐与分块恒等式、`Yue.Acc` 的累加器/输出/校验写入模型、`Yue.Rle` 的字节层、65535 拆分与错误变体/拒绝顺序模型），其余**未完成**。
+前几项是 M1–M2 的证明任务，当前只在整数抽象层完成了其中一部分（`Yue.Graph`/`Yue.GraphTopo`、`Yue.Resample`/`Yue.ResampleFir`、`Yue.Time`、`Yue.Acc`、`Yue.Rle`、`Yue.Adpcm`/`Yue.AdpcmState` 等），与 Rust 实现之间的逐位精化仍未完成。
 
 ## 明确没有证明的部分
 
@@ -806,11 +864,11 @@ x >  ONE →  ONE
 - Biquad 稳定判据与复极点位置的等价性（Rust 的 `is_stable` 是判据，不是定理）。
 - RLE 的 Rust `i16` 双补码位模式、`xs.len() as u32` 截断、`Vec`/切片实现、`try_reserve_exact` 分配失败（`OutOfMemory`）与 `usize` 累加溢出、编码器与真实 `runs` 结果的逐位精化及压缩率（Lean 已证列表级 `expand (runs xs) = xs`、按任意正上限含 65535 的拆分保持展开，以及 `YRL1` 魔数/4 字节 count/4 字节记录/零游程/残尾/`count` 超上限或不一致拒绝的字节层往返与 `badMagic`/`badLength` 错误变体模型；字节层另由长游程边界、500 组随机往返与对抗性头部测试覆盖）。
 - 帧容器的 Rust 小端读写、字节缓冲/trait 实现精化（Lean 已证列表级固定帧长分块往返与 32 位序号回绕，`Yue.FrameWire` 的头部布局/配置/载荷长度/总长度/CRC 短路优先级与序号匹配，`Yue.FrameConfig` 的 `validate` 边界与载荷上界，`Yue.FrameState` 的解码/编码/conceal 状态机与失败无副作用，以及 `Yue.Crc32` 的显式 IEEE CRC32 递推、标准向量、线性与单比特检错；CRC32 不是密码学完整性；仍无 Opus 位流、有损压缩或丢包补偿音质模型；Rust 侧由 `frame_wire.rs`、`frame_state.rs`、`frame_config.rs` 等性质测试锁定偏移、优先级与状态语义）。
-- 有损适配容器 `YLA1` 的完整字节数组布局与 Rust 字节/切片实现精化（Lean 已证小端/大端字节表往返、字段串编解码、字段流精确长度判定、YLA1 前缀/头部累计偏移与 26 字节头部解析、magic → version → format → reserved → config → 长度 → CRC 的整数短路顺序与八种错误变体模型，`Yue.LossyDecode` 的 `YLA1` 解码容器错误→序号→IMA 载荷长度优先级、`ceil(sampleCount/2)` 边界与成功前置条件，`Yue.FrameState` 的解码/conceal/编码状态机与失败无副作用，以及 `Yue.Crc32` 的显式多项式递推与单比特检错；但不建模 Rust `parse_packet`/`decode_into` 的逐位精化）；IMA ADPCM 的预测器/步长表数值精度、量化失真/SNR、`i16` 饱和路径与跨平台位流精化（Lean 只证 nibble 打包往返、步长索引上下界与载荷字节数公式，不证预测器与样本重建）；外部后端工厂实现；不实现也不证明任何 Opus 位流兼容性。
+- 有损适配容器 `YLA1` 的完整字节数组布局与 Rust 字节/切片实现精化（Lean 已证小端/大端字节表往返、字段串编解码、字段流精确长度判定、YLA1 前缀/头部累计偏移与 26 字节头部解析、magic → version → format → reserved → config → 长度 → CRC 的整数短路顺序与八种错误变体模型，`Yue.LossyDecode` 的 `YLA1` 解码容器错误→序号→IMA 载荷长度优先级、`ceil(sampleCount/2)` 边界与成功前置条件，`Yue.FrameState` 的解码/conceal/编码状态机与失败无副作用，以及 `Yue.Crc32` 的显式多项式递推与单比特检错；但不建模 Rust `parse_packet`/`decode_into` 的逐位精化）；IMA ADPCM 的量化失真/SNR 与 Rust 位级实现精化（`Yue.Adpcm` 证 nibble 打包往返与步长索引上下界，`Yue.AdpcmState` 证 89 项步长表界、`imaDelta ≤ 4*step`、`i16` 饱和、预测器/索引不变量与任意 nibble 序列编解码保持；仍不证音频失真或跨平台位流）；外部后端工厂实现；不实现也不证明任何 Opus 位流兼容性。
 - PHYS-AUDIO C1 离线桥的 JSON 解析器、SHA-256 校验、浮点能量/法线合法性（含 `1e-6` 单位长度容差）、参考脉冲渲染与 WAV 相对误差/SNR 判据：只有 Rust 单元/一致性测试，没有 Lean 模型或精化证明；C1 64 字节结构体有整数布局模型（`Yue.Wire` 的 `abiV1Widths`/`fieldOffsets`/`abiV1_decode_encode`/`abiV1_encode_length`/`leBytesAux_eq_zero_iff`）与字节级错误优先级/成功前置条件模型（`Yue.AbiDecode`，浮点有限性/范围/法线单位长度为抽象布尔谓词），另有 Rust 偏移/拒绝分支性质测试（`phys_abi.rs`）；不建模 Rust `f32` 位模式解码、`1e-6` 容差、浮点舍入、切片边界或 `Vec` 实现。
-- `Tempo::sample_at` 的 Rust 逐位实现精化（Lean 已把模型扩到任意 `beat`/`tick` 的 `Nat` 精确上取整、monotonic、ceil 上下界与 `u64` 截顶，并给出旧 `i128` 中间溢出见证；Rust 侧用 `i128` 快速路径加溢出时的 `Wide256` 精确二分修复并由 `time_exact.rs` 极端回归锁定，但不建模 `Wide256` 逐位实现、负数截断或 `bar_of_sample` 对任意 `beat`/`tick` 的完整互逆）。
-- 图拓扑排序存在性、延迟传播、跨速率到达换算与执行器实现的精化（Rust 侧有随机 DAG 对拍与分块一致性测试；Lean 只证了 PDC 补齐与 `ceil` 分块望远镜恒等式，不含延迟线、重采样与缓冲区实现）。
-- 零阶保持重采样的频响、混叠与失真界；`yue-resample` 多相 FIR 的频响/阻带衰减/混叠/群延迟/量化误差界、跨平台系数确定性与流式实现精化（Lean 只证了相位/中心调度、总输出数代数与 `ceil` 延迟取整充足性，不证图执行器 `pending` 队列与 PDC 精化）。
+- `Tempo::sample_at` 的 Rust 逐位实现精化（Lean 已把模型扩到任意 `beat`/`tick` 的 `Nat` 精确上取整、monotonic、ceil 上下界与 `u64` 截顶，并给出旧 `i128` 中间溢出见证；Rust 侧用 `i128` 快速路径加溢出时的 `Wide256` 精确二分修复并由 `time_exact.rs` 极端回归锁定，但不建模 `Wide256` 逐位实现或负数截断；任意 `beat`/`tick` 的整数反推关系已由 `Yue.Time` 覆盖为 `{bar, bar+1}` 并以边界充要条件区分）。
+- 图执行器内存实现与跨速率逐样本精化（拓扑序存在性、可达无环、最长路径与汇点总延迟的整数模型已由 `Yue.GraphTopo` 覆盖，PDC 补齐与分块恒等式由 `Yue.Graph` 覆盖；Rust 侧有随机 DAG/DFS 最长路 oracle 对拍与分块一致性测试；仍不含延迟线、重采样与缓冲区实现）。
+- 零阶保持重采样的频响、混叠与失真界；`yue-resample` 多相 FIR 的频响/阻带衰减/混叠/群延迟/量化误差界、跨平台系数确定性与 Rust 环形缓冲逐位精化（Lean 已证相位/中心调度、总输出数代数、`ceil` 延迟取整充足性，以及 `Yue.ResampleFir` 的点积 `i128` 界、削波 `i32` 界、常值增益和分块/flush 调度模型；不证图执行器 `pending` 队列与 PDC 精化）。
 - 语音池 `Vec`/整数溢出、`next_id` 32 位回绕、原地可切片写入/别名与 Rust 精化（容量、抢占、虚拟化、`stop`/`revive` 状态机、id 不变量与 `active_ids_into` 纯函数前缀/尾部/错误语义已由 `Yue.Voice` 覆盖；Rust 侧另有 100 组 × 500 次随机操作、`BTreeMap` 预言机对拍，以及 60 组 × 300 次随机 `active_ids_into` 尾部保持与短缓冲不变性测试）。
 - SHA-256 与 HMAC-SHA256 的密码学安全性（抗碰撞、PRF/不可伪造性）、Rust 实现与 FIPS 180-4 / RFC 2104 的逐位精化，以及常数时间执行（只有 NIST/RFC 4231 测试向量与流式对拍；Lean 只证比较函数返回值语义）。
 - 本地 CAS 的文件系统布局、原子改名、`fsync` 与并发行为（只有单进程测试，没有形式模型）。
@@ -818,14 +876,14 @@ x >  ONE →  ONE
 
 ## 待证清单（按价值排序）
 
-已完成：bar 边界时间互逆、任意 `beat`/`tick` 精确上取整/单调/ceil 上下界/`u64` 截顶与溢出见证见 `Yue.Time`（18 条），列表级 RLE 往返、`YRL1` 字节层、65535 拆分与错误变体/拒绝顺序见 `Yue.Rle`（33 条），Q31 饱和加/增益整数模型见 `Yue.Fixed`（11 条），实际 `mix` 的增益未削波商、64 路 `i64` 累加器安全界、出口输出界与 `mix_into` 纯函数校验/写入模型见 `Yue.Acc`（37 条），语音池容量/抢占/虚拟化/`stop`/`revive` 状态机/id 不变量/淘汰顺序与 `active_ids_into` 纯函数写入语义见 `Yue.Voice`（92 条定理），HTTP 响应头字符安全边界见 `Yue.Http`（9 条），C ABI 错误码映射见 `Yue.Abi`（6 条），C1 64 字节 ABI 解码错误优先级与成功前置条件见 `Yue.AbiDecode`（23 条，浮点部分为抽象谓词），`YLA1` 解码容器错误→序号→IMA 载荷长度优先级、载荷公式边界与成功前置条件见 `Yue.LossyDecode`（41 条），显式 IEEE CRC32 递推/标准向量/线性/单比特检错及抽象 `crc` 桥接见 `Yue.Crc32`（29 条），YFR1/YLA1/编码器状态机与失败无副作用见 `Yue.FrameState`（25 条），`FrameConfig::validate` 边界与载荷上界见 `Yue.FrameConfig`（15 条）；与 Rust 的差异见上表。剩余：
+已完成：bar 边界时间互逆、任意 `beat`/`tick` 精确上取整/单调/ceil 上下界/`u64` 截顶、溢出见证及反推 `{bar, bar+1}` 边界充要关系见 `Yue.Time`（26 条），IMA 数值安全见 `Yue.AdpcmState`（21 条），图拓扑与最长延迟见 `Yue.GraphTopo`（23 条），多相 FIR 数值界与调度见 `Yue.ResampleFir`（21 条），列表级 RLE 往返、`YRL1` 字节层、65535 拆分与错误变体/拒绝顺序见 `Yue.Rle`（33 条），Q31 饱和加/增益整数模型见 `Yue.Fixed`（11 条），实际 `mix` 的增益未削波商、64 路 `i64` 累加器安全界、出口输出界与 `mix_into` 纯函数校验/写入模型见 `Yue.Acc`（37 条），语音池容量/抢占/虚拟化/`stop`/`revive` 状态机/id 不变量/淘汰顺序与 `active_ids_into` 纯函数写入语义见 `Yue.Voice`（92 条定理），HTTP 响应头字符安全边界见 `Yue.Http`（9 条），C ABI 错误码映射见 `Yue.Abi`（6 条），C1 64 字节 ABI 解码错误优先级与成功前置条件见 `Yue.AbiDecode`（23 条，浮点部分为抽象谓词），`YLA1` 解码容器错误→序号→IMA 载荷长度优先级、载荷公式边界与成功前置条件见 `Yue.LossyDecode`（41 条），显式 IEEE CRC32 递推/标准向量/线性/单比特检错及抽象 `crc` 桥接见 `Yue.Crc32`（29 条），YFR1/YLA1/编码器状态机与失败无副作用见 `Yue.FrameState`（25 条），`FrameConfig::validate` 边界与载荷上界见 `Yue.FrameConfig`（15 条）；与 Rust 的差异见上表。剩余：
 
 1. `mix`/`mix_into` 的 Rust 实现精化（`Yue.Acc` 已覆盖 64 路累加不溢出、出口输出界，以及校验短路/错误不改写/成功逐槽写入的纯函数模型；仍未建模 `Vec`/切片/`usize`/`u32`、排序分配或逐位实现）。
-2. 图拓扑序存在性与延迟传播（DAG 上的归纳）；执行器精化与零阶保持重采样的误差模型（PDC 补齐与分块恒等式已由 `Yue.Graph` 覆盖）；多相 FIR 重采样的卷积/累加/环形缓冲精化与频响误差模型（位置调度与输出数已由 `Yue.Resample` 覆盖）。
+2. 图执行器内存状态/逐位精化与零阶保持重采样的误差模型（PDC 补齐与分块恒等式由 `Yue.Graph` 覆盖，拓扑序存在性、无环可达、最长路径与总延迟由 `Yue.GraphTopo` 覆盖）；多相 FIR 的浮点系数生成、频响/混叠误差模型与环形缓冲 Rust 逐位精化（位置调度与输出数由 `Yue.Resample` 覆盖，数值界/削波/分块调度由 `Yue.ResampleFir` 覆盖）。
 3. `Tempo::sample_at` 的 Rust `Wide256`/二分与 `bar_of_sample` 任意 `beat`/`tick` 互逆精化（整数模型已有）。
 4. 本地 CAS 的字节层布局与文件系统操作细化；远端对象存储的 HTTP 传输与校验实现细化（键值层已由 `Yue.Remote` 覆盖，响应头字符安全边界与三位状态码判定已由 `Yue.Http` 覆盖，但不含 UTF-8/完整头部解析）。
 5. Rust 帧容器字节缓冲/trait 实现与逐位精化（CRC32 多项式/检错、`FrameConfig` 边界、状态机无副作用均已建模）。
-6. 有损适配容器 `YLA1` 的完整字节数组与 Rust 实现精化；IMA ADPCM 预测器/步长表数值误差界与 `i16` 饱和精化（nibble 打包与索引上下界已由 `Yue.Adpcm` 覆盖；小端数值往返、22/26 宽度算术、字段流精确长度判定、YLA1 前缀/头部累计偏移、26 字节头部解析及 magic → version → format → reserved → config → 长度 → CRC 校验顺序与八种错误变体模型已由 `Yue.Wire` 覆盖；解码容器错误→序号→IMA 载荷长度优先级、`ceil(s/2)` 边界与成功前置条件已由 `Yue.LossyDecode` 覆盖，Rust 侧由 `lossy_decode.rs` 2 个性质测试锁定）；C1 64 字节 ABI 的字段宽度/累计偏移/字段级编解码/保留零已由 `Yue.Wire` 覆盖，解码错误优先级与成功前置条件的整数模型已由 `Yue.AbiDecode` 覆盖，剩余的是 Rust `f32` 位模式解码、`1e-6` 法线容差与逐位精化。
+6. 有损适配容器 `YLA1` 的完整字节数组与 Rust 实现精化；IMA ADPCM 的 Rust 位级实现与量化 SNR（nibble 打包与索引上下界由 `Yue.Adpcm` 覆盖，步长表界/增量界/`i16` 饱和/预测器与索引不变量/任意 nibble 序列状态保持由 `Yue.AdpcmState` 覆盖；小端数值往返、22/26 宽度算术、字段流精确长度判定、YLA1 前缀/头部累计偏移、26 字节头部解析及 magic → version → format → reserved → config → 长度 → CRC 校验顺序与八种错误变体模型已由 `Yue.Wire` 覆盖；解码容器错误→序号→IMA 载荷长度优先级、`ceil(s/2)` 边界与成功前置条件已由 `Yue.LossyDecode` 覆盖，Rust 侧由 `lossy_decode.rs` 2 个性质测试锁定）；C1 64 字节 ABI 的字段宽度/累计偏移/字段级编解码/保留零已由 `Yue.Wire` 覆盖，解码错误优先级与成功前置条件的整数模型已由 `Yue.AbiDecode` 覆盖，剩余的是 Rust `f32` 位模式解码、`1e-6` 法线容差与逐位精化。
 7. 语音池 Rust 整数宽度/溢出模型精化与 `&mut [u32]` 原地写入精化（容量、抢占、虚拟化、`stop`/`revive` 状态机、id 不变量、`Stopped` 优先淘汰顺序与 `active_ids_into` 纯函数前缀/尾部/错误语义已由 `Yue.Voice` 覆盖）。
 
 ## 为什么不用 Mathlib

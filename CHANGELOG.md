@@ -39,6 +39,14 @@
 - `FrameConfig` 与编码路径细化（2026-12-18）：新增 `Yue.FrameConfig`（15 条）证明 `validate` 的采样率/声道/每声道样本边界、合法配置总样本 ≤ 11520 与 PCM16 载荷 ≤ 23040 `< 2^32`，并锁定六类越界组合拒绝；新增 `crates/yue-conformance/tests/frame_config.rs`（2 个测试）覆盖边界校验、最大合法配置 PCM/IMA 往返、非法公开字段配置拒绝，以及 PCM/有损编码器失败无副作用、成功前缀保留、序号回绕与 `reset` 后端归位。
 - fuzz 与确定性冒烟扩展（2026-12-18）：新增 `voice`（语音池操作序列与容量/`active_ids_into` 不变量）、`graph`（图编译与两种重采样模式执行）与 `resample`（任意比率规划及小比率 `process_into`/`flush_into`/溢出查询）三个 fuzz 目标，语料扩至 9 目标 48 个文件，CI `fuzz-run` 覆盖全部目标；`parser_fuzz_smoke` 增加三类确定性驱动、全部新语料回归与 `ManifestSignature::parse` 随机文本覆盖；`bank_manifest.rs` 新增签名解析/验证/篡改与畸形文本回归测试。共 **27 个模块、541 条定理**、**311 个 `#[test]`**（全仓 312 passed，21 个一致性套件）。
 
+### 工程加固（续六）
+
+- IMA ADPCM 数值安全（2026-12-18）：新增 `proofs/Yue/AdpcmState.lean`（21 条）建模 89 项标准步长表有界且为正、`imaDelta ≤ 4 * step`、更新前中间量落在 `i32`、`i16` 饱和、预测器 `[-32768, 32767]` 与索引 `[0, 88]` 不变量，以及任意 nibble 序列编解码保持不变量；`adapter_tests.rs` 增加小状态穷举与随机参考模型对拍测试（单测 13 个）。
+- 时间互逆与大整数对拍（2026-12-18）：`Yue.Time` 扩至 26 条，证明任意 `(bar, beat, tick)` 的 `sampleAtTick` 落在 `bar` 与下一小节边界之间，反推小节只能是 `bar` 或 `bar+1`，严格小于边界为 `bar`、恰等于边界为 `bar+1` 并给出充要关系与边界见证；`time_exact.rs` 新增零依赖 `BigU` 大整数极端参数对拍（共 6 个测试）。
+- 多相 FIR 数值界与调度模型（2026-12-18）：新增 `proofs/Yue/ResampleFir.lean`（21 条）证明 257 抽头点积 `firMaxAbs < 2^127`、累加与舍入偏移不溢出 `i128`、削波输出在 `[-ONE, ONE]` 与 `i32` 范围、归一化相位常值恒等，以及 `readyCount`/`centerAvailable`、flush 达到 `outCount`、分块输出可加且保持下一输出序号状态；`yue-resample` 新增 3 个极值单测（共 16 个），`resample_stream.rs` 增加运行中输出数与独立 `ready` 公式/分块无关性测试（共 2 个）。
+- 图拓扑与延迟传播（2026-12-18）：新增 `proofs/Yue/GraphTopo.lean`（23 条）证明 `inputMax` 可取得、`arrival_eq`、任意路径权值 `PathLat ≤ arrival` 且最长路径取到、`padFor` 对齐、`range_is_topo`/`TopoOrder`、可达下标严格增大与无环、汇点列表及 `totalLatency` 取得；`graph_latency.rs` 使用独立 DFS 判环与记忆化最长路 oracle 对拍任意节点下标排列的随机 DAG 与任意随机图（共 4 个测试）。
+- 结构化 fuzz 与语料扩展（2026-12-18）：新增状态化目标 `frame_codec`，扩展 `graph`（更多节点、执行块与构造环断言）、`resample`（最大 2048 相位、160/147、1/1,000,000、2047/1,000,000、最大抽头 128、half=1）、`phys`（`parse_events(text,0)`、`parse_bundle`、`decode_abi_impulse_v1`）及 `parser_fuzz_smoke` 对应驱动；语料库扩至 10 目标 58 个种子文件，CI `fuzz-run` 覆盖全部目标。共 **30 个模块、614 条定理**、**321 个 `#[test]`**（全仓 322 passed，21 个一致性套件）。
+
 ### 安全
 
 - 安全审计修复（2026-12-18）：

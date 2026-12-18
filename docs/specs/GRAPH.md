@@ -31,6 +31,8 @@ count = end - start
 - `blockLen n d t 0 = 0`；
 - `blockLen_add`：相邻块长度相加等于合并块长度（分块望远镜恒等式）。
 
+`Yue.GraphTopo`（23 条）进一步建模拓扑序与延迟传播：`inputMax` 极值可取得、`arrival_eq`、任意路径权值 `PathLat ≤ arrival` 且最长路径取到 `arrival`、`padFor` 对齐、`range_is_topo`/`TopoOrder`、可达节点下标严格增大因此无环，以及汇点列表与 `totalLatency` 由汇点取得。
+
 ## 3. 延迟与 PDC
 
 - 节点的 `latency` 以**该节点自身采样率**的样本数计，执行器用每节点延迟线真实延迟输出（初值为 0）。
@@ -136,5 +138,6 @@ pos = floor(k * dst.den * src.num / (dst.num * src.den))
 
 - Rust：`crates/yue-graph/src/exec.rs` 单测覆盖 PDC 补齐、跨速率延迟取整、跨块重采样、分块一致性、增益/混音数值对拍、错误预检不推进状态、短源静音补齐、超大 `max_base_block`/速率/延迟/节点数触发 `InvalidBlockSize`/`ResourceLimit`；FIR 模式另覆盖延迟/PDC 补齐、单边结果与独立 `Resampler + delayDst` 逐样本对拍、整块与逐块执行一致、同速率边直通、比例超限拒绝、FIR 并行路径 PDC 对齐、最大 2048 相位上采样，以及大量 FIR 边时重采样器系数表计入预算并触发 `ResourceLimit`（`fir_resampler_coefficients_are_charged_to_work_budget`）。
   `crates/yue-conformance/tests/graph_executor.rs` 用固定种子随机 DAG（单速率、多速率 ZOH、多速率 FIR 各 40 组）验证不同分块方式输出逐样本一致。
-- Lean：`proofs/Yue/Graph.lean` 证明 PDC 补齐与块划分望远镜恒等式（整数抽象）；`proofs/Yue/Resample.lean` 的 `ceilDivR_add_ge` 与 `outCount_latency_gap` 覆盖 FIR 边延迟取整的输出充足性代数。
-- **未证明**：拓扑排序存在性、延迟传播的 DAG 归纳；执行器实现的精化（延迟线、`pending` 环形缓冲容量界、跨块 `last` 采样、预分配边界、`u64`/`u128` 溢出、FIR 流式状态机）；零阶保持与多相 FIR 的频响/失真/混叠/群延迟/量化误差界；真实实时回调时序与性能。
+- Rust（续）：`crates/yue-conformance/tests/graph_latency.rs`（4 个测试）用独立 DFS 判环与记忆化最长路 oracle 对拍任意节点下标排列的随机 DAG 及任意随机有环/无环图，核对 `Compile` 的 `order`/`pad`/`arrival`/`total` 与 `GraphError::Cycle`。
+- Lean：`proofs/Yue/Graph.lean` 证明 PDC 补齐与块划分望远镜恒等式；`proofs/Yue/GraphTopo.lean` 证明拓扑序存在性（`range_is_topo`）、无环可达（`topo_no_cycle`）、最长路径取得（`arrival_attained`）、`padFor` 对齐与汇点总延迟取得（`totalLatency_attained`）；`proofs/Yue/Resample.lean` 的 `ceilDivR_add_ge`/`outCount_latency_gap` 与 `Yue.ResampleFir` 的调度模型覆盖 FIR 边输出充足性与分块/flush 状态。
+- **未证明**：图执行器内存实现的精化（延迟线、`pending` 环形缓冲容量界、跨块 `last` 采样、预分配边界、`u64`/`u128` 溢出、FIR 流式状态机与 Rust 逐位精化）；零阶保持与多相 FIR 的频响/失真/混叠/群延迟/量化误差界；真实实时回调时序与性能。

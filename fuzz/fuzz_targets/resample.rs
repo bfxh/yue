@@ -1,6 +1,6 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use yue_resample::Resampler;
+use yue_resample::{Resampler, MAX_HALF_LEN, MAX_PHASES};
 
 fuzz_target!(|data: &[u8]| {
     if data.len() < 8 {
@@ -11,25 +11,39 @@ fuzz_target!(|data: &[u8]| {
     let _ = Resampler::plan_default(up_any, down_any);
     let _ = Resampler::default_work_samples(up_any, down_any);
 
-    let up = u32::from(data[0] % 16) + 1;
-    let down = u32::from(data[1] % 16) + 1;
-    let half = 1 + usize::from(data.get(2).copied().unwrap_or(0) % 4);
+    let flag = data.get(3).copied().unwrap_or(0);
+    let (up, down) = match flag {
+        0xFF => (MAX_PHASES, 1),
+        0xFE => (160, 147),
+        0xFD => (1, 1_000_000),
+        0xFC => (2047, 1_000_000),
+        _ => (
+            1 + u32::from(data[0]) % 64,
+            1 + u32::from(data[1]) % 64,
+        ),
+    };
+    let half = match flag {
+        0xFB => MAX_HALF_LEN,
+        0xFA => 1,
+        _ => 1 + usize::from(data.get(2).copied().unwrap_or(0) % 8),
+    };
     let mut resampler = match Resampler::with_half_len(up, down, half) {
         Ok(r) => r,
         Err(_) => return,
     };
     assert_eq!(resampler.up(), up / gcd(up, down));
     assert_eq!(resampler.down(), down / gcd(up, down));
+    let input_len = if up >= 512 { 4 } else { data.len().min(32) };
     let input: Vec<i32> = data
         .iter()
-        .take(32)
+        .take(input_len)
         .map(|&b| i32::from(b as i8) * 4096)
         .collect();
     let capacity = resampler
         .output_capacity(input.len())
         .unwrap_or(0)
-        .min(4096);
-    let mut out = vec![0i32; capacity];
+        .min(32768);
+    let mut out = vec![0i32; capacity.max(32768)];
     let _ = resampler.process_into(&input, &mut out);
     let _ = resampler.flush_into(&mut out);
     let _ = resampler.output_capacity(usize::MAX);

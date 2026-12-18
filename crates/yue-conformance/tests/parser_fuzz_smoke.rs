@@ -2,12 +2,15 @@
 
 use yue_bank::{parse_hex, Manifest};
 use yue_codec::lossy_wire;
-use yue_codec::{FrameConfig, FrameDecoder, ImaAdpcmBackend, LossyDecoder, PcmFrameDecoder};
+use yue_codec::{
+    FrameConfig, FrameDecoder, FrameEncoder, FrameError, ImaAdpcmBackend, LossyDecoder,
+    LossyEncoder, PcmFrameDecoder, LOSSY_HEADER_BYTES,
+};
 use yue_graph::{
-    compile_exec, compile_exec_with_resampling, ExecNode, Executor, Rate, ResampleMode,
+    compile_exec, compile_exec_with_resampling, ExecError, ExecNode, Executor, Rate, ResampleMode,
 };
 use yue_phys::{decode_abi_impulse_v1, parse_events, parse_manifest};
-use yue_resample::Resampler;
+use yue_resample::{Resampler, MAX_HALF_LEN, MAX_PHASES};
 use yue_voice::{Pool, StartOutcome, VoiceState};
 
 fn exercise_frame_decoders(data: &[u8]) {
@@ -22,6 +25,190 @@ fn exercise_frame_decoders(data: &[u8]) {
     let _ = lossy.decode_into(data, &mut lossy_out);
     let mut concealed = Vec::new();
     let _ = lossy.conceal_into(&mut concealed);
+}
+
+fn decode_lossy_checked(
+    dec: &mut LossyDecoder<ImaAdpcmBackend>,
+    packet: &[u8],
+    out: &mut Vec<i16>,
+    sample_count: usize,
+    payload_bytes: u32,
+) -> bool {
+    let before_index = dec.expected_index();
+    let before_len = out.len();
+    match dec.decode_into(packet, out) {
+        Ok(info) => {
+            assert_eq!(info.frame_index, before_index);
+            assert_eq!(dec.expected_index(), before_index.wrapping_add(1));
+            assert_eq!(out.len(), before_len + sample_count);
+            assert_eq!(info.payload_bytes, payload_bytes);
+            assert!(!info.concealed);
+            true
+        }
+        Err(_) => {
+            assert_eq!(dec.expected_index(), before_index);
+            assert_eq!(out.len(), before_len);
+            false
+        }
+    }
+}
+
+fn exercise_frame_codec(data: &[u8]) {
+    if data.len() < 6 {
+        return;
+    }
+    let raw_rate = u32::from(data[0]) | (u32::from(data[1]) << 8) | (u32::from(data[2]) << 16);
+    let sample_rate = 1 + raw_rate % 192_000;
+    let channels = 1 + data[3] % 2;
+    let samples_per_channel = 1 + u16::from(data[4] % 32);
+    let cfg = match FrameConfig::new(sample_rate, channels, samples_per_channel) {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let sample_count = cfg.sample_count();
+    let payload_bytes = match u32::try_from(ImaAdpcmBackend::payload_bytes(&cfg)) {
+        Ok(n) => n,
+        Err(_) => return,
+    };
+    let start_index = match data[5] % 4 {
+        0 => 0,
+        1 => u32::MAX - 1,
+        2 => u32::MAX,
+        _ => u32::from_le_bytes([data[0], data[1], data[2], data[3]]),
+    };
+    let backend = match ImaAdpcmBackend::new(cfg) {
+        Ok(b) => b,
+        Err(_) => return,
+    };
+    let mut encoder = match LossyEncoder::with_start_index(cfg, backend.clone(), start_index) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    let mut decoder = match LossyDecoder::with_start_index(cfg, backend, start_index) {
+        Ok(d) => d,
+        Err(_) => return,
+    };
+    let mut packets: Vec<Vec<u8>> = Vec::new();
+    let mut decoded: Vec<i16> = Vec::new();
+    for chunk in data[6..].chunks(4).take(48) {
+        let op = chunk[0] % 8;
+        let arg1 = chunk.get(1).copied().unwrap_or(0);
+        let arg2 = chunk.get(2).copied().unwrap_or(0);
+        match op {
+            0 => {
+                let pcm: Vec<i16> = (0..sample_count)
+                    .map(|k| {
+                        let b = chunk[k % chunk.len()];
+                        (i16::from(b) - 128) * 200
+                    })
+                    .collect();
+                let before_index = encoder.next_index();
+                let mut packet = vec![0x5Au8; 3];
+                let info = encoder
+                    .encode_into(&pcm, &mut packet)
+                    .expect("valid IMA frame encodes");
+                assert_eq!(info.frame_index, before_index);
+                assert_eq!(info.payload_bytes, payload_bytes);
+                assert_eq!(encoder.next_index(), before_index.wrapping_add(1));
+                assert_eq!(&packet[..3], &[0x5A; 3]);
+                assert_eq!(
+                    packet.len(),
+                    3 + LOSSY_HEADER_BYTES + payload_bytes as usize
+                );
+                packets.push(packet[3..].to_vec());
+                if packets.len() > 8 {
+                    packets.remove(0);
+                }
+            }
+            1 => {
+                if let Some(packet) = packets.last() {
+                    let _ = decode_lossy_checked(
+                        &mut decoder,
+                        packet,
+                        &mut decoded,
+                        sample_count,
+                        payload_bytes,
+                    );
+                }
+            }
+            2 => {
+                if let Some(last) = packets.last().cloned() {
+                    let mut bad = last;
+                    match arg1 % 3 {
+                        0 => {
+                            let keep = arg2 as usize % bad.len();
+                            bad.truncate(keep);
+                        }
+                        1 => {
+                            let idx = arg2 as usize % bad.len();
+                            bad[idx] ^= 1;
+                        }
+                        _ => bad.push(0xAA),
+                    }
+                    let accepted = decode_lossy_checked(
+                        &mut decoder,
+                        &bad,
+                        &mut decoded,
+                        sample_count,
+                        payload_bytes,
+                    );
+                    assert!(!accepted, "corrupted packet must not decode");
+                }
+            }
+            3 => {
+                let before_index = decoder.expected_index();
+                let before_len = decoded.len();
+                let info = decoder.conceal_into(&mut decoded).expect("conceal");
+                assert!(info.concealed);
+                assert_eq!(info.frame_index, before_index);
+                assert_eq!(info.payload_bytes, 0);
+                assert_eq!(decoder.expected_index(), before_index.wrapping_add(1));
+                assert_eq!(decoded.len(), before_len + sample_count);
+                assert!(decoded[before_len..].iter().all(|&x| x == 0));
+            }
+            4 => {
+                encoder.reset();
+                decoder.reset();
+                assert_eq!(encoder.next_index(), 0);
+                assert_eq!(decoder.expected_index(), 0);
+            }
+            5 => {
+                let wrong_len = if arg1 & 1 == 0 {
+                    sample_count - 1
+                } else {
+                    sample_count + 1
+                };
+                let wrong = vec![0i16; wrong_len];
+                let before_index = encoder.next_index();
+                let mut out = vec![0xA5u8; 3];
+                let res = encoder.encode_into(&wrong, &mut out);
+                assert!(matches!(res, Err(FrameError::WrongFrameSize { .. })));
+                assert_eq!(encoder.next_index(), before_index);
+                assert_eq!(out, vec![0xA5u8; 3]);
+            }
+            6 => {
+                if !packets.is_empty() {
+                    let packet = &packets[arg1 as usize % packets.len()];
+                    let _ = decode_lossy_checked(
+                        &mut decoder,
+                        packet,
+                        &mut decoded,
+                        sample_count,
+                        payload_bytes,
+                    );
+                }
+            }
+            _ => {
+                let _ = decode_lossy_checked(
+                    &mut decoder,
+                    &chunk[1..],
+                    &mut decoded,
+                    sample_count,
+                    payload_bytes,
+                );
+            }
+        }
+    }
 }
 
 fn exercise_voice_pool(data: &[u8]) {
@@ -77,7 +264,7 @@ fn exercise_graph(data: &[u8]) {
     if data.is_empty() {
         return;
     }
-    let count = usize::from(data[0] % 9);
+    let count = usize::from(data[0] % 13);
     let mut nodes = Vec::with_capacity(count);
     for i in 0..count {
         let base = 1 + i * 4;
@@ -111,6 +298,18 @@ fn exercise_graph(data: &[u8]) {
         usize::from(tail) % nodes.len()
     };
     let max_block = 1 + usize::from(tail % 32);
+    if tail & 0x80 != 0 {
+        let rate = Rate::new(1, 1).expect("unit rate");
+        let cyclic = vec![
+            ExecNode::gain("a", rate, 1, 0),
+            ExecNode::gain("b", rate, 0, 0),
+        ];
+        assert_eq!(compile_exec(&cyclic, 0), Err(ExecError::Cycle));
+        assert_eq!(
+            compile_exec_with_resampling(&cyclic, 0, ResampleMode::PolyphaseFir),
+            Err(ExecError::Cycle)
+        );
+    }
     for mode in [ResampleMode::ZeroOrderHold, ResampleMode::PolyphaseFir] {
         let _ = compile_exec(&nodes, master);
         let _ = compile_exec_with_resampling(&nodes, master, mode);
@@ -124,7 +323,7 @@ fn exercise_graph(data: &[u8]) {
                 .collect();
             let sources: Vec<&[i32]> = (0..source_count).map(|_| source_buf.as_slice()).collect();
             let mut out = vec![0i32; executor.max_output_block()];
-            for _ in 0..3 {
+            for _ in 0..5 {
                 match executor.process_block(max_block, &sources, &mut out) {
                     Ok(written) => assert!(written <= out.len()),
                     Err(_) => break,
@@ -142,26 +341,48 @@ fn exercise_resampler(data: &[u8]) {
     let down_any = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
     let _ = Resampler::plan_default(up_any, down_any);
     let _ = Resampler::default_work_samples(up_any, down_any);
-    let up = u32::from(data[0] % 16) + 1;
-    let down = u32::from(data[1] % 16) + 1;
-    let half = 1 + usize::from(data.get(2).copied().unwrap_or(0) % 4);
+    let flag = data.get(3).copied().unwrap_or(0);
+    let (up, down) = match flag {
+        0xFF => (MAX_PHASES, 1),
+        0xFE => (160, 147),
+        0xFD => (1, 1_000_000),
+        0xFC => (2047, 1_000_000),
+        _ => (1 + u32::from(data[0]) % 64, 1 + u32::from(data[1]) % 64),
+    };
+    let half = match flag {
+        0xFB => MAX_HALF_LEN,
+        0xFA => 1,
+        _ => 1 + usize::from(data.get(2).copied().unwrap_or(0) % 8),
+    };
     if let Ok(mut resampler) = Resampler::with_half_len(up, down, half) {
+        assert_eq!(resampler.up(), up / gcd(up, down));
+        assert_eq!(resampler.down(), down / gcd(up, down));
+        let input_len = if up >= 512 { 4 } else { data.len().min(32) };
         let input: Vec<i32> = data
             .iter()
-            .take(32)
+            .take(input_len)
             .map(|&b| i32::from(b as i8) * 4096)
             .collect();
         let capacity = resampler
             .output_capacity(input.len())
             .unwrap_or(0)
-            .min(4096);
-        let mut out = vec![0i32; capacity];
+            .min(32768);
+        let mut out = vec![0i32; capacity.max(32768)];
         let _ = resampler.process_into(&input, &mut out);
         let _ = resampler.flush_into(&mut out);
         let _ = resampler.output_capacity(usize::MAX);
         resampler.reset();
     }
     let _ = Resampler::with_half_len(up_any, down_any, usize::from(data[2]));
+}
+
+fn gcd(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
 }
 
 struct Rng(u64);
@@ -196,14 +417,18 @@ fn parsers_survive_deterministic_adversarial_smoke() {
         let _ = yue_codec::decode_rle(&data);
         let _ = yue_codec::decode_wav(&data);
         exercise_frame_decoders(&data);
+        exercise_frame_codec(&data);
         exercise_voice_pool(&data);
         exercise_graph(&data);
         exercise_resampler(&data);
+        let _ = decode_abi_impulse_v1(&data, 0);
         let _ = decode_abi_impulse_v1(&data, 4096);
         if let Ok(text) = std::str::from_utf8(&data) {
             let _ = Manifest::parse(text);
             let _ = parse_manifest(text);
+            let _ = parse_events(text, 0);
             let _ = parse_events(text, 4096);
+            let _ = yue_phys::parse_bundle(text, text);
             let _ = parse_hex(text);
         }
         if let Ok(header) = lossy_wire::read_header(&data) {
@@ -271,8 +496,11 @@ fn committed_fuzz_seed_corpus_is_exercised() {
                     if let Ok(text) = std::str::from_utf8(&data) {
                         let _ = parse_manifest(text);
                         let _ = parse_events(text, 1024);
+                        let _ = parse_events(text, 0);
+                        let _ = yue_phys::parse_bundle(text, text);
                     }
                     let _ = decode_abi_impulse_v1(&data, 1024);
+                    let _ = decode_abi_impulse_v1(&data, 0);
                 }
                 "lossy_wire" => {
                     if let Ok(header) = lossy_wire::read_header(&data) {
@@ -297,6 +525,7 @@ fn committed_fuzz_seed_corpus_is_exercised() {
                 "frame" => {
                     exercise_frame_decoders(&data);
                 }
+                "frame_codec" => exercise_frame_codec(&data),
                 "voice" => exercise_voice_pool(&data),
                 "graph" => exercise_graph(&data),
                 "resample" => exercise_resampler(&data),
@@ -304,7 +533,7 @@ fn committed_fuzz_seed_corpus_is_exercised() {
             }
         }
     }
-    assert!(total >= 48, "expected committed seed files, got {total}");
+    assert!(total >= 58, "expected committed seed files, got {total}");
     assert!(rle_seen >= 5, "expected RLE seeds, got {rle_seen}");
 }
 

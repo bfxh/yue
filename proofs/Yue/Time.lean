@@ -290,4 +290,164 @@ theorem lt_sampleAtBar_barOfSample_succ (N B P s : Nat)
     (Nat.le_div_iff_mul_le hN).mpr hstep
   exact Nat.lt_of_succ_le hle
 
+
+theorem sampleAtTick_le_nextBar (N B T P bar beat tick : Nat)
+    (hD : 0 < N * T) (hBeat : beat < B) (hTick : tick < T) :
+    sampleAtTick N B T P bar beat tick ≤ sampleAtTick N B T P (bar + 1) 0 0 := by
+  unfold sampleAtTick
+  apply Nat.div_le_div_right
+  have h1 : bar * B + beat + 1 ≤ (bar + 1) * B := by
+    rw [Nat.add_mul, Nat.one_mul]
+    omega
+  have h2 : (bar * B + beat) * T + T ≤ (bar + 1) * B * T := by
+    calc
+      (bar * B + beat) * T + T = (bar * B + beat) * T + 1 * T := by rw [Nat.one_mul]
+      _ = (bar * B + beat + 1) * T := (Nat.add_mul _ _ _).symm
+      _ ≤ (bar + 1) * B * T := Nat.mul_le_mul_right T h1
+  have hU : ((bar * B + beat) * T + tick) ≤ (bar + 1) * B * T := by omega
+  have hmul : ((bar * B + beat) * T + tick) * P ≤ (bar + 1) * B * T * P :=
+    Nat.mul_le_mul_right P hU
+  have hR : ((bar + 1) * B + 0) * T + 0 = (bar + 1) * B * T := by
+    rw [Nat.add_zero, Nat.add_zero]
+  rw [hR]
+  omega
+
+theorem bar_le_barOfSample_sampleAtTick (N B T P bar beat tick : Nat)
+    (hN : 0 < N) (hB : 0 < B) (hT : 0 < T) (hP : 0 < P) :
+    bar ≤ barOfSample N B P (sampleAtTick N B T P bar beat tick) := by
+  generalize hs : sampleAtTick N B T P bar beat tick = s
+  have hlow := sampleAtTick_lower N B T P bar beat tick hN hT
+  rw [hs] at hlow
+  have hU : bar * B * T ≤ ((bar * B + beat) * T + tick) := by
+    have hb : bar * B ≤ bar * B + beat := by omega
+    have hm : (bar * B) * T ≤ (bar * B + beat) * T := Nat.mul_le_mul_right T hb
+    have hma : bar * B * T = (bar * B) * T := by rw [Nat.mul_assoc]
+    omega
+  have h1 : bar * B * T * P ≤ ((bar * B + beat) * T + tick) * P :=
+    Nat.mul_le_mul_right P hU
+  have h2 : bar * B * T * P ≤ s * (N * T) := Nat.le_trans h1 hlow
+  have h3 : bar * (B * P) * T ≤ s * N * T := by
+    have e1 : bar * (B * P) * T = bar * B * T * P := by ac_rfl
+    have e2 : s * N * T = s * (N * T) := by ac_rfl
+    rw [e1, e2]
+    exact h2
+  have h4 : bar * (B * P) ≤ s * N := Nat.le_of_mul_le_mul_right h3 hT
+  have hBP : 0 < B * P := Nat.mul_pos hB hP
+  change bar ≤ barOfSample N B P s
+  unfold barOfSample
+  change bar ≤ s * N / (B * P)
+  exact (Nat.le_div_iff_mul_le hBP).mpr h4
+
+theorem barOfSample_sampleAtTick_le_succ (N B T P bar beat tick : Nat)
+    (hN : 0 < N) (hB : 0 < B) (hT : 0 < T) (hP : 0 < P)
+    (hNle : N ≤ B * P) (hBeat : beat < B) (hTick : tick < T) :
+    barOfSample N B P (sampleAtTick N B T P bar beat tick) ≤ bar + 1 := by
+  generalize hs : sampleAtTick N B T P bar beat tick = s
+  have hupper := sampleAtTick_upper N B T P bar beat tick hN hT
+  rw [hs] at hupper
+  have hU : ((bar * B + beat) * T + tick) ≤ (bar + 1) * B * T := by
+    have h1 : bar * B + beat + 1 ≤ (bar + 1) * B := by
+      rw [Nat.add_mul, Nat.one_mul]
+      omega
+    have h2 : (bar * B + beat) * T + T ≤ (bar + 1) * B * T := by
+      calc
+        (bar * B + beat) * T + T = (bar * B + beat) * T + 1 * T := by rw [Nat.one_mul]
+        _ = (bar * B + beat + 1) * T := (Nat.add_mul _ _ _).symm
+        _ ≤ (bar + 1) * B * T := Nat.mul_le_mul_right T h1
+    omega
+  have hUP : ((bar * B + beat) * T + tick) * P ≤ (bar + 1) * B * T * P :=
+    Nat.mul_le_mul_right P hU
+  have hNs : N * T ≤ B * P * T := by
+    calc
+      N * T = T * N := Nat.mul_comm N T
+      _ ≤ T * (B * P) := Nat.mul_le_mul_left T hNle
+      _ = B * P * T := Nat.mul_comm T (B * P)
+  have htarget : (bar + 1) * B * T * P + N * T ≤ (bar + 2) * (B * P) * T := by
+    have heq1 : (bar + 1) * B * T * P = (bar + 1) * (B * P) * T := by ac_rfl
+    have heq2 : (bar + 2) * (B * P) * T = (bar + 1) * (B * P) * T + B * P * T := by
+      calc
+        (bar + 2) * (B * P) * T = ((bar + 1 + 1) * (B * P)) * T := by rw [Nat.add_assoc]
+        _ = ((bar + 1) * (B * P) + 1 * (B * P)) * T := by rw [Nat.add_mul]
+        _ = ((bar + 1) * (B * P) + B * P) * T := by rw [Nat.one_mul]
+        _ = (bar + 1) * (B * P) * T + B * P * T := by rw [Nat.add_mul]
+    rw [heq1, heq2]
+    exact Nat.add_le_add_left hNs _
+  have hslt : s * (N * T) < (bar + 2) * (B * P) * T := by
+    have hlt := hupper
+    -- hupper : s * (N * T) < U * P + N * T
+    refine Nat.lt_of_lt_of_le hlt ?_
+    exact Nat.le_trans (Nat.add_le_add_right hUP (N * T)) htarget
+  have hcancel : s * N < (bar + 2) * B * P := by
+    have h' : (s * N) * T < ((bar + 2) * B * P) * T := by
+      rw [Nat.mul_assoc s N T, Nat.mul_assoc (bar + 2) B P]
+      exact hslt
+    exact Nat.lt_of_mul_lt_mul_right h'
+  have hBP : 0 < B * P := Nat.mul_pos hB hP
+  change barOfSample N B P s ≤ bar + 1
+  unfold barOfSample
+  change s * N / (B * P) ≤ bar + 1
+  have hdivlt : s * N / (B * P) < bar + 2 := by
+    apply (Nat.div_lt_iff_lt_mul hBP).mpr
+    have heq : (bar + 2) * (B * P) = (bar + 2) * B * P := by rw [Nat.mul_assoc]
+    rw [heq]
+    exact hcancel
+  omega
+
+
+theorem barOfSample_sampleAtTick_range (N B T P bar beat tick : Nat)
+    (hN : 0 < N) (hB : 0 < B) (hT : 0 < T) (hP : 0 < P)
+    (hNle : N ≤ B * P) (hBeat : beat < B) (hTick : tick < T) :
+    bar ≤ barOfSample N B P (sampleAtTick N B T P bar beat tick) ∧
+      barOfSample N B P (sampleAtTick N B T P bar beat tick) ≤ bar + 1 := by
+  constructor
+  · exact bar_le_barOfSample_sampleAtTick N B T P bar beat tick hN hB hT hP
+  · exact barOfSample_sampleAtTick_le_succ N B T P bar beat tick hN hB hT hP hNle hBeat hTick
+
+theorem barOfSample_sampleAtTick_eq_bar_of_lt_next (N B T P bar beat tick : Nat)
+    (hN : 0 < N) (hB : 0 < B) (hT : 0 < T) (hP : 0 < P)
+    (hNle : N ≤ B * P) (hBeat : beat < B) (hTick : tick < T)
+    (hlt : sampleAtTick N B T P bar beat tick < sampleAtBar N B P (bar + 1)) :
+    barOfSample N B P (sampleAtTick N B T P bar beat tick) = bar := by
+  generalize hs : sampleAtTick N B T P bar beat tick = s
+  have hr := barOfSample_sampleAtTick_range N B T P bar beat tick hN hB hT hP hNle hBeat hTick
+  rw [hs] at hr hlt
+  have hge := sampleAtBar_barOfSample_le N B P s hN hB hP
+  by_cases heq : barOfSample N B P s = bar
+  · exact heq
+  · have hsucc : barOfSample N B P s = bar + 1 := by omega
+    rw [hsucc] at hge
+    omega
+
+theorem barOfSample_sampleAtTick_eq_succ_of_eq_next (N B T P bar beat tick : Nat)
+    (hN : 0 < N) (hB : 0 < B) (hP : 0 < P) (hNle : N ≤ B * P)
+    (hEq : sampleAtTick N B T P bar beat tick = sampleAtBar N B P (bar + 1)) :
+    barOfSample N B P (sampleAtTick N B T P bar beat tick) = bar + 1 := by
+  rw [hEq]
+  exact barOfSample_sampleAtBar N B P (bar + 1) hN hB hP hNle
+
+theorem barOfSample_sampleAtTick_eq_succ_iff (N B T P bar beat tick : Nat)
+    (hN : 0 < N) (hB : 0 < B) (hT : 0 < T) (hP : 0 < P)
+    (hNle : N ≤ B * P) (hBeat : beat < B) (hTick : tick < T) :
+    barOfSample N B P (sampleAtTick N B T P bar beat tick) = bar + 1 ↔
+      sampleAtTick N B T P bar beat tick = sampleAtBar N B P (bar + 1) := by
+  constructor
+  · intro hb
+    generalize hs : sampleAtTick N B T P bar beat tick = s
+    have hb' : barOfSample N B P s = bar + 1 := by
+      rwa [hs] at hb
+    have hle := sampleAtTick_le_nextBar N B T P bar beat tick (Nat.mul_pos hN hT) hBeat hTick
+    rw [hs] at hle
+    rw [sampleAtTick_eq_sampleAtBar N B T P (bar + 1) hN hT] at hle
+    have hge := sampleAtBar_barOfSample_le N B P s hN hB hP
+    rw [hb'] at hge
+    omega
+  · intro heq
+    exact barOfSample_sampleAtTick_eq_succ_of_eq_next N B T P bar beat tick
+      hN hB hP hNle heq
+
+theorem sampleAtTick_boundary_witness :
+    sampleAtTick 1 1 2 1 0 0 1 = 1 ∧
+      sampleAtBar 1 1 1 1 = 1 ∧ barOfSample 1 1 1 1 = 1 := by decide
+
+
 end Yue

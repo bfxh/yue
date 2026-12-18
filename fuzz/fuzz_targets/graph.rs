@@ -1,7 +1,7 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use yue_graph::{
-    compile_exec, compile_exec_with_resampling, ExecNode, Executor, Rate, ResampleMode,
+    compile_exec, compile_exec_with_resampling, ExecError, ExecNode, Executor, Rate, ResampleMode,
 };
 
 fn rate_from(bits: u8) -> Rate {
@@ -14,7 +14,7 @@ fuzz_target!(|data: &[u8]| {
     if data.is_empty() {
         return;
     }
-    let count = usize::from(data[0] % 9);
+    let count = usize::from(data[0] % 13);
     let mut nodes = Vec::with_capacity(count);
     for i in 0..count {
         let base = 1 + i * 4;
@@ -48,6 +48,18 @@ fuzz_target!(|data: &[u8]| {
         usize::from(tail) % nodes.len()
     };
     let max_block = 1 + usize::from(tail % 32) as usize;
+    if tail & 0x80 != 0 {
+        let rate = Rate::new(1, 1).expect("unit rate");
+        let cyclic = vec![
+            ExecNode::gain("a", rate, 1, 0),
+            ExecNode::gain("b", rate, 0, 0),
+        ];
+        assert_eq!(compile_exec(&cyclic, 0), Err(ExecError::Cycle));
+        assert_eq!(
+            compile_exec_with_resampling(&cyclic, 0, ResampleMode::PolyphaseFir),
+            Err(ExecError::Cycle)
+        );
+    }
     for mode in [ResampleMode::ZeroOrderHold, ResampleMode::PolyphaseFir] {
         let _ = compile_exec(&nodes, master);
         let _ = compile_exec_with_resampling(&nodes, master, mode);
@@ -61,7 +73,7 @@ fuzz_target!(|data: &[u8]| {
                 .collect();
             let sources: Vec<&[i32]> = (0..source_count).map(|_| source_buf.as_slice()).collect();
             let mut out = vec![0i32; executor.max_output_block()];
-            for _ in 0..3 {
+            for _ in 0..5 {
                 match executor.process_block(max_block, &sources, &mut out) {
                     Ok(written) => assert!(written <= out.len()),
                     Err(_) => break,

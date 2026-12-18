@@ -61,3 +61,70 @@ fn chunked_matches_whole_for_random_ratios_and_signals() {
     }
     assert_eq!(cases, 36);
 }
+
+#[test]
+fn running_output_counts_match_independent_ready_formula() {
+    fn ready(up: u64, down: u64, half: usize, in_count: u64) -> u64 {
+        let usable = in_count.saturating_sub(half as u64);
+        if usable == 0 {
+            0
+        } else {
+            let numer = u128::from(usable) * u128::from(up);
+            let denom = u128::from(down);
+            u64::try_from(numer.div_ceil(denom)).unwrap()
+        }
+    }
+
+    let mut state = 0x0ddc_0ffe_ebad_f00d_u64;
+    let ratios = [
+        (1u32, 1u32),
+        (3, 2),
+        (2, 3),
+        (5, 4),
+        (7, 5),
+        (16, 9),
+        (13, 11),
+        (1, 9),
+        (9, 1),
+    ];
+    for (up, down) in ratios {
+        for half in [1usize, 2, 5, 8] {
+            let len = 90 + (next(&mut state) % 70) as usize;
+            let input: Vec<i32> = (0..len)
+                .map(|_| {
+                    let span = 2 * i64::from(ONE) + 1;
+                    ((next(&mut state) % span as u64) as i64 - i64::from(ONE)) as i32
+                })
+                .collect();
+            let mut r = Resampler::with_half_len(up, down, half).unwrap();
+            let (u, d) = (u64::from(r.up()), u64::from(r.down()));
+            let mut pos = 0usize;
+            while pos < len {
+                let chunk = (1 + (next(&mut state) % 19) as usize).min(len - pos);
+                let before_in = r.total_input_samples();
+                let before_out = r.total_output_samples();
+                let after_in = before_in + chunk as u64;
+                let expected_total = ready(u, d, half, after_in);
+                assert_eq!(
+                    r.output_capacity(chunk).unwrap(),
+                    (expected_total - before_out) as usize,
+                    "capacity up={up} down={down} half={half} at {before_in}"
+                );
+                let mut buf = vec![0; r.output_capacity(chunk).unwrap()];
+                let n = r.process_into(&input[pos..pos + chunk], &mut buf).unwrap();
+                assert_eq!(n as u64, expected_total - before_out);
+                assert_eq!(r.total_input_samples(), after_in);
+                assert_eq!(r.total_output_samples(), expected_total);
+                pos += chunk;
+            }
+            let before_out = r.total_output_samples();
+            let mut tail = vec![0; 256];
+            let n = r.flush_into(&mut tail).unwrap();
+            let expected_final = (len as u128 * u128::from(up)).div_ceil(u128::from(down)) as u64;
+            assert_eq!(before_out + n as u64, expected_final);
+            assert_eq!(r.total_input_samples(), (len + half) as u64);
+            assert_eq!(r.total_output_samples(), expected_final);
+            assert_eq!(r.flush_into(&mut tail).unwrap(), 0);
+        }
+    }
+}

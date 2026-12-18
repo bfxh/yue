@@ -24,7 +24,7 @@ Q1.30 的量化噪声在 24-bit 以下通常不可闻，但它**不是**感知�
 
 ## 3. Lean 证明覆盖不到"声音对不对"
 
-541 个定理覆盖的是整数抽象、时间小节与任意 `beat`/`tick` 上取整模型及溢出见证、RLE 列表级/字节层与 65535 拆分、状态机、诊断、混合进制打包、本地 CAS 键值模型、远端拉取键值模型、HTTP 响应头控制/格式字符与三位状态码字符判定、C ABI 错误码映射与 C1 解码错误优先级（浮点谓词为抽象条件）、语音淘汰的 Stopped→Virtual 顺序、常数时间标签比较的返回值语义、PDC 补齐与多速率分块恒等式、多相重采样的相位/中心调度、总输出数代数与 `ceil` 延迟取整代数、固定帧长列表分包往返与 32 位序号回绕、YFR1 帧头/长度/CRC 校验优先级与序号匹配、YLA1 解码容器错误→序号→IMA 载荷长度优先级与成功前置条件、显式 IEEE CRC32 递推/标准向量/线性与单比特检错、YFR1/YLA1/conceal/编码状态机无副作用与序号回绕、`FrameConfig::validate` 边界与 PCM 载荷上界、IMA ADPCM 的 nibble 打包往返与步长索引上下界、Q31 增益、64 路 `i64` 累加器安全界、混音输出界与 `mix_into` 纯函数校验/写入语义。它们不能回答：
+614 个定理覆盖的是整数抽象、时间小节与任意 `beat`/`tick` 上取整模型、溢出见证及反推 `{bar, bar+1}` 边界充要关系、RLE 列表级/字节层与 65535 拆分、状态机、诊断、混合进制打包、本地 CAS 键值模型、远端拉取键值模型、HTTP 响应头控制/格式字符与三位状态码字符判定、C ABI 错误码映射与 C1 解码错误优先级（浮点谓词为抽象条件）、语音淘汰的 Stopped→Virtual 顺序、常数时间标签比较的返回值语义、PDC 补齐与多速率分块恒等式、图拓扑序存在性/无环可达/最长路径与汇点总延迟、多相重采样的相位/中心调度、总输出数代数与 `ceil` 延迟取整代数、257 抽头 FIR 点积 `i128` 界/削波 `i32` 界/常值增益与分块/flush 调度、固定帧长列表分包往返与 32 位序号回绕、YFR1 帧头/长度/CRC 校验优先级与序号匹配、YLA1 解码容器错误→序号→IMA 载荷长度优先级与成功前置条件、显式 IEEE CRC32 递推/标准向量/线性与单比特检错、YFR1/YLA1/conceal/编码状态机无副作用与序号回绕、`FrameConfig::validate` 边界与 PCM 载荷上界、IMA ADPCM 的 nibble 打包往返、步长索引上下界、89 项步长表界、`imaDelta ≤ 4*step`、`i16` 饱和、预测器/索引不变量与任意 nibble 序列状态保持、Q31 增益、64 路 `i64` 累加器安全界、混音输出界与 `mix_into` 纯函数校验/写入语义。它们不能回答：
 
 - 这段混音是否好听。
 - 滤波器在真实硬件上是否稳定（`is_stable` 只是系数判据）。
@@ -38,7 +38,7 @@ Q1.30 的量化噪声在 24-bit 以下通常不可闻，但它**不是**感知�
 
 - 每个相位的 Q31 系数和恰好为 `ONE`（稳态 DC 严格为 1，Rust 单测覆盖）；
 - Rust 测试覆盖了分块一致性、输出数、Nyquist 交替音抑制阈值与低频正弦幅度范围；
-- Lean 只证明相位/中心调度、`ceil` 输出数代数与 `outCount_latency_gap`，**没有**证明通带纹波、阻带衰减、混叠抑制或群延迟的解析误差界。
+- Lean 证明相位/中心调度、`ceil` 输出数代数、`outCount_latency_gap`，以及 `Yue.ResampleFir` 的 257 抽头点积 `i128` 界、削波输出 `i32` 界、归一化相位常值恒等与 `readyCount` 分块/flush 调度模型；**没有**证明通带纹波、阻带衰减、混叠抑制或群延迟的解析误差界，也未做 Rust 环形缓冲逐位精化。
 
 它已通过 `ResampleMode::PolyphaseFir` 接入 `yue-graph` 的异速率边重采样与 PDC：前瞻 `half` 源样本换算为目的样本延迟 `delayDst = ceil(half*up/down)` 计入到达时刻与补齐，块执行器用预分配 `fresh`/`pending` 缓冲增量驱动。默认 `ZeroOrderHold` 仍保留以兼容既有行为。极端下采样比（`down/up > 8`）在默认抽头数封顶后阻带质量会下降，需要显式指定抽头数或等后续更高的抽头预算；跨速率路径的 PDC 仍是整数 `ceil` 近似，不保证非整数相位差的逐样本相位精确对齐。
 
@@ -87,7 +87,7 @@ Q1.30 的量化噪声在 24-bit 以下通常不可闻，但它**不是**感知�
 - IMA ADPCM 是固定 4:1 压缩的整数后端的参考实现，码流可确定复现并已用独立 Python 参考实现做 golden 对拍，但**没有**形式化的失真/信噪比界，不宣称听感或高保真；测试里的 SNR 下限只是防止明显退化的回归线。
 - `YLA1` 沿用 CRC32，只防普通传输损坏，不是密码学完整性。
 - 丢包补偿仍是追加一帧全零静音并把后端状态归零，不是真正的 PLC。
-- Lean 除 nibble 打包往返与 IMA 步长索引 `[0, 88]` 上下界外，还由 `Yue.Wire` 证明 `YLA1` 容器字段/长度/CRC 校验顺序，由 `Yue.LossyDecode`（41 条）证明 `LossyDecoder::decode_into` 的容器错误→序号→IMA 载荷长度短路优先级、`imaPayloadBytes s = ceil(s/2)` 边界与成功前置条件，由 `Yue.FrameState` 证明解码/补偿/编码失败不改状态与成功序号推进，由 `Yue.Crc32` 证明 IEEE CRC32 递推与单比特检错；**没有**证明预测器数值、`i16` 饱和或 Rust 实现逐位精化，Rust 侧由 `lossy_decode.rs`、`frame_state.rs` 性质测试与普通单测覆盖。
+- Lean 除 nibble 打包往返与 IMA 步长索引 `[0, 88]` 上下界外，还由 `Yue.Wire` 证明 `YLA1` 容器字段/长度/CRC 校验顺序，由 `Yue.LossyDecode`（41 条）证明 `LossyDecoder::decode_into` 的容器错误→序号→IMA 载荷长度短路优先级、`imaPayloadBytes s = ceil(s/2)` 边界与成功前置条件，由 `Yue.FrameState` 证明解码/补偿/编码失败不改状态与成功序号推进，由 `Yue.Crc32` 证明 IEEE CRC32 递推与单比特检错；`Yue.AdpcmState`（21 条）证明 89 项步长表界、`imaDelta ≤ 4*step`、`i16` 饱和、预测器/索引不变量及任意 nibble 序列编解码保持。**没有**证明量化失真/SNR 或 Rust 实现逐位精化，Rust 侧由 `lossy_decode.rs`、`frame_state.rs`、`time_exact.rs`、`resample_stream.rs`、`graph_latency.rs`、`parser_fuzz_smoke.rs` 及普通单测覆盖。
 
 ## 3.6 RLE 字节层往返不等于压缩器或 Rust 实现已证明
 
@@ -131,7 +131,7 @@ Q1.30 的量化噪声在 24-bit 以下通常不可闻，但它**不是**感知�
 
 - Windows/macOS 的 CI 矩阵由 GitHub Actions 跑，本地只验证 Linux。
 - `cargo doc -D warnings` 由 `make check` 本地与 CI 同步执行。
-- 已有 `fuzz/` 九个 `cargo-fuzz` 目标（RLE/YLA1、清单、PHYS、lossy_wire、WAV、YFR1/YLA1 帧解码、voice 操作序列、graph 编译/执行、resample 比率）、`fuzz/corpus/` 共 48 个种子文件与 CI `fuzz-run` 每目标 15 秒短时运行，另加确定性 `parser_fuzz_smoke`（含语料回归、三类新增驱动与有效帧种子后端解码验证）与 nightly ASan 冒烟；但仍未做长时间、覆盖率引导的持续 fuzz 运行，也不在本地 `make check` 内执行，新增目标只验证不 panic 及既有语义，不构成对所有平台/内存分配失败路径的证明。
+- 已有 `fuzz/` 十个 `cargo-fuzz` 目标（RLE/YLA1、清单、PHYS、lossy_wire、WAV、YFR1/YLA1 帧解码、stateful frame_codec 编解码状态机、voice 操作序列、graph 编译/执行、resample 比率）、`fuzz/corpus/` 共 58 个种子文件与 CI `fuzz-run` 每目标 15 秒短时运行，另加确定性 `parser_fuzz_smoke`（含语料回归、四类状态/操作驱动与有效帧种子后端解码验证）与 nightly ASan 冒烟；但仍未做长时间、覆盖率引导的持续 fuzz 运行，也不在本地 `make check` 内执行，新增目标只验证不 panic 及既有语义，不构成对所有平台/内存分配失败路径的证明。
 - 没有 Miri（全仓库 `forbid(unsafe_code)`，Miri 的收益有限）。
 
 这些不是"已完成"，是"已知缺口"。

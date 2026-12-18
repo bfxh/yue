@@ -108,7 +108,7 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 
 ## 形式化证明
 
-`proofs/` 当前 27 个模块、541 个定理，全部 `lake build` 通过，无 `sorry`、无自定义 `axiom`：
+`proofs/` 当前 30 个模块、614 个定理，全部 `lake build` 通过，无 `sorry`、无自定义 `axiom`：
 
 - `Yue.Basic`：`absLe` 抽象、两路/三路求和的界、削波边界与幂等。
 - `Yue.Fixed`：Q1.30 饱和加的满幅边界（`satAdd_eq_one_of_ge`/`satAdd_eq_neg_one_of_le`/`satAdd_max_max`/`satAdd_min_min`/`satAdd_min_max`）、值域内零元与削波恒等、非结合性见证（`(ONE+ONE)+(-ONE)=0 ≠ ONE=ONE+(ONE+(-ONE))`），以及 `gainQ` 增益模型的值域、零增益与单位增益（不覆盖 `i32`/`i64` 溢出、`f32` 转换或 Rust 精化）。
@@ -117,12 +117,13 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 - `Yue.State`：只有 `Start` 能进入 `Playing`，`Stop` 永不起播，`Tick` 只把 `Stopping` 送到 `Stopped`。
 - `Yue.Doctor`：全 `Active` 的非空链诊断为 `audible`；链首 `Inactive` 精确停在链首。
 - `Yue.Pack`：`3^5 = 243 ≤ 256`，5-trit 字节无损展开；参数帧 `12×8×32×5 = 15360 ≤ 2^14`，合法字段编码可逆且码位解出的字段有界。
-- `Yue.Time`：小节边界样本号模型的单调与严格递增、`barOfSample (sampleAtBar b) = b`、量化上下界，以及任意 `(bar, beat, tick)` 的 `sampleAtTick` 精确上取整模型（单调、ceil 上下界、`u64` 截顶与旧 `i128` 中间溢出见证；共 18 条）。
+- `Yue.Time`：小节边界样本号模型的单调与严格递增、`barOfSample (sampleAtBar b) = b`、量化上下界，以及任意 `(bar, beat, tick)` 的 `sampleAtTick` 精确上取整模型（单调、ceil 上下界、`u64` 截顶与旧 `i128` 中间溢出见证），并进一步证明任意 `beat`/`tick` 下 `barOfSample (sampleAtTick ...)` 只能落在 `{bar, bar+1}`，严格小于下一小节边界时为 `bar`、恰等于下一小节边界时为 `bar+1`（共 26 条）。
 - `Yue.Rle`：`spanEq` 的剩余不增长与还原恒等式、列表级 `expand (runs xs) = xs` 往返；游程按任意上限拆分（`splitRun`/`splitRuns`）保持展开、每段非空且不超过上限，`65535` 特例仍还原原序列；`YRL1` 字节层模型（4 字节魔数 + 4 字节 count 小端 + 每条 4 字节游程记录）证明单条记录恒为 4 字节、记录串长度为 `4 * 条数`、合法记录列表编码再解码逐项还原，以及完整 `decodeYrl1 (yrl1Bytes rs) = some rs`；另含 `decodeRecordsE`/`decodeYrl1E` 与 `Yrl1Error`（`badMagic`/`badLength`）错误变体模型，按 Rust 校验顺序证明短输入/坏魔数、1–3 字节残尾、零游程、`count` 超过“记录数 × 65535”、`count` 与展开总数不一致均拒绝，合法输入返回 `ok`（共 33 条；不覆盖 Rust `i16` 位模式、`usize`/`u32` 截断、`Vec`/切片实现、`try_reserve` 失败或逐位精化；规范见 `docs/specs/RLE.md`）。
 - `Yue.Bank`：本地 CAS 键值模型——缺失键写入后可查回、已存在键不被覆盖、其他键不受影响、写入幂等、单次写入最多增加一个条目、无重复键不变量保持。
 - `Yue.Remote`：远端拉取的键值模型——写入不破坏其它键的绑定、拉取不覆盖本地已有对象、远端有且清单包含时拉取后本地必存在该键（不覆盖则保留旧值，否则写入远端值）。
 - `Yue.Frame`：固定帧长分包的列表级往返——按容量切块后拼接还原原列表；32 位帧序号在未到最大值时严格加一、到最大值后回绕到 0（不覆盖 `YFR1` 字节头与 CRC32）。
-- `Yue.Adpcm`：IMA ADPCM 的 nibble 打包/拆包往返（偶数还原、奇数末尾补 0）与步长索引始终钳在 `[0, 88]` 的上下界（不覆盖预测器数值、饱和、误差界或 `YLA1` 容器）。
+- `Yue.Adpcm`：IMA ADPCM 的 nibble 打包/拆包往返（偶数还原、奇数末尾补 0）与步长索引始终钳在 `[0, 88]` 的上下界。
+- `Yue.AdpcmState`：IMA ADPCM 数值安全模型（21 条）——89 项步长表正且有界、`imaDelta ≤ 4 * step`、预测器加减后按 `i16` 饱和、步长索引保持在 `[0, 88]`，以及编解码任意 nibble 序列后预测器/索引满足不变量（不覆盖 Rust 逐位实现或音频 SNR）。
 - `Yue.Wire`：`YLA1` 小端/大端字节表往返（16/32 位特例、长度恒为 `n`、拼接权重与反转恒等式）、字段串按宽度切分与串联编解码精化（`takeFieldLE`/`takeFieldBE`/`encodeFields`/`decodeFields`）；字节级长度精化（`takeN_length_of_le`/`dropN_length`/`takeField*_none_iff`/`takeField*_some_of_le`/`takeField*_some_length`、`decodeFieldsLE_isSome_iff`/`decodeFieldsBE_isSome_iff`：解码成功当且仅当输入长度恰等于宽度和，截断与尾随字节均拒绝，成功时输出值个数等于字段个数）；`YLA1` 前缀字段宽度和 22、头部总长 26、前缀/含 CRC32 的累计偏移 `[0,4,5,6,7,8,12,14,18,22]` 与 `[0,4,5,6,7,8,12,14,18,22,26]`，以及 `parseYla1Header` 长度预检与字段还原（输入至少 26 字节才可能成功；合法字段串后接任意负载时可逐字段还原前 26 字节）；C1 64 字节 ABI 模型（`abiV1Widths` 宽度和 64、`fieldOffsets` 累计偏移 `[0,4,8,16,28,40,44,48,52,64]`、`abiV1_decode_encode` 字段级还原、`abiV1_encode_length`、`leBytesAux_eq_zero_iff` 保留零判定）；`YLA1` 校验顺序与错误变体模型（`parseWireHeader` 长度预检、`validateHeader` 按 magic → version → format → reserved → config 短路、`checkPacketLen` 溢出/截断/尾随、`checkCrc`、`validatePacket` 与 `parseAndValidate` 串联；`parseWireHeader` 的固定偏移字段抽取（`wireHeaderOfBytes_fields_at_offsets` 与 `fieldOffsets`/宽度表对齐）及 `parseAndValidate` 从原始字节起的截断→magic→version→format→reserved→config→长度→CRC 严格优先级（`parseAndValidate_*_of_bytes`），共 96 条定理；不覆盖 `u8` 数组实现、`f32` 位模式、CRC32 多项式数值、Rust 无副作用精化或外部后端工厂）。
 - `Yue.FrameWire`：`YFR1` PCM16 帧容器的字节级校验模型（26 头字节 + 载荷）；复用 `Yue.Wire` 的 `fromLE`/`takeN`/`dropN`，证明头部长度 → 魔数 → 版本 → 格式 → 保留字节 → 配置匹配 → 载荷长度 → 总长度截断/尾随 → 抽象 CRC → 序号匹配的短路优先级与成功前置条件（共 26 条；CRC32 以抽象函数表示，不建模多项式、检错性质、`Vec`/切片或 trait 实现）。
 - `Yue.LossyDecode`：`YLA1` 有损解码的字节级错误优先级与成功前置条件模型（共 41 条）——`imaPayloadBytes s = ceil(s/2)` 的零值/正值/奇偶/容量上下界；容器层错误原样包装为 `wire`，按截断头 → 魔数 → 版本 → 格式 → 保留 → 配置 → 长度截断/尾随 → 抽象 CRC 严格短路；容器通过后先查序号（`OutOfOrder` 优先于载荷长度错），再查 IMA 载荷长度（`WrongPayloadSize`）；成功拆出解析结果、序号匹配、载荷匹配与总长关系，并证明成功蕴含长度/魔数/版本/格式/保留/配置/CRC 等前置条件（CRC 可由 `Yue.Crc32` 实例化；不建模预测器/饱和或 Rust `Vec`/切片/trait 逐位精化）。
@@ -134,13 +135,15 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 - `Yue.Phys`：`collectEvents` 行长度与条数上限模型（成功输出条数等于输入行数且每行 ≤ 65,536；行数超过 `MAX_EVENTS = 1,000,000` 必拒绝，共 5 条）。
 - `Yue.Auth`：常数时间标签比较的整数模型——失配累加器为 0 当且仅当两个序列逐项相等；`verifyTag` 返回 `true` 当且仅当标签与期望相等（不覆盖 SHA-256/HMAC 安全性与执行时间）。
 - `Yue.Graph`：多速率块划分 `ceil` 望远镜恒等式与单调性；PDC 补齐——任意到达时刻列表补到最大值后恰好对齐。
+- `Yue.GraphTopo`：图拓扑与延迟传播模型（23 条）——`inputMax` 极值可取得、`arrival_eq`、路径权重 `PathLat ≤ arrival` 且最长路径可取到、`padFor` 对齐、`range_is_topo`/`TopoOrder`、`ReachNontrivial` 严格增下标与无环、`sinkList`/`totalLatency` 可取得（不覆盖 Rust 执行器内存状态精化）。
 - `Yue.Resample`：多相重采样相位 `(n*down) mod up` 与整数中心 `(n*down)/up` 的分解、周期、单调性，总输出数 `ceil(len*up/down)` 的零值/单调/`down=1` 特例，以及 `ceil` 次可加性与 `outCount_latency_gap`（FIR 边延迟取整的输出充足性）。
+- `Yue.ResampleFir`：多相 FIR 数值界与调度模型（21 条）——点积绝对值界（长度 × `ONE.natAbs` × `2^31`）、257 抽头上界、累加与四舍五入偏移不溢出 `i128`、削波输出落在 `[-ONE, ONE]` 与 `i32` 范围、归一化相位对常值输入恒等，以及 `readyCount` 与 `centerAvailable` 等价、`readyCount` 单调与 flush 后达到 `outCount`、分块输出可加且不破坏状态（不覆盖浮点窗系数频响或 Rust 环形缓冲逐位精化）。
 - `Yue.Voice`：语音池容量上限、严格更低优先级抢占与 `(priority, id)` 最小 victim、虚拟化时无低优先级可抢占、被抢占者变为停止、`stop`/`revive` 状态机语义（停止后不可复活、仅虚拟语音可复活、池满或非虚拟目标不复活、复活保持优先级与帧位置）、id 唯一且旧 id 严格小于 `next_id`，`start`/`stop`/`revive` 同时保持容量、id 唯一与 id 新鲜三个不变量，以及 `active_ids_into` 的纯函数写入模型（容量不足返回 `activeCount` 错误；容量足够时写入数等于活跃数、只改写前缀为按存储顺序的活跃 id、长度与尾部不变）（不覆盖 `Vec`/整数溢出、`next_id` 32 位回绕、原地可变切片写入与 Rust 实现精化）。
 
 证明覆盖的是**整数抽象模型**，不是浮点实现本身。哪些证了、哪些没证、假设是什么，逐条写在 [`docs/proofs/THEOREMS.md`](docs/proofs/THEOREMS.md)。简版边界：
 
 - 证了：定点范围、削波、求和界、Q31 饱和加的满幅/零元/交换律/非结合性见证与增益单位元/零元/值域（`Yue.Fixed`）、实际 `mix` 单路增益项、64 路 `i64` 累加器不溢出、出口输出界与 `mix_into` 纯函数校验/写入模型（`Yue.Acc`）、状态机不变量、诊断首故障、三进制打包可逆、参数帧组合可逆、小节边界时间互逆、RLE 列表级往返与 `65535` 拆分展开一致、`YRL1` 魔数/count/4 字节记录字节层往返与坏魔数/残尾/零游程/count 超上限或不一致拒绝（含错误变体模型）、本地 CAS 的键值语义（不覆盖、幂等、无重复键）、远端拉取的键值存在性与不覆盖、标签比较返回值语义、PDC 补齐与多速率块划分望远镜恒等式、重采样相位/中心调度、总输出数代数与 `ceil` 延迟取整代数、固定帧长分包往返与 32 位序号回绕、`YFR1` 头部布局/配置/长度/CRC 短路优先级与序号匹配（`Yue.FrameWire`，CRC 为抽象函数）、`YLA1` 小端/大端字节表往返、字段串编解码精化与头部字段宽度算术、字段流精确长度判定（成功当且仅当字节数等于宽度和，截断/尾随拒绝）、`YLA1` 头部字段偏移与 26 字节长度预检、`YLA1` 字段/长度/CRC 校验短路顺序与错误变体、`YLA1` 解码容器错误 → 序号 → IMA 载荷长度优先级与成功前置条件（`Yue.LossyDecode`）、任意 `beat`/`tick` 时间上取整/ceil 边界/溢出见证（`Yue.Time`）、显式 IEEE CRC32 递推/标准向量/线性与单比特检出（`Yue.Crc32`）、YFR1/YLA1/conceal/编码状态机无副作用与 `u32::MAX` 回绕（`Yue.FrameState`）、`FrameConfig::validate` 边界与载荷上界（`Yue.FrameConfig`）、C1 64 字节 ABI 字段宽度/累计偏移/字段级编解码、保留零判定与 `decode_abi_impulse_v1` 错误短路优先级/成功前置条件（`Yue.Wire`、`Yue.AbiDecode`）、语音池容量/抢占/虚拟化/`stop`/`revive` 状态机/id 不变量与 `active_ids_into` 纯函数前缀/尾部/错误语义（`Yue.Voice`）。
-- 没证：f32 与 Q31 的逐位精化（含 `from_f32`/`NaN`/`i16` 映射与 Rust `i32`/`i64` 溢出路径）、Rust `sample_at` 的 `Wide256`/二分与任意 `beat`/`tick` 互逆精化、RLE 的 Rust `i16` 位模式/`usize`/`u32` 截断、`Vec`/切片实现、`try_reserve` 分配失败（`OutOfMemory`）与逐位精化（整数模型上的字节层往返、校验顺序/错误变体与 65535 拆分已由 `Yue.Rle` 覆盖）、本地 CAS 的文件系统原子性/并发、远端 HTTP 报文解析/超时/响应上限/令牌校验或服务端行为、SHA-256/HMAC 的密码学安全性、清单签名的常数时间执行与密钥管理、图拓扑排序存在性/延迟传播与执行器精化、Rust 小端字节数组读写/`Vec` 追加与 trait 实现精化、丢包补偿音质与真实 Opus 位流；有损适配容器的 Rust 实现精化（校验顺序、错误变体、CRC32 递推/检错、状态机无副作用与解码序号/IMA 载荷长度优先级已有整数模型）、IMA ADPCM 的量化失真/信噪比界与 `i16` 饱和精化、外部后端工厂、零阶保持重采样的频响/失真界、多相 FIR 重采样的频响/混叠/量化误差界与流式实现精化、混音 `Vec`/切片/`usize`/`u32`、排序分配、原地别名与 Rust 逐位精化（`Yue.Acc` 已覆盖整数列表模型上的累加界、输出界与校验/写入语义）、语音池 `Vec`/整数溢出、`next_id` 32 位回绕、原地可变切片/别名与 Rust 精化（`Yue.Voice` 已覆盖容量/抢占/虚拟化/`stop`/`revive` 离散模型与 `active_ids_into` 纯函数写入语义）、PHYS-AUDIO 离线桥的 JSON 解析/浮点 `f32` 位模式与 `1e-6` 法线容差/参考渲染/WAV 对拍判据与 Rust ABI 解码器逐位精化（ABI 整数布局与错误优先级已由 `Yue.Wire`/`Yue.AbiDecode` 覆盖）、连续声波/房间声学、感知音质、真实硬件时序、FFT 浮点误差界。
+- 没证：f32 与 Q31 的逐位精化（含 `from_f32`/`NaN`/`i16` 映射与 Rust `i32`/`i64` 溢出路径）、Rust `sample_at` 的 `Wide256`/二分与任意 `beat`/`tick` 互逆精化、RLE 的 Rust `i16` 位模式/`usize`/`u32` 截断、`Vec`/切片实现、`try_reserve` 分配失败（`OutOfMemory`）与逐位精化（整数模型上的字节层往返、校验顺序/错误变体与 65535 拆分已由 `Yue.Rle` 覆盖）、本地 CAS 的文件系统原子性/并发、远端 HTTP 报文解析/超时/响应上限/令牌校验或服务端行为、SHA-256/HMAC 的密码学安全性、清单签名的常数时间执行与密钥管理、图执行器内存状态与逐位精化（拓扑排序存在性、无环可达、最长路径与总延迟已由 `Yue.GraphTopo` 建模）、Rust 小端字节数组读写/`Vec` 追加与 trait 实现精化、丢包补偿音质与真实 Opus 位流；有损适配容器的 Rust 实现精化（校验顺序、错误变体、CRC32 递推/检错、状态机无副作用与解码序号/IMA 载荷长度优先级已有整数模型）、IMA ADPCM 的量化失真/信噪比界与 Rust `i16` 位级精化（数值界与饱和已由 `Yue.AdpcmState` 建模）、外部后端工厂、零阶保持重采样的频响/失真界、多相 FIR 重采样的频响/混叠/量化误差界与 Rust 流式实现逐位精化（点积/位宽/削波界与调度分块模型已由 `Yue.ResampleFir` 覆盖）、混音 `Vec`/切片/`usize`/`u32`、排序分配、原地别名与 Rust 逐位精化（`Yue.Acc` 已覆盖整数列表模型上的累加界、输出界与校验/写入语义）、语音池 `Vec`/整数溢出、`next_id` 32 位回绕、原地可变切片/别名与 Rust 精化（`Yue.Voice` 已覆盖容量/抢占/虚拟化/`stop`/`revive` 离散模型与 `active_ids_into` 纯函数写入语义）、PHYS-AUDIO 离线桥的 JSON 解析/浮点 `f32` 位模式与 `1e-6` 法线容差/参考渲染/WAV 对拍判据与 Rust ABI 解码器逐位精化（ABI 整数布局与错误优先级已由 `Yue.Wire`/`Yue.AbiDecode` 覆盖）、连续声波/房间声学、感知音质、真实硬件时序、FFT 浮点误差界。
 
 ## 与“物理音频”项目的兼容
 
@@ -152,9 +155,9 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 
 当前是 **M1 内容库（本地 CAS + 清单签名 + 远端对象存储）+ M2 图执行器（含多相 FIR 边重采样接入）+ M3 帧编码接口层（PCM16 参考帧容器 + 有损后端适配层与 IMA ADPCM 后端 + 外部工厂骨架）+ M4 PHYS-AUDIO C1 离线桥（`yue` 侧）**。
 
-- [x] 17 个 crate，311 个 `#[test]`（全仓 312 passed，含 1 个 doctest；21 个一致性套件 + 16 个 CLI 端到端用例；`--all-features` 编译 `external-backend` 测试）
+- [x] 17 个 crate，321 个 `#[test]`（全仓 322 passed，含 1 个 doctest；21 个一致性套件 + 16 个 CLI 端到端用例；`--all-features` 编译 `external-backend` 测试）
 - [x] 除 `yue-abi` 仅放行 C 导出 `no_mangle` 属性（`deny(unsafe_code)`，无 unsafe 块/函数）外，全仓 `forbid(unsafe_code)`；`missing_docs`、workspace 统一 lint
-- [x] Lean 4 证明工程可编译，541 个定理（新增显式 IEEE CRC32 模型 `Yue.Crc32`、帧解码/编码/conceal 状态机无副作用 `Yue.FrameState`、`FrameConfig::validate` 边界 `Yue.FrameConfig`、任意 `beat`/`tick` 时间模型 `Yue.Time`，以及 YLA1 有损解码错误优先级 `Yue.LossyDecode`、YFR1 帧容器校验 `Yue.FrameWire`、C1 ABI 解码优先级 `Yue.AbiDecode`、HTTP 响应头 `Yue.Http`、C ABI 错误码 `Yue.Abi`、Voice 淘汰顺序/id 回绕、mix 长度上限、PHYS 行/事件上限模型）
+- [x] Lean 4 证明工程可编译，614 个定理（新增 IMA 数值安全 `Yue.AdpcmState`、图拓扑/最长延迟 `Yue.GraphTopo`、多相 FIR 数值界与调度 `Yue.ResampleFir`、显式 IEEE CRC32 模型 `Yue.Crc32`、帧解码/编码/conceal 状态机无副作用 `Yue.FrameState`、`FrameConfig::validate` 边界 `Yue.FrameConfig`、任意 `beat`/`tick` 时间模型 `Yue.Time`，以及 YLA1 有损解码错误优先级 `Yue.LossyDecode`、YFR1 帧容器校验 `Yue.FrameWire`、C1 ABI 解码优先级 `Yue.AbiDecode`、HTTP 响应头 `Yue.Http`、C ABI 错误码 `Yue.Abi`、Voice 淘汰顺序/id 回绕、mix 长度上限、PHYS 行/事件上限模型）
 - [x] `yue-bank` 本地 CAS：内容寻址对象布局、原子写入、读回校验、清单核对、`yue store` 命令
 - [x] `yue-bank` 清单签名：流式 SHA-256、HMAC-SHA256（RFC 4231 向量）、分离式 `ManifestSignature` 与 `yue sign` / `verify-signature` 命令（规范见 `docs/specs/AUTH.md`）
 - [x] `yue-bank` 远端对象存储：`ObjectBackend` 传输抽象、`RemoteStore` 带 SHA-256 校验的推拉/清单同步、纯 std HTTP/1.1 `HttpRemote`（Bearer 令牌、超时与响应体上限、损坏字节拒绝落盘）与 `yue remote push|pull|check` 命令（规范见 `docs/specs/REMOTE.md`）
@@ -174,7 +177,7 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 - [x] M4 C ABI 导出：新增 `yue-abi` crate、`interop/phys-c1/yue_phys_abi.h` 与 C 冒烟程序，`cargo build -p yue-abi` 生成 `libyue_abi.a` 并与 C 程序链接验证
 - [x] M4 BSHSQ 实际链接：`interop/phys-c1/bshsq_joint/{lib.rs,joint_smoke.c,Cargo.toml.in}` 与 `scripts/check_bshsq_abi.sh` 固定 BSHSQ `7ca6734`，把 `libyue_abi.a` 与 BSHSQ `vxl-phys-acoustics` 桥接静态库、C 冒烟程序链接为同一二进制，验证 `yue` 解码结果经 BSHSQ `render_c0_impulses` 渲染的单条/延迟/双事件/静音 PCM16 与 `bad_normal` 错误码
 - [ ] M4 后续：与 BSHSQ A1–A10 物理声学模型输出的映射对拍
-- [x] 解析器模糊与 sanitizer：`fuzz/` 提供 9 个 cargo-fuzz 目标（RLE/YLA1、清单、PHYS、lossy_wire、WAV、YFR1/YLA1 帧解码、voice 操作序列、graph 编译/执行、resample 重采样比率），`fuzz/corpus/` 提交 9 组共 48 个种子文件（含纯字节 WAV、有效/坏 CRC/截短帧包、voice 抢占/复活、graph 链路/混合与 FIR、resample 比率种子），`crates/yue-conformance/tests/parser_fuzz_smoke.rs` 既做零依赖确定性冒烟也回归全部已提交语料并验证有效帧种子到达后端解码；CI 构建 fuzz 目标、以语料短时运行（每目标 15 秒）并跑 nightly ASan
+- [x] 解析器模糊与 sanitizer：`fuzz/` 提供 10 个 cargo-fuzz 目标（RLE/YLA1、清单、PHYS、lossy_wire、WAV、YFR1/YLA1 帧解码、stateful frame_codec 编解码状态机、voice 操作序列、graph 编译/执行、resample 重采样比率），`fuzz/corpus/` 提交 10 组共 58 个种子文件（含纯字节 WAV、有效/坏 CRC/截短帧包、frame_codec 序号回绕/错误路径、voice 抢占/复活、graph 深链/混合与 FIR、resample 极端相位/百万分母/最大抽头种子），`crates/yue-conformance/tests/parser_fuzz_smoke.rs` 既做零依赖确定性冒烟也回归全部已提交语料并验证有效帧种子到达后端解码；CI 构建 fuzz 目标、以语料短时运行（每目标 15 秒）并跑 nightly ASan
 
 路线图只写“下一步能验证什么”，不写“对标某商业产品”。
 

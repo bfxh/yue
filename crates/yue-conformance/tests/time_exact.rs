@@ -83,3 +83,259 @@ fn extreme_tempo_intermediate_overflow_still_returns_exact_sample() {
         u64::MAX
     );
 }
+
+// ---------- 独立大整数参考模型（测试内零依赖） ----------
+
+fn big_trim(mut v: Vec<u64>) -> Vec<u64> {
+    while v.len() > 1 && *v.last().unwrap() == 0 {
+        v.pop();
+    }
+    if v.is_empty() {
+        v.push(0);
+    }
+    v
+}
+
+fn big_cmp(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
+    let a = big_trim(a.to_vec());
+    let b = big_trim(b.to_vec());
+    for i in (0..a.len().max(b.len())).rev() {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        match x.cmp(&y) {
+            std::cmp::Ordering::Equal => {}
+            non_eq => return non_eq,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+fn big_add(a: &[u64], b: &[u64]) -> Vec<u64> {
+    let n = a.len().max(b.len());
+    let mut out = Vec::with_capacity(n + 1);
+    let mut carry = 0u128;
+    for i in 0..n {
+        let x = a.get(i).copied().unwrap_or(0) as u128;
+        let y = b.get(i).copied().unwrap_or(0) as u128;
+        let s = x + y + carry;
+        out.push(s as u64);
+        carry = s >> 64;
+    }
+    if carry != 0 {
+        out.push(carry as u64);
+    }
+    big_trim(out)
+}
+
+fn big_mul(a: &[u64], b: &[u64]) -> Vec<u64> {
+    let a = big_trim(a.to_vec());
+    let b = big_trim(b.to_vec());
+    let mut out = vec![0u64; a.len() + b.len() + 1];
+    for (i, &x) in a.iter().enumerate() {
+        let mut carry = 0u128;
+        for (j, &y) in b.iter().enumerate() {
+            let idx = i + j;
+            let cur = u128::from(out[idx]) + u128::from(x) * u128::from(y) + carry;
+            out[idx] = cur as u64;
+            carry = cur >> 64;
+        }
+        let mut k = i + b.len();
+        while carry != 0 {
+            if k >= out.len() {
+                out.push(0);
+            }
+            let cur = u128::from(out[k]) + carry;
+            out[k] = cur as u64;
+            carry = cur >> 64;
+            k += 1;
+        }
+    }
+    big_trim(out)
+}
+
+fn big_mul_u64(a: &[u64], b: u64) -> Vec<u64> {
+    big_mul(a, &[b])
+}
+
+fn big_from_u64(x: u64) -> Vec<u64> {
+    vec![x]
+}
+
+fn big_units(bar: u64, beats_per_bar: u32, beat: u32, ticks_per_beat: u32, tick: u32) -> Vec<u64> {
+    let mut u = big_from_u64(bar);
+    u = big_mul_u64(&u, u64::from(beats_per_bar));
+    u = big_add(&u, &big_from_u64(u64::from(beat)));
+    u = big_mul_u64(&u, u64::from(ticks_per_beat));
+    big_add(&u, &big_from_u64(u64::from(tick)))
+}
+
+fn big_ceil_div_capped(num: &[u64], den: &[u64]) -> u64 {
+    if big_cmp(den, &[0]) == std::cmp::Ordering::Equal {
+        return u64::MAX;
+    }
+    let max_prod = big_mul_u64(den, u64::MAX);
+    if big_cmp(num, &max_prod) == std::cmp::Ordering::Greater {
+        return u64::MAX;
+    }
+    let mut lo = 0u64;
+    let mut hi = u64::MAX;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let prod = big_mul_u64(den, mid);
+        if big_cmp(num, &prod) != std::cmp::Ordering::Greater {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    lo
+}
+
+fn big_div_floor_capped(num: &[u64], den: &[u64]) -> u64 {
+    if big_cmp(den, &[0]) == std::cmp::Ordering::Equal {
+        return 0;
+    }
+    if big_cmp(num, den) == std::cmp::Ordering::Less {
+        return 0;
+    }
+    let max_prod = big_mul_u64(den, u64::MAX);
+    if big_cmp(num, &max_prod) != std::cmp::Ordering::Less {
+        return u64::MAX;
+    }
+    let mut lo = 0u64;
+    let mut hi = u64::MAX;
+    while lo < hi {
+        let diff = hi - lo;
+        let mid = lo + diff / 2 + diff % 2;
+        let prod = big_mul_u64(den, mid);
+        if big_cmp(num, &prod) != std::cmp::Ordering::Less {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
+fn reference_sample_at(t: &Tempo, rate: u32, bar: u64, beat: u32, tick: u32) -> u64 {
+    let units = big_units(bar, t.beats_per_bar, beat, t.ticks_per_beat, tick);
+    let mut p = big_from_u64(60);
+    p = big_mul_u64(&p, t.bpm.den as u64);
+    p = big_mul_u64(&p, u64::from(rate));
+    let num = big_mul(&units, &p);
+    let mut den = big_mul_u64(&big_from_u64(t.bpm.num as u64), u64::from(t.ticks_per_beat));
+    den = big_trim(den);
+    big_ceil_div_capped(&num, &den)
+}
+
+fn reference_bar_of_sample(t: &Tempo, rate: u32, sample: u64) -> u64 {
+    let num = big_mul_u64(&big_from_u64(sample), t.bpm.num as u64);
+    let mut den = big_from_u64(60);
+    den = big_mul_u64(&den, t.bpm.den as u64);
+    den = big_mul_u64(&den, u64::from(rate));
+    den = big_mul_u64(&den, u64::from(t.beats_per_bar));
+    big_div_floor_capped(&num, &den)
+}
+
+fn xorshift(seed: &mut u64) -> u64 {
+    let mut x = *seed;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *seed = x;
+    x
+}
+
+#[test]
+fn random_extreme_tempos_match_bigint_reference() {
+    let mut seed = 0x1234_5678_9abc_def0u64;
+    let num_choices = [
+        1i64,
+        2,
+        3,
+        120,
+        1_000_000_007,
+        1_000_000_000_000_000_000,
+        i64::MAX / 3,
+        i64::MAX / 2,
+        i64::MAX,
+    ];
+    let den_choices = num_choices;
+    let rates = [1u32, 44_100, 48_000, 192_000, u32::MAX];
+    for case in 0..2_000 {
+        let num = num_choices[(xorshift(&mut seed) as usize) % num_choices.len()];
+        let den = den_choices[(xorshift(&mut seed) as usize) % den_choices.len()];
+        let mut beats = (xorshift(&mut seed) as u32).max(1);
+        let mut ticks = (xorshift(&mut seed) as u32).max(1);
+        if case % 5 == 0 {
+            beats = u32::MAX;
+        }
+        if case % 7 == 0 {
+            ticks = u32::MAX;
+        }
+        if case % 11 == 0 {
+            beats = 1 + (xorshift(&mut seed) as u32 % 8);
+            ticks = 1 + (xorshift(&mut seed) as u32 % 1920);
+        }
+        let rate = rates[(xorshift(&mut seed) as usize) % rates.len()];
+        let t = Tempo::new(Rational::new(num, den), beats, ticks);
+        let bar = match case % 4 {
+            0 => xorshift(&mut seed),
+            1 => xorshift(&mut seed) & 0xFFFF_FFFF,
+            2 => u64::MAX,
+            _ => xorshift(&mut seed) % 1_000_000,
+        };
+        let beat = if case % 3 == 0 {
+            0
+        } else {
+            (xorshift(&mut seed) as u32) % beats
+        };
+        let tick = if case % 3 == 0 {
+            0
+        } else {
+            (xorshift(&mut seed) as u32) % ticks
+        };
+        let sample = xorshift(&mut seed);
+        assert_eq!(
+            t.sample_at(rate, bar, beat, tick),
+            reference_sample_at(&t, rate, bar, beat, tick),
+            "sample_at case {case} num={num} den={den} B={beats} T={ticks} rate={rate} bar={bar} beat={beat} tick={tick}"
+        );
+        assert_eq!(
+            t.bar_of_sample(rate, sample),
+            reference_bar_of_sample(&t, rate, sample),
+            "bar_of_sample case {case} num={num} den={den} B={beats} T={ticks} rate={rate} sample={sample}"
+        );
+    }
+}
+
+#[test]
+fn interior_ticks_map_to_bar_or_next_boundary() {
+    let mut seed = 0xfeed_face_dead_beefu64;
+    let rates = [1u32, 44_100, 48_000, 192_000];
+    for case in 0..1_500 {
+        let beats = 1 + (xorshift(&mut seed) as u32 % 16);
+        let ticks = 1 + (xorshift(&mut seed) as u32 % 1_920);
+        let den = 1 + (xorshift(&mut seed) % 1_000);
+        let rate = rates[(xorshift(&mut seed) as usize) % rates.len()];
+        let p = 60u128 * u128::from(den) * u128::from(rate);
+        let max_num = (p * u128::from(beats)).min(i64::MAX as u128);
+        let num = 1 + (u128::from(xorshift(&mut seed)) % max_num);
+        let t = Tempo::new(Rational::new(num as i64, den as i64), beats, ticks);
+        // Lean `barOfSample_sampleAtTick_range` 的假设 N ≤ B*P。
+        assert!(t.bpm.num as u128 <= p * u128::from(beats));
+        let bar = xorshift(&mut seed) % 10_000;
+        let beat = (xorshift(&mut seed) as u32) % beats;
+        let tick = (xorshift(&mut seed) as u32) % ticks;
+        let s = t.sample_at(rate, bar, beat, tick);
+        let next = t.sample_at(rate, bar + 1, 0, 0);
+        let b = t.bar_of_sample(rate, s);
+        assert!(s <= next, "case {case}: {s} > {next}");
+        assert!(b == bar || b == bar + 1, "case {case}: bar={bar} got={b}");
+        assert_eq!(
+            b == bar + 1,
+            s == next,
+            "case {case}: bar={bar} beat={beat} tick={tick} s={s} next={next} b={b}"
+        );
+    }
+}

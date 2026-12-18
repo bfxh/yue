@@ -817,6 +817,69 @@ mod tests {
     }
 
     #[test]
+    fn max_half_and_max_phases_tables_stay_normalized() {
+        for (up, down, half) in [
+            (1u32, 1u32, MAX_HALF_LEN),
+            (3, 2, MAX_HALF_LEN),
+            (MAX_PHASES, 1, MAX_HALF_LEN),
+        ] {
+            let r = Resampler::with_half_len(up, down, half).unwrap();
+            assert_eq!(r.taps(), 2 * MAX_HALF_LEN + 1);
+            assert_eq!(r.coeffs.len(), up as usize * r.taps());
+            for phase in 0..up as usize {
+                let base = phase * r.taps();
+                let sum: i64 = r.coeffs[base..base + r.taps()]
+                    .iter()
+                    .map(|&c| i64::from(c))
+                    .sum();
+                assert_eq!(sum, i64::from(ONE), "phase {phase} of {up}/{down}");
+            }
+        }
+    }
+
+    #[test]
+    fn extreme_coefficients_saturate_without_i128_overflow() {
+        let mut r = Resampler::with_half_len(1, 1, MAX_HALF_LEN).unwrap();
+        let q = 1000u64 - 1 - r.half as u64;
+        r.in_count = 1000;
+        r.ring_pos = 0;
+        r.ring.fill(ONE);
+        r.coeffs.fill(i32::MAX);
+        for phase in 0..r.up as usize {
+            assert_eq!(r.compute_at(q, phase), ONE);
+        }
+        r.coeffs.fill(i32::MIN);
+        for phase in 0..r.up as usize {
+            assert_eq!(r.compute_at(q, phase), -ONE);
+        }
+        // Mixed extremes: any accumulation must still be clipped into range.
+        for j in 0..r.coeffs.len() {
+            r.coeffs[j] = if j % 2 == 0 { i32::MAX } else { i32::MIN };
+        }
+        for phase in 0..r.up as usize {
+            let out = r.compute_at(q, phase);
+            assert!((-ONE..=ONE).contains(&out));
+        }
+    }
+
+    #[test]
+    fn max_half_dc_gain_is_unity() {
+        for (up, down) in [(1u32, 1u32), (3, 2), (2, 3)] {
+            let mut r = Resampler::with_half_len(up, down, MAX_HALF_LEN).unwrap();
+            let input = vec![ONE; 1000];
+            let cap = r.output_capacity(input.len()).unwrap();
+            let mut out = vec![0; cap];
+            let n = r.process_into(&input, &mut out).unwrap();
+            assert_eq!(n, cap);
+            let warm = 2 * r.taps();
+            assert!(n > warm, "ratio {up}/{down} produced only {n}");
+            for &x in &out[warm..n] {
+                assert_eq!(x, ONE, "ratio {up}/{down}");
+            }
+        }
+    }
+
+    #[test]
     fn impulse_response_is_finite_and_bounded() {
         let mut r = Resampler::with_half_len(3, 2, 8).unwrap();
         let mut input = vec![0; 33];

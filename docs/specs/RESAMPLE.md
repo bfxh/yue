@@ -63,7 +63,7 @@
 
 ## 5. 测试覆盖
 
-`crates/yue-resample/src/lib.rs` 13 个单元测试：
+`crates/yue-resample/src/lib.rs` 16 个单元测试：
 
 - 比例校验/约分、`48000/44100 -> 160/147`、默认抽头与前瞻；
 - 各相位 Q31 系数和恰好为 `ONE`，零相位系数关于中心对称；
@@ -76,11 +76,14 @@
 - 1/2 下采样对输入 Nyquist 交替音（0.5 cycle/input）的峰值抑制到 `< ONE/100`；
 - 2x 上采样低频正弦的峰值/RMS 保持在合理范围；
 - 脉冲响应有限且不越界；
-- `plan_default` / `default_work_samples` 与 `new` 的约分比例、默认抽头数和分配合计一致。
+- `plan_default` / `default_work_samples` 与 `new` 的约分比例、默认抽头数和分配合计一致；
+- 最大抽头 128 与最大相位 2048 系数表仍归一化到 `ONE`；
+- 极端系数全部取 `ONE` 边界时累加/舍入/削波不溢出 `i128` 并饱和到合法 `i32` 范围；
+- 最大抽头 DC 增益仍为 `ONE`。
 
-`crates/yue-conformance/tests/resample_stream.rs`：固定种子随机化测试，遍历 `up,down ∈ 1..=6`
+`crates/yue-conformance/tests/resample_stream.rs`（2 个测试）：固定种子随机化测试遍历 `up,down ∈ 1..=6`
 全部 36 组比例，随机抽头数、随机 Q31 输入和随机分块，验证分块输出与整块输出逐样本一致，
-且总样本数等于 `ceil(len*up/down)`。
+且总样本数等于 `ceil(len*up/down)`；另以独立 `readyCount` 公式核对运行中每次 `process_into` 的输出数与分块无关性。
 
 这些测试证明的是具体样本的数值行为与流式一致性，**不是**频响、混叠抑制或群延迟的解析误差界。
 
@@ -96,8 +99,15 @@
 - `outCount_latency_gap`：`outCount len ≤ outCount (len-half) + latencyOut half`（其中
   `latencyOut half = ceil(half*up/down)`，是图侧 FIR 边延迟取整时“已产出输出足够消费”的整数依据）。
 
+`proofs/Yue/ResampleFir.lean` 21 条定理（`Int`/`Nat` 数值界与调度模型）：
+
+- 257 抽头极值 `firMaxAbs` 严格小于 `2^127`，加四舍五入偏移后仍落在 `i128` 范围；
+- 任意等长点积与 FIR 累加的绝对值不超过 `firMaxAbs`，累加值及加偏移后的整数可用 `i128` 表示；
+- 削波输出恒在 `[-ONE, ONE]` 且落在 `i32` 范围；归一化系数对合法常值输入输出恒等；
+- 定义 `readyCount up down half len = outCount up down (len - half)`，证明中心可用当且仅当输出序号小于 `readyCount`、`readyCount` 对长度单调、flush 后达到 `outCount`、分块输出数可加且处理分块保持下一输出序号状态。
+
 **未证明**：Blackman 窗 sinc 系数的频响/阻带衰减/通带纹波界、混叠抑制界、群延迟与相位线性度、
-量化误差界、`i128` 累加无溢出、环形缓冲索引与逐样本精化、`process_into`/`flush_into` 的状态机精化、
+量化误差界、Rust 环形缓冲索引与逐位精化、`Resampler` 具体实现与上述整数调度/位宽模型的精化、
 跨平台浮点系数位级一致性、实时回调耗时/分配。连续声学与感知音质不在证明范围。
 
 ## 7. 与图执行器的关系

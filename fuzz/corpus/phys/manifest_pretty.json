@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "sample_rate": 48000,
+  "channels": 1,
+  "frame_count": 48000,
+  "source": "phys-audio",
+  "checksum": "5743c5715109ac989b38d6dd394e5f4afc1d921784773446f57dcb60a0e44b7d",
+  "delay_samples": 0,
+  "unknown_extra": {"nested": [1, 2, 3]}
+}

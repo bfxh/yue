@@ -89,14 +89,13 @@ sampleAtTick N B T P bar beat tick =
 sampleAtTickCapped ... = min (sampleAtTick ...) (2^64 - 1)
 ```
 
-已证 18 条：`sampleAtBar` 单调不减、`sampleAtBar 0 = 0`、在 `0 < N` / `0 < B` / `0 < P` / 一小节至少一个样本前提下严格递增且 `barOfSample (sampleAtBar b) = b`、`barOfSample` 单调不减、bar 量化上下界；以及任意 `beat`/`tick` 的 `sampleAtTick` 零值/退化到 `sampleAtBar`、对 `bar`/`beat`/`tick` 及三分量的单调性、ceil 上下界、`sampleAtTickCapped` 的未饱和相等/饱和到 `u64Max`，和一个极端参数见证（展开分子超出 `i128` 最大值，但精确结果 `98_956_046_476_800` 仍在 `u64` 内且截顶结果等于精确值）。
+已证 26 条：`sampleAtBar` 单调不减、`sampleAtBar 0 = 0`、在 `0 < N` / `0 < B` / `0 < P` / 一小节至少一个样本前提下严格递增且 `barOfSample (sampleAtBar b) = b`、`barOfSample` 单调不减、bar 量化上下界；以及任意 `beat`/`tick` 的 `sampleAtTick` 零值/退化到 `sampleAtBar`、对 `bar`/`beat`/`tick` 及三分量的单调性、ceil 上下界、`sampleAtTickCapped` 的未饱和相等/饱和到 `u64Max`，和一个极端参数见证（展开分子超出 `i128` 最大值，但精确结果 `98_956_046_476_800` 仍在 `u64` 内且截顶结果等于精确值）。还证明了任意 `(bar, beat, tick)` 与 `barOfSample` 的精确关系：样本点位于 `bar` 与下一小节边界之间，反推小节只能是 `bar` 或 `bar+1`；严格小于下一小节边界时恰为 `bar`，恰等于下一小节边界时为 `bar+1`，两者构成充要条件，并有边界见证。
 
 ## 尚未证明的部分
 
 Rust 的 `Tempo::sample_at` 用 `i128` 计算并支持任意 `beat`/`tick`，`bar_of_sample` 分两步整除并做 `u64` 截断；这些与 Lean 模型之间**没有精化证明**，只由 `yue-conformance/tests/time_exact.rs` 的随机与边界测试覆盖。未建模的部分包括：
 
-1. 任意 `(bar, beat, tick)` 的 `bar_of_sample(sample_at(...))` 完整互逆（Lean 只证 bar 边界互逆与 `sampleAtTick` 的上取整/单调/上下界）。
-2. Rust `i128` 快速路径、`Wide256` 乘法与二分上取整的逐位实现精化，以及负数截断路径。
-3. `sampleAtTick` 与 `bar_of_sample` 在完整拍/分拍域的逆向关系。
+1. Rust `i128` 快速路径、`Wide256` 乘法与二分上取整的逐位实现精化，以及负数截断路径。
+2. `time_exact.rs` 中零依赖 `BigU` 大整数对拍与 Lean 模型之间的形式精化（任意拍/分拍反推 `{bar, bar+1}` 的整数关系已由 `Yue.Time` 覆盖）。
 
 模型假设与差异逐条登记在 `docs/proofs/THEOREMS.md`。

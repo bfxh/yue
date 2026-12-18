@@ -333,3 +333,128 @@ fn truncated_and_trailing_packets_are_rejected() {
     );
     assert!(out.is_empty());
 }
+
+/// 独立参考实现：不调用生产代码的 `encode_sample`/`decode_sample`。
+fn ref_ima_transition(predictor: i32, index: usize, nibble: u8) -> (i32, usize) {
+    let step = STEP_TABLE[index];
+    let sign = (nibble & 8) != 0;
+    let mut delta = step >> 3;
+    if nibble & 4 != 0 {
+        delta += step;
+    }
+    if nibble & 2 != 0 {
+        delta += step >> 1;
+    }
+    if nibble & 1 != 0 {
+        delta += step >> 2;
+    }
+    let p = if sign {
+        predictor - delta
+    } else {
+        predictor + delta
+    };
+    let p = p.clamp(i32::from(i16::MIN), i32::from(i16::MAX));
+    let idx = (index as i32 + INDEX_TABLE[usize::from(nibble)]).clamp(0, 88) as usize;
+    (p, idx)
+}
+
+#[test]
+fn ima_tables_and_all_step_index_nibble_extremes_match_reference() {
+    assert_eq!(STEP_TABLE.len(), 89);
+    assert_eq!(INDEX_TABLE.len(), 16);
+    assert!(STEP_TABLE.windows(2).all(|w| w[0] < w[1]));
+    assert_eq!(STEP_TABLE[0], 7);
+    assert_eq!(STEP_TABLE[88], 32767);
+
+    let predictors = [
+        i32::from(i16::MIN),
+        i32::from(i16::MIN) + 1,
+        -1,
+        0,
+        1,
+        i32::from(i16::MAX) - 1,
+        i32::from(i16::MAX),
+    ];
+    // 全 89 个步长索引 × 全 16 个 nibble × 极端预测器，逐一对比独立参考。
+    for index in 0..STEP_TABLE.len() {
+        for nibble in 0u8..16 {
+            for &predictor in &predictors {
+                let mut got = ImaState {
+                    predictor,
+                    step_index: index as i32,
+                };
+                let decoded = ImaAdpcmBackend::decode_sample(&mut got, nibble);
+                let (want_p, want_idx) = ref_ima_transition(predictor, index, nibble);
+                assert_eq!(
+                    got.predictor, want_p,
+                    "index={index} nibble={nibble} p={predictor}"
+                );
+                assert_eq!(got.step_index as usize, want_idx);
+                assert_eq!(i32::from(decoded), want_p);
+                assert!((-32768..=32767).contains(&got.predictor));
+                assert!((0..=88).contains(&got.step_index));
+            }
+        }
+    }
+
+    // 两端步长索引上穷举全部 65536 个 i16 预测器与 nibble：验证无溢出且状态保持。
+    for index in [0usize, 44, 88] {
+        for predictor in i16::MIN..=i16::MAX {
+            let p = i32::from(predictor);
+            for nibble in 0u8..16 {
+                let mut got = ImaState {
+                    predictor: p,
+                    step_index: index as i32,
+                };
+                let decoded = ImaAdpcmBackend::decode_sample(&mut got, nibble);
+                let (want_p, want_idx) = ref_ima_transition(p, index, nibble);
+                assert_eq!(got.predictor, want_p);
+                assert_eq!(got.step_index as usize, want_idx);
+                assert_eq!(i32::from(decoded), want_p);
+            }
+        }
+    }
+
+    // 编码：全步长索引 × 极端样本/预测器，验证输出 nibble 0..15 且状态保持。
+    for index in 0..STEP_TABLE.len() {
+        for &predictor in &predictors {
+            for &sample in &[i16::MIN, i16::MIN + 1, -1, 0, 1, i16::MAX - 1, i16::MAX] {
+                let mut got = ImaState {
+                    predictor,
+                    step_index: index as i32,
+                };
+                let nibble = ImaAdpcmBackend::encode_sample(&mut got, sample);
+                assert!(nibble < 16);
+                assert!((-32768..=32767).contains(&got.predictor));
+                assert!((0..=88).contains(&got.step_index));
+            }
+        }
+    }
+}
+
+#[test]
+fn ima_random_state_sequences_never_escape_i16_or_index_range() {
+    let mut seed = 0xA5A5_1234u32;
+    let mut next = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        seed
+    };
+    for _ in 0..256 {
+        let mut state = ImaState {
+            predictor: i32::from((next() as u16) as i16),
+            step_index: (next() % 89) as i32,
+        };
+        for _ in 0..512 {
+            let nibble = (next() & 0x0F) as u8;
+            let decoded = ImaAdpcmBackend::decode_sample(&mut state, nibble);
+            assert!((-32768..=32767).contains(&state.predictor));
+            assert!((0..=88).contains(&state.step_index));
+            assert_eq!(i32::from(decoded), state.predictor);
+            let sample = (next() as u16) as i16;
+            let encoded_nibble = ImaAdpcmBackend::encode_sample(&mut state, sample);
+            assert!(encoded_nibble < 16);
+            assert!((-32768..=32767).contains(&state.predictor));
+            assert!((0..=88).contains(&state.step_index));
+        }
+    }
+}
