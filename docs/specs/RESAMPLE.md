@@ -23,6 +23,8 @@
 - 命令行 WAV 转换：`yue resample <in.wav> <out.wav> --rate N [--quality draft|standard|high|ultra] [--half-len N]`。
   支持单声道/立体声，按 4096 帧分块调用流式接口并 `flush`，输出帧数为
   `ceil(输入帧数 * 目标采样率 / 输入采样率)`；`--quality` 与 `--half-len` 互斥。
+- 证书查询：`design_certificate(up, down, half_len)` 与 `Resampler::certificate()` 返回
+  与已证明默认设计精确匹配的 [`DesignCertificate`](#8-运行时证书接口)，不匹配时返回 `None`。
 
 ## 2. 系数设计（确定性、离线构造）
 
@@ -73,7 +75,7 @@
 
 ## 5. 测试覆盖
 
-`crates/yue-resample/src/lib.rs` 21 个单元测试：
+`crates/yue-resample/src/lib.rs` 23 个单元测试：
 
 - 比例校验/约分、`48000/44100 -> 160/147`、默认抽头与前瞻；
 - 各相位 Q31 系数和恰好为 `ONE`，零相位系数关于中心对称；
@@ -91,16 +93,20 @@
 - 极端系数全部取 `ONE` 边界时累加/舍入/削波不溢出 `i128` 并饱和到合法 `i32` 范围；
 - 最大抽头 DC 增益仍为 `ONE`；
 - 在接近 `u64::MAX` 的常值前缀状态，最后有效抽头不回绕，下一未就绪中心不影响当前块；真正的计数溢出仍在预检时拒绝；
-- 四档质量缩放的抽头/工作集/输出总数与边界封顶、`Standard` 与 `new` 逐样本一致、档位名称解析与非法比例错误一致。
+- 四档质量缩放的抽头/工作集/输出总数与边界封顶、`Standard` 与 `new` 逐样本一致、档位名称解析与非法比例错误一致；
+- 证书查询对三套默认设计及任意约分输入的正确匹配、频带精确有理数与 Hz 换算、非匹配抽头返回 `None`；
+- 三套已证固定系数表的 FNV-1a 指纹冻结，系数生成器变化时强制提示同步复核证书。
 
-`crates/yue-cli/tests/cli.rs` 新增 3 个端到端测试：立体声 16→12 kHz 分块、质量档位与 `--half-len` 输出校验；
-44.1→48 kHz 长输入 CLI 输出与库单块输出逐样本一致；非法参数、未知选项与超相位比例返回失败且不 panic。
+`crates/yue-cli/tests/cli.rs` 新增 5 个端到端测试：立体声 16→12 kHz 分块、质量档位与 `--half-len` 输出校验；
+三套默认设计的证书报告与未证抽头省略；44.1→48 kHz 长输入 CLI 输出与库单块输出逐样本一致；
+非法参数、未知选项与超相位比例返回失败且不 panic。
 
-`crates/yue-conformance/tests/resample_stream.rs`（2 个测试）：固定种子随机化测试遍历 `up,down ∈ 1..=6`
+`crates/yue-conformance/tests/resample_stream.rs`（3 个测试）：固定种子随机化测试遍历 `up,down ∈ 1..=6`
 全部 36 组比例，随机抽头数、随机 Q31 输入和随机分块，验证分块输出与整块输出逐样本一致，
-且总样本数等于 `ceil(len*up/down)`；另以独立 `readyCount` 公式核对运行中每次 `process_into` 的输出数与分块无关性。
+且总样本数等于 `ceil(len*up/down)`；以独立 `readyCount` 公式核对运行中每次 `process_into` 的输出数与分块无关性；
+另对四档质量与多组比例的整块/随机分块输出做逐样本一致校验。
 
-这些测试证明的是具体样本的数值行为与流式一致性，**不是**频响、混叠抑制或群延迟的解析误差界。
+这些测试证明的是具体样本的数值行为与流式一致性；解析频响界来自第 6 节引用的独立 Lean 工程及其运行时证书，不由此处样本测试推导。
 
 ## 6. Lean 证明与边界
 
@@ -199,3 +205,26 @@
    `default_work_samples` 记账，超限返回 `ExecError::ResourceLimit`。
 
 未改变默认 `compile_exec` / `Executor::prepare` 的零阶保持输出。
+
+## 8. 运行时证书接口
+
+`yue-resample` 把第 6 节三套已证默认整数表固化为只读元数据，避免调用方自行抄写常数或误套到其他抽头数：
+
+- 公开类型 `Rational`（精确非负有理数，`value()` 转浮点，`scaled(rate)` 换算为 Hz）、
+  `CertifiedStopband` 与 `DesignCertificate`。
+- `design_certificate(up, down, half_len)` 先约分 `up/down`，仅当约分比例与 `half_len`
+  同时精确匹配某套已证默认设计时返回静态证书；`Resampler::certificate()` 使用实例的实际
+  比例和抽头数调用同一查询。自定义抽头数或 `High`/`Ultra` 档位通常不匹配，返回 `None`。
+- 证书频带以**输入采样率**归一化（周期/输入样本）：`DesignCertificate::passband_high_hz`、
+  `stopband_low_hz`、`stopband_high_hz` 可按任意输入采样率换算 Hz；比例相同时频带随采样率线性缩放。
+- 三套证书与第 6 节固定表一致：
+  - `147/160`（48→44.1 kHz），`K=32`：通带上界 `3/8`（18 kHz@48k），纹波 `1/3900`、
+    复误差 `1/80`、导数 `1/225`；保护阻带 `63/128..1/2`（23.625–24 kHz@48k），幅度 `1/100`。
+  - `160/147`（44.1→48 kHz），`K=16`：通带上界 `5/12`（18.375 kHz@44.1k），纹波 `1/1100`、
+    复误差 `1/24`、导数 `1/70`；无保护阻带承诺。
+  - `1/2`（48→24 kHz），`K=32`：通带上界 `3/16`（9 kHz@48k），纹波/复误差 `1/3000`；
+    保护阻带 `5/16..1/2`（15–24 kHz@48k），幅度 `1/3000`；未给出导数界。
+- 单元测试冻结三套系数表的 FNV-1a 指纹：修改 `sin_pi`、窗、默认抽头或系数生成逻辑导致表变化时，
+  测试失败，必须重新运行 `research/resample-error-bound/verify.py` 并复核证书后才能更新指纹。
+- `yue resample` 在匹配证书时追加一行 `certified: ...` 报告（精确有理数界与按输入采样率换算的 Hz）；
+  不匹配的档位/抽头不输出该行。证书只说明第 6 节所列线性频响误差界，不包含第 6 节“未证”范围。

@@ -178,6 +178,111 @@ fn resample_wav_preserves_stereo_and_scales_quality() {
 }
 
 #[test]
+fn resample_cli_reports_certificates_for_proven_default_designs() {
+    let input = tmp("resample-cert-in.wav");
+    let output = tmp("resample-cert-out.wav");
+    let cases = [
+        (
+            48_000u32,
+            44_100u32,
+            "certified: 147/160 downsampling (48 kHz -> 44.1 kHz); passband 0..18000 Hz ripple<=1/3900 complex<=1/80 derivative<=1/225; guarded stopband 23625..24000 Hz amp<=1/100",
+        ),
+        (
+            44_100,
+            48_000,
+            "certified: 160/147 upsampling (44.1 kHz -> 48 kHz); passband 0..18375 Hz ripple<=1/1100 complex<=1/24 derivative<=1/70",
+        ),
+        (
+            48_000,
+            24_000,
+            "certified: 1/2 halfband downsampling (48 kHz -> 24 kHz); passband 0..9000 Hz ripple<=1/3000 complex<=1/3000; guarded stopband 15000..24000 Hz amp<=1/3000",
+        ),
+    ];
+    for (source_rate, target_rate, expected_line) in cases {
+        yue_codec::write_wav(
+            &input,
+            &yue_codec::Wav {
+                sample_rate: source_rate,
+                channels: 1,
+                samples: vec![0; 300],
+            },
+        )
+        .unwrap();
+        let target = target_rate.to_string();
+        let out = run(&[
+            "resample",
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            "--rate",
+            &target,
+        ]);
+        assert!(
+            out.status.success(),
+            "{source_rate}->{target_rate}: {out:?}"
+        );
+        let printed = String::from_utf8(out.stdout).unwrap();
+        assert!(printed.contains(expected_line), "{printed}");
+        if target_rate == 44_100 || target_rate == 24_000 {
+            assert!(printed.contains("guarded stopband"), "{printed}");
+        } else {
+            assert!(!printed.contains("guarded stopband"), "{printed}");
+        }
+        if target_rate == 24_000 {
+            assert!(!printed.contains("derivative"), "{printed}");
+        }
+    }
+    let _ = fs::remove_file(input);
+    let _ = fs::remove_file(output);
+}
+
+#[test]
+fn resample_cli_omits_certificate_for_uncertified_taps() {
+    let input = tmp("resample-uncert-in.wav");
+    let output = tmp("resample-uncert-out.wav");
+    yue_codec::write_wav(
+        &input,
+        &yue_codec::Wav {
+            sample_rate: 48_000,
+            channels: 1,
+            samples: vec![0; 300],
+        },
+    )
+    .unwrap();
+    for extra in [
+        &["--rate", "44100", "--quality", "high"][..],
+        &["--rate", "44100", "--half-len", "16"][..],
+    ] {
+        let mut args = vec![
+            "resample",
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        let out = run(&args);
+        assert!(out.status.success(), "{extra:?}: {out:?}");
+        let printed = String::from_utf8(out.stdout).unwrap();
+        assert!(!printed.contains("certified:"), "{extra:?}: {printed}");
+    }
+    let out = run(&[
+        "resample",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        "--rate",
+        "44100",
+        "--half-len",
+        "32",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let printed = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        printed.contains("certified: 147/160 downsampling"),
+        "{printed}"
+    );
+    let _ = fs::remove_file(input);
+    let _ = fs::remove_file(output);
+}
+
+#[test]
 fn resample_cli_matches_single_block_library_output() {
     let input = tmp("resample-chunk-in.wav");
     let output = tmp("resample-chunk-out.wav");

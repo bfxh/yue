@@ -1,7 +1,7 @@
 //! 重采样器随机化一致性：任意合法比例、任意分块方式与整块处理逐样本一致。
 
 use yue_core::ONE;
-use yue_resample::Resampler;
+use yue_resample::{ResampleQuality, Resampler};
 
 fn next(state: &mut u64) -> u64 {
     *state = state
@@ -60,6 +60,68 @@ fn chunked_matches_whole_for_random_ratios_and_signals() {
         }
     }
     assert_eq!(cases, 36);
+}
+
+#[test]
+fn quality_presets_are_chunking_invariant() {
+    let mut state = 0x71a1_17e5_0bad_c0de_u64;
+    let qualities = [
+        ResampleQuality::Draft,
+        ResampleQuality::Standard,
+        ResampleQuality::High,
+        ResampleQuality::Ultra,
+    ];
+    let ratios = [(147u32, 160u32), (160, 147), (1, 2), (3, 4), (7, 5)];
+    for (up, down) in ratios {
+        for quality in qualities {
+            let (u, d, half) = Resampler::plan_quality(up, down, quality).unwrap();
+            let taps = 2 * half + 1;
+            assert_eq!(
+                Resampler::quality_work_samples(up, down, quality).unwrap(),
+                u as usize * taps + taps
+            );
+            let len = 180 + (next(&mut state) % 90) as usize;
+            let input: Vec<i32> = (0..len)
+                .map(|_| {
+                    let span = 2 * i64::from(ONE) + 1;
+                    ((next(&mut state) % span as u64) as i64 - i64::from(ONE)) as i32
+                })
+                .collect();
+            let total = (len as u128 * u128::from(u)).div_ceil(u128::from(d)) as usize;
+
+            let mut whole = Resampler::with_quality(up, down, quality).unwrap();
+            let cap = whole.output_capacity(len).unwrap();
+            let mut whole_out = vec![0; cap];
+            let n = whole.process_into(&input, &mut whole_out).unwrap();
+            whole_out.truncate(n);
+            let mut tail = vec![0; total - whole_out.len()];
+            let m = whole.flush_into(&mut tail).unwrap();
+            whole_out.extend_from_slice(&tail[..m]);
+            assert_eq!(whole_out.len(), total);
+
+            let mut chunked = Resampler::with_quality(up, down, quality).unwrap();
+            let mut got = Vec::new();
+            let mut pos = 0;
+            while pos < len {
+                let chunk = 1 + (next(&mut state) % 37) as usize;
+                let end = (pos + chunk).min(len);
+                let need = chunked.output_capacity(end - pos).unwrap();
+                let mut buf = vec![0; need];
+                let written = chunked.process_into(&input[pos..end], &mut buf).unwrap();
+                assert_eq!(written, need);
+                got.extend_from_slice(&buf);
+                pos = end;
+            }
+            let mut tail = vec![0; total - got.len()];
+            let written = chunked.flush_into(&mut tail).unwrap();
+            assert_eq!(written, tail.len());
+            got.extend_from_slice(&tail);
+            assert_eq!(
+                got, whole_out,
+                "mismatch up={up} down={down} quality={quality:?} half={half}"
+            );
+        }
+    }
 }
 
 #[test]

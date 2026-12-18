@@ -1,6 +1,6 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use yue_resample::{Resampler, MAX_HALF_LEN, MAX_PHASES};
+use yue_resample::{design_certificate, ResampleQuality, Resampler, MAX_HALF_LEN, MAX_PHASES};
 
 fuzz_target!(|data: &[u8]| {
     if data.len() < 8 {
@@ -10,6 +10,17 @@ fuzz_target!(|data: &[u8]| {
     let down_any = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
     let _ = Resampler::plan_default(up_any, down_any);
     let _ = Resampler::default_work_samples(up_any, down_any);
+    let qualities = [
+        ResampleQuality::Draft,
+        ResampleQuality::Standard,
+        ResampleQuality::High,
+        ResampleQuality::Ultra,
+    ];
+    for quality in qualities {
+        let _ = Resampler::plan_quality(up_any, down_any, quality);
+        let _ = Resampler::quality_work_samples(up_any, down_any, quality);
+    }
+    let _ = design_certificate(up_any, down_any, usize::from(data[2]));
 
     let flag = data.get(3).copied().unwrap_or(0);
     let (up, down) = match flag {
@@ -17,10 +28,7 @@ fuzz_target!(|data: &[u8]| {
         0xFE => (160, 147),
         0xFD => (1, 1_000_000),
         0xFC => (2047, 1_000_000),
-        _ => (
-            1 + u32::from(data[0]) % 64,
-            1 + u32::from(data[1]) % 64,
-        ),
+        _ => (1 + u32::from(data[0]) % 64, 1 + u32::from(data[1]) % 64),
     };
     let half = match flag {
         0xFB => MAX_HALF_LEN,
@@ -33,6 +41,16 @@ fuzz_target!(|data: &[u8]| {
     };
     assert_eq!(resampler.up(), up / gcd(up, down));
     assert_eq!(resampler.down(), down / gcd(up, down));
+    if let Some(cert) = resampler.certificate() {
+        assert_eq!(
+            (cert.up, cert.down, cert.half_len),
+            (resampler.up(), resampler.down(), resampler.half_len())
+        );
+    }
+    if up < 512 {
+        let quality = qualities[usize::from(data.get(9).copied().unwrap_or(0)) % qualities.len()];
+        let _ = Resampler::with_quality(up, down, quality);
+    }
     let input_len = if up >= 512 { 4 } else { data.len().min(32) };
     let input: Vec<i32> = data
         .iter()

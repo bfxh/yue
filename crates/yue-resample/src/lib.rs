@@ -200,6 +200,211 @@ impl ResampleQuality {
     }
 }
 
+/// 精确非负有理数，用于证书中的频率边界与误差上界。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rational {
+    /// 分子。
+    pub numerator: u32,
+    /// 分母，必须非零。
+    pub denominator: u32,
+}
+
+impl Rational {
+    /// 转为浮点近似值。
+    #[must_use]
+    pub fn value(self) -> f64 {
+        f64::from(self.numerator) / f64::from(self.denominator)
+    }
+
+    /// 换算为以 `scale` 为基准的绝对值，例如周期/样本乘以输入采样率得到 Hz。
+    #[must_use]
+    pub fn scaled(self, scale: u32) -> f64 {
+        self.value() * f64::from(scale)
+    }
+}
+
+impl fmt::Display for Rational {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.numerator, self.denominator)
+    }
+}
+
+/// 已证明的保护阻带频带（以输入采样率为单位）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CertifiedStopband {
+    /// 阻带下界（含），周期/输入样本。
+    pub low_cycles_per_sample: Rational,
+    /// 阻带上界（含），周期/输入样本。
+    pub high_cycles_per_sample: Rational,
+    /// 该频带内频率响应幅度上界。
+    pub amplitude_bound: Rational,
+}
+
+/// 与某个默认多相 FIR 设计精确对应的解析证书。
+///
+/// 证书由 `research/resample-error-bound` 的 Lean/Mathlib 工程给出，适用于约分比例和
+/// `half_len` 都与该结构相同的系数表；频带以输入采样率归一化，乘以输入采样率即可换算为
+/// Hz。固定整数表的回归指纹测试会在系数生成器变化时失败，提醒同步复核证书。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DesignCertificate {
+    /// 设计名称。
+    pub name: &'static str,
+    /// 约分后的输出/输入速率分子。
+    pub up: u32,
+    /// 约分后的输出/输入速率分母。
+    pub down: u32,
+    /// 单边抽头数。
+    pub half_len: usize,
+    /// 通带上界（含），周期/输入样本。
+    pub passband_high_cycles_per_sample: Rational,
+    /// 通带幅度纹波上界。
+    pub passband_ripple_bound: Rational,
+    /// 通带复误差上界。
+    pub passband_complex_error_bound: Rational,
+    /// 通带去相位响应导数模上界；半带证书未给出时为 `None`。
+    pub passband_derivative_bound: Option<Rational>,
+    /// 已证明的保护阻带；没有高于输出 Nyquist 承诺时为 `None`。
+    pub guarded_stopband: Option<CertifiedStopband>,
+}
+
+impl DesignCertificate {
+    /// 通带上界在给定输入采样率下对应的 Hz。
+    #[must_use]
+    pub fn passband_high_hz(&self, input_sample_rate: u32) -> f64 {
+        self.passband_high_cycles_per_sample
+            .scaled(input_sample_rate)
+    }
+
+    /// 保护阻带下界（Hz）；无保护阻带时返回 `None`。
+    #[must_use]
+    pub fn stopband_low_hz(&self, input_sample_rate: u32) -> Option<f64> {
+        self.guarded_stopband
+            .map(|band| band.low_cycles_per_sample.scaled(input_sample_rate))
+    }
+
+    /// 保护阻带上界（Hz）；无保护阻带时返回 `None`。
+    #[must_use]
+    pub fn stopband_high_hz(&self, input_sample_rate: u32) -> Option<f64> {
+        self.guarded_stopband
+            .map(|band| band.high_cycles_per_sample.scaled(input_sample_rate))
+    }
+}
+
+static CERTIFIED_DESIGNS: [DesignCertificate; 3] = [
+    DesignCertificate {
+        name: "147/160 downsampling (48 kHz -> 44.1 kHz)",
+        up: 147,
+        down: 160,
+        half_len: 32,
+        passband_high_cycles_per_sample: Rational {
+            numerator: 3,
+            denominator: 8,
+        },
+        passband_ripple_bound: Rational {
+            numerator: 1,
+            denominator: 3900,
+        },
+        passband_complex_error_bound: Rational {
+            numerator: 1,
+            denominator: 80,
+        },
+        passband_derivative_bound: Some(Rational {
+            numerator: 1,
+            denominator: 225,
+        }),
+        guarded_stopband: Some(CertifiedStopband {
+            low_cycles_per_sample: Rational {
+                numerator: 63,
+                denominator: 128,
+            },
+            high_cycles_per_sample: Rational {
+                numerator: 1,
+                denominator: 2,
+            },
+            amplitude_bound: Rational {
+                numerator: 1,
+                denominator: 100,
+            },
+        }),
+    },
+    DesignCertificate {
+        name: "160/147 upsampling (44.1 kHz -> 48 kHz)",
+        up: 160,
+        down: 147,
+        half_len: 16,
+        passband_high_cycles_per_sample: Rational {
+            numerator: 5,
+            denominator: 12,
+        },
+        passband_ripple_bound: Rational {
+            numerator: 1,
+            denominator: 1100,
+        },
+        passband_complex_error_bound: Rational {
+            numerator: 1,
+            denominator: 24,
+        },
+        passband_derivative_bound: Some(Rational {
+            numerator: 1,
+            denominator: 70,
+        }),
+        guarded_stopband: None,
+    },
+    DesignCertificate {
+        name: "1/2 halfband downsampling (48 kHz -> 24 kHz)",
+        up: 1,
+        down: 2,
+        half_len: 32,
+        passband_high_cycles_per_sample: Rational {
+            numerator: 3,
+            denominator: 16,
+        },
+        passband_ripple_bound: Rational {
+            numerator: 1,
+            denominator: 3000,
+        },
+        passband_complex_error_bound: Rational {
+            numerator: 1,
+            denominator: 3000,
+        },
+        passband_derivative_bound: None,
+        guarded_stopband: Some(CertifiedStopband {
+            low_cycles_per_sample: Rational {
+                numerator: 5,
+                denominator: 16,
+            },
+            high_cycles_per_sample: Rational {
+                numerator: 1,
+                denominator: 2,
+            },
+            amplitude_bound: Rational {
+                numerator: 1,
+                denominator: 3000,
+            },
+        }),
+    },
+];
+
+/// 查询与约分比例 `up/down` 及 `half_len` 精确匹配的已证明默认设计证书。
+///
+/// 输入参数可以未约分；只匹配完全相同的约分比例和单边抽头数。
+#[must_use]
+pub fn design_certificate(
+    up: u32,
+    down: u32,
+    half_len: usize,
+) -> Option<&'static DesignCertificate> {
+    if up == 0 || down == 0 {
+        return None;
+    }
+    let g = gcd(up, down);
+    let u = up / g;
+    let d = down / g;
+    CERTIFIED_DESIGNS
+        .iter()
+        .find(|cert| cert.up == u && cert.down == d && cert.half_len == half_len)
+}
+
 /// 预计算系数的有理速率多相 FIR 重采样器。
 #[derive(Clone, Debug)]
 pub struct Resampler {
@@ -427,6 +632,12 @@ impl Resampler {
     #[must_use]
     pub fn taps(&self) -> usize {
         self.taps
+    }
+
+    /// 返回当前实例精确匹配的已证明设计证书；比例或抽头数不匹配时返回 `None`。
+    #[must_use]
+    pub fn certificate(&self) -> Option<&'static DesignCertificate> {
+        design_certificate(self.up, self.down, self.half)
     }
 
     /// 因果前瞻的输入样本数（等于 `half_len`）。
@@ -1121,6 +1332,166 @@ mod tests {
         assert_eq!(
             Resampler::with_half_len(1, 1, 0).unwrap_err(),
             ResampleError::InvalidHalfLen(0)
+        );
+    }
+
+    fn coeff_fingerprint(r: &Resampler) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for &coeff in &r.coeffs {
+            for byte in coeff.to_le_bytes() {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        hash
+    }
+
+    #[test]
+    fn certificates_match_default_designs_and_scale_bands() {
+        let cases = [
+            (
+                44_100u32,
+                48_000u32,
+                32usize,
+                "147/160 downsampling (48 kHz -> 44.1 kHz)",
+            ),
+            (
+                48_000,
+                44_100,
+                16,
+                "160/147 upsampling (44.1 kHz -> 48 kHz)",
+            ),
+            (
+                24_000,
+                48_000,
+                32,
+                "1/2 halfband downsampling (48 kHz -> 24 kHz)",
+            ),
+        ];
+        for (up, down, half, name) in cases {
+            let resampler = Resampler::new(up, down).unwrap();
+            assert_eq!(resampler.half_len(), half);
+            let cert = resampler
+                .certificate()
+                .expect("default design is certified");
+            assert_eq!(cert.name, name);
+            assert_eq!(
+                (cert.up, cert.down, cert.half_len),
+                (resampler.up(), resampler.down(), half)
+            );
+            let standard = Resampler::with_quality(up, down, ResampleQuality::Standard).unwrap();
+            assert_eq!(standard.certificate(), Some(cert));
+            let high = Resampler::with_quality(up, down, ResampleQuality::High).unwrap();
+            if high.half_len() != half {
+                assert_eq!(high.certificate(), None);
+            }
+            assert_eq!(design_certificate(up, down, half), Some(cert));
+            assert_eq!(design_certificate(up, down, half + 1), None);
+        }
+        let down = design_certificate(44_100, 48_000, 32).unwrap();
+        assert_eq!(
+            down.passband_high_cycles_per_sample,
+            Rational {
+                numerator: 3,
+                denominator: 8
+            }
+        );
+        assert_eq!(
+            down.passband_ripple_bound,
+            Rational {
+                numerator: 1,
+                denominator: 3900
+            }
+        );
+        assert_eq!(
+            down.passband_complex_error_bound,
+            Rational {
+                numerator: 1,
+                denominator: 80
+            }
+        );
+        assert_eq!(
+            down.passband_derivative_bound,
+            Some(Rational {
+                numerator: 1,
+                denominator: 225
+            })
+        );
+        let stop = down.guarded_stopband.unwrap();
+        assert_eq!(
+            stop.low_cycles_per_sample,
+            Rational {
+                numerator: 63,
+                denominator: 128
+            }
+        );
+        assert_eq!(
+            stop.high_cycles_per_sample,
+            Rational {
+                numerator: 1,
+                denominator: 2
+            }
+        );
+        assert_eq!(
+            stop.amplitude_bound,
+            Rational {
+                numerator: 1,
+                denominator: 100
+            }
+        );
+        assert!((down.passband_high_hz(48_000) - 18_000.0).abs() < 1e-9);
+        assert!((down.stopband_low_hz(48_000).unwrap() - 23_625.0).abs() < 1e-9);
+        assert!((down.stopband_high_hz(48_000).unwrap() - 24_000.0).abs() < 1e-9);
+
+        let up = design_certificate(48_000, 44_100, 16).unwrap();
+        assert!((up.passband_high_hz(44_100) - 18_375.0).abs() < 1e-9);
+        assert_eq!(up.guarded_stopband, None);
+        assert_eq!(up.stopband_low_hz(44_100), None);
+        assert_eq!(up.stopband_high_hz(44_100), None);
+
+        let halfband = design_certificate(24_000, 48_000, 32).unwrap();
+        assert!((halfband.passband_high_hz(48_000) - 9_000.0).abs() < 1e-9);
+        assert!((halfband.stopband_low_hz(48_000).unwrap() - 15_000.0).abs() < 1e-9);
+        assert_eq!(halfband.passband_derivative_bound, None);
+        assert_eq!(
+            halfband.passband_ripple_bound,
+            Rational {
+                numerator: 1,
+                denominator: 3000
+            }
+        );
+        assert_eq!(
+            Rational {
+                numerator: 1,
+                denominator: 3900
+            }
+            .to_string(),
+            "1/3900"
+        );
+        assert_eq!(design_certificate(0, 48_000, 32), None);
+        assert_eq!(design_certificate(44_100, 48_000, 16), None);
+    }
+
+    #[test]
+    fn certified_tables_match_frozen_fingerprints() {
+        let cases = [
+            (147u32, 160u32, 32usize, 0x2c42_c7c6_2af5_0493u64),
+            (160, 147, 16, 0x7308_99eb_804f_2d07),
+            (1, 2, 32, 0x18f9_a4fb_ca43_0af5),
+        ];
+        let got: Vec<u64> = cases
+            .iter()
+            .map(|&(up, down, half, _)| {
+                let r = Resampler::new(up, down).unwrap();
+                assert_eq!(r.half_len(), half);
+                assert!(r.certificate().is_some());
+                coeff_fingerprint(&r)
+            })
+            .collect();
+        let want: Vec<u64> = cases.iter().map(|&(_, _, _, hash)| hash).collect();
+        assert_eq!(
+            got, want,
+            "update fingerprints only after re-auditing certificates"
         );
     }
 }

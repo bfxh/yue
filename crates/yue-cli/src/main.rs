@@ -13,7 +13,9 @@ use yue_bank::{
 use yue_codec::{read_wav, write_wav, Wav};
 use yue_core::UnknownReason;
 use yue_doctor::{diagnose, explain, Hop};
-use yue_resample::{ResampleError, ResampleQuality, Resampler, MAX_HALF_LEN};
+use yue_resample::{
+    design_certificate, DesignCertificate, ResampleError, ResampleQuality, Resampler, MAX_HALF_LEN,
+};
 
 fn usage() -> ExitCode {
     eprintln!(
@@ -401,6 +403,28 @@ fn resample_wav(wav: &Wav, opts: &ResampleArgs) -> Result<(Wav, usize, usize), S
     ))
 }
 
+fn describe_certificate(cert: &DesignCertificate, input_rate: u32) -> String {
+    let mut text = format!(
+        "certified: {}; passband 0..{:.0} Hz ripple<={} complex<={}",
+        cert.name,
+        cert.passband_high_hz(input_rate),
+        cert.passband_ripple_bound,
+        cert.passband_complex_error_bound
+    );
+    if let Some(derivative) = cert.passband_derivative_bound {
+        text.push_str(&format!(" derivative<={derivative}"));
+    }
+    if let Some(stopband) = cert.guarded_stopband {
+        let low = stopband.low_cycles_per_sample.scaled(input_rate);
+        let high = stopband.high_cycles_per_sample.scaled(input_rate);
+        text.push_str(&format!(
+            "; guarded stopband {low:.0}..{high:.0} Hz amp<={}",
+            stopband.amplitude_bound
+        ));
+    }
+    text
+}
+
 fn cmd_resample(input: &str, output: &str, args: &[String]) -> ExitCode {
     let result = (|| -> Result<String, String> {
         let opts = parse_resample_args(args)?;
@@ -412,12 +436,17 @@ fn cmd_resample(input: &str, output: &str, args: &[String]) -> ExitCode {
         } else {
             opts.quality.as_str()
         };
-        Ok(format!(
+        let mut message = format!(
             "wrote {output} rate={} channels={} frames={} half_len={half_len} taps={taps} quality={mode}",
             out.sample_rate,
             out.channels,
             out.frames()
-        ))
+        );
+        if let Some(cert) = design_certificate(out.sample_rate, wav.sample_rate, half_len) {
+            message.push('\n');
+            message.push_str(&describe_certificate(cert, wav.sample_rate));
+        }
+        Ok(message)
     })();
     match result {
         Ok(message) => {
