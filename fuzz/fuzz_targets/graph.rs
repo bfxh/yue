@@ -1,8 +1,8 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use yue_graph::{
-    compile_exec, compile_exec_with_resampling, ExecError, ExecNode, Executor, Op, Rate,
-    ResampleMode,
+    compile_exec, compile_exec_with_resampling, BiquadCoeffs, ExecError, ExecNode, Executor, Op,
+    Rate, ResampleMode, BIQUAD_COEF_MAX,
 };
 
 fn rate_from(bits: u8) -> Rate {
@@ -21,7 +21,7 @@ fuzz_target!(|data: &[u8]| {
         let base = 1 + i * 4;
         let b = |k: usize| data.get(base + k).copied().unwrap_or(0);
         let rate = rate_from(b(0));
-        let kind = if i == 0 { 0 } else { b(1) % 4 };
+        let kind = if i == 0 { 0 } else { b(1) % 5 };
         let mut node = match kind {
             0 => ExecNode::source(format!("n{i}"), rate),
             1 => {
@@ -36,7 +36,7 @@ fuzz_target!(|data: &[u8]| {
                     .collect();
                 ExecNode::mix(format!("n{i}"), rate, inputs)
             }
-            _ => {
+            3 => {
                 let input = b(2) as usize % i;
                 let len = [1usize, 3, 5, 7][usize::from(b(3) % 4)];
                 let taps = (0..len)
@@ -46,6 +46,24 @@ fuzz_target!(|data: &[u8]| {
                     })
                     .collect();
                 ExecNode::fir(format!("n{i}"), rate, input, taps)
+            }
+            _ => {
+                let input = b(2) as usize % i;
+                let coeff_at = |k: usize| -> i64 {
+                    match b(2) % 4 {
+                        0 => BIQUAD_COEF_MAX,
+                        1 => -BIQUAD_COEF_MAX,
+                        _ => i64::from(b(4 + k) as i8) << 23,
+                    }
+                };
+                let coeffs = BiquadCoeffs::new(
+                    coeff_at(0),
+                    coeff_at(1),
+                    coeff_at(2),
+                    coeff_at(3),
+                    coeff_at(4),
+                );
+                ExecNode::biquad(format!("n{i}"), rate, input, coeffs)
             }
         };
         if b(3) % 5 == 0 && !matches!(node.op, Op::Fir) {

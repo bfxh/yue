@@ -7,7 +7,8 @@ use yue_codec::{
     LossyEncoder, PcmFrameDecoder, LOSSY_HEADER_BYTES,
 };
 use yue_graph::{
-    compile_exec, compile_exec_with_resampling, ExecError, ExecNode, Executor, Rate, ResampleMode,
+    compile_exec, compile_exec_with_resampling, BiquadCoeffs, ExecError, ExecNode, Executor, Rate,
+    ResampleMode, BIQUAD_COEF_MAX,
 };
 use yue_phys::{decode_abi_impulse_v1, parse_events, parse_manifest};
 use yue_resample::{Resampler, MAX_HALF_LEN, MAX_PHASES};
@@ -271,22 +272,48 @@ fn exercise_graph(data: &[u8]) {
         let b = |k: usize| data.get(base + k).copied().unwrap_or(0);
         let rate = Rate::new(u32::from(b(0) % 7) + 1, u32::from((b(0) / 7) % 7) + 1)
             .expect("nonzero rate");
-        let mut node = match if i == 0 { 0 } else { b(1) % 3 } {
+        let mut node = match if i == 0 { 0 } else { b(1) % 5 } {
             0 => ExecNode::source(format!("n{i}"), rate),
             1 => {
                 let input = b(2) as usize % i;
                 let gain = i32::from(b(3) as i8) * 1024;
                 ExecNode::gain(format!("n{i}"), rate, input, gain)
             }
-            _ => {
+            2 => {
                 let fan_in = 1 + (b(2) as usize % i.min(3));
                 let inputs = (0..fan_in)
                     .map(|k| (usize::from(b(3)) + k * 7) % i)
                     .collect();
                 ExecNode::mix(format!("n{i}"), rate, inputs)
             }
+            3 => {
+                let input = b(2) as usize % i;
+                let len = [1usize, 3, 5][usize::from(b(3) % 3)];
+                let taps = (0..len)
+                    .map(|k| i32::from(b(4 + k).wrapping_mul(37) as i8) * 4096)
+                    .collect();
+                ExecNode::fir(format!("n{i}"), rate, input, taps)
+            }
+            _ => {
+                let input = b(2) as usize % i;
+                let coeff_at = |k: usize| -> i64 {
+                    match b(2) % 4 {
+                        0 => BIQUAD_COEF_MAX,
+                        1 => -BIQUAD_COEF_MAX,
+                        _ => i64::from(b(4 + k) as i8) << 23,
+                    }
+                };
+                let coeffs = BiquadCoeffs::new(
+                    coeff_at(0),
+                    coeff_at(1),
+                    coeff_at(2),
+                    coeff_at(3),
+                    coeff_at(4),
+                );
+                ExecNode::biquad(format!("n{i}"), rate, input, coeffs)
+            }
         };
-        if b(3) % 5 == 0 {
+        if b(3) % 5 == 0 && !matches!(node.op, yue_graph::Op::Fir) {
             node = node.with_latency(u32::from(b(3)) % 33);
         }
         nodes.push(node);
@@ -533,7 +560,7 @@ fn committed_fuzz_seed_corpus_is_exercised() {
             }
         }
     }
-    assert!(total >= 58, "expected committed seed files, got {total}");
+    assert!(total >= 59, "expected committed seed files, got {total}");
     assert!(rle_seen >= 5, "expected RLE seeds, got {rle_seen}");
 }
 

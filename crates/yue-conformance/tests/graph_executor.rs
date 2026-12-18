@@ -1,7 +1,7 @@
 //! 图执行器一致性：随机 DAG 在不同分块方式下输出必须逐样本一致（含多速率与 PDC）。
 
 use yue_core::ONE;
-use yue_graph::{ExecNode, Executor, Op, Rate, ResampleMode};
+use yue_graph::{BiquadCoeffs, ExecNode, Executor, Op, Rate, ResampleMode, BIQUAD_COEF_MAX};
 
 fn lcg(seed: &mut u64) -> u32 {
     *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
@@ -291,6 +291,75 @@ fn random_dags_with_fir_nodes_are_chunking_invariant() {
             let (whole, _) = render_whole(&nodes, n - 1, total_base, &sources, mode);
             let chunked = render_chunked(&nodes, n - 1, total_base, &sources, &mut seed, mode);
             assert_eq!(chunked, whole, "fir-node case {case} mode {mode:?}");
+        }
+    }
+}
+
+fn random_signed_coeff(seed: &mut u64, max: i64) -> i64 {
+    let span = (2 * max + 1) as u64;
+    let raw = (u64::from(lcg(seed)) << 1) | u64::from(lcg(seed) & 1);
+    (raw % span) as i64 - max
+}
+
+#[test]
+fn random_dags_with_biquad_nodes_are_chunking_invariant() {
+    let rates = [
+        Rate::new(2, 3).unwrap(),
+        Rate::BASE,
+        Rate::new(3, 2).unwrap(),
+        Rate::new(2, 1).unwrap(),
+    ];
+    let mut seed = 0xb19ad5eedu64;
+    for case in 0..30 {
+        let n = 3 + (lcg(&mut seed) % 6) as usize;
+        let mut nodes = Vec::new();
+        for i in 0..n {
+            let mut inputs = Vec::new();
+            for j in 0..i {
+                if lcg(&mut seed) % 3 == 0 {
+                    inputs.push(j);
+                }
+            }
+            if i == n - 1 && inputs.is_empty() {
+                inputs.push(0);
+            }
+            let rate = rates[(lcg(&mut seed) % rates.len() as u32) as usize];
+            if !inputs.is_empty() && lcg(&mut seed) % 3 == 0 {
+                let coeffs = BiquadCoeffs::new(
+                    random_signed_coeff(&mut seed, BIQUAD_COEF_MAX),
+                    random_signed_coeff(&mut seed, BIQUAD_COEF_MAX),
+                    random_signed_coeff(&mut seed, BIQUAD_COEF_MAX),
+                    random_signed_coeff(&mut seed, BIQUAD_COEF_MAX),
+                    random_signed_coeff(&mut seed, BIQUAD_COEF_MAX),
+                );
+                let latency = lcg(&mut seed) % 4;
+                nodes.push(
+                    ExecNode::biquad(format!("b{i}"), rate, inputs[0], coeffs)
+                        .with_latency(latency),
+                );
+                continue;
+            }
+            let node = if inputs.is_empty() {
+                ExecNode::source(format!("s{i}"), rate)
+            } else if lcg(&mut seed) % 2 == 0 {
+                ExecNode::mix(format!("m{i}"), rate, inputs)
+            } else {
+                let gain = match lcg(&mut seed) % 3 {
+                    0 => ONE,
+                    1 => ONE / 2,
+                    _ => ONE / 5,
+                };
+                ExecNode::gain(format!("g{i}"), rate, inputs[0], gain)
+            };
+            let latency = lcg(&mut seed) % 4;
+            nodes.push(node.with_latency(latency));
+        }
+        let total_base = 36usize;
+        let sources = source_buffers(&nodes, total_base, &mut seed);
+        for mode in [ResampleMode::ZeroOrderHold, ResampleMode::PolyphaseFir] {
+            let (whole, _) = render_whole(&nodes, n - 1, total_base, &sources, mode);
+            let chunked = render_chunked(&nodes, n - 1, total_base, &sources, &mut seed, mode);
+            assert_eq!(chunked, whole, "biquad-node case {case} mode {mode:?}");
         }
     }
 }

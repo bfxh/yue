@@ -26,6 +26,48 @@ pub const MAX_BASE_BLOCK: usize = 65_536;
 pub const MAX_WORK_SAMPLES: usize = 16_777_216;
 /// FIR 滤波节点的最大抽头数（与 `yue-resample` 的 257 抽头上界一致）。
 pub const MAX_FIR_TAPS: usize = 257;
+/// 双二阶节点系数的最大绝对值：`2 * ONE = 2^31`（等价于 Q1.30 的 ±2.0）。
+pub const BIQUAD_COEF_MAX: i64 = 2 * (ONE as i64);
+
+/// 双二阶（biquad）节点系数：Q1.30 定点，与样本共用同一 `ONE = 2^30` 标度。
+///
+/// 转置直接 II 型差分方程（`a0` 已归一化为 `ONE`，每步把状态与输出饱和到 `[-ONE, ONE]`）：
+///
+/// ```text
+/// y[n]  = sat((b0*x[n] + s1[n-1]*ONE) >> 30)
+/// s1[n] = sat((b1*x[n] - a1*y[n] + s2[n-1]*ONE) >> 30)
+/// s2[n] = sat((b2*x[n] - a2*y[n]) >> 30)
+/// ```
+///
+/// 每个系数必须在 `[-BIQUAD_COEF_MAX, BIQUAD_COEF_MAX]`（即 `[-2·ONE, 2·ONE]`）内；
+/// `+2·ONE = 2^31` 超出 `i32`，所以系数用 `i64` 存放。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BiquadCoeffs {
+    /// 前馈系数 `b0`。
+    pub b0: i64,
+    /// 前馈系数 `b1`。
+    pub b1: i64,
+    /// 前馈系数 `b2`。
+    pub b2: i64,
+    /// 反馈系数 `a1`（在差分方程中以 `-a1*y` 出现）。
+    pub a1: i64,
+    /// 反馈系数 `a2`（在差分方程中以 `-a2*y` 出现）。
+    pub a2: i64,
+}
+
+impl BiquadCoeffs {
+    /// 构造一组系数（Q1.30，`a0` 已归一化为 `ONE`）。
+    #[must_use]
+    pub const fn new(b0: i64, b1: i64, b2: i64, a1: i64, a2: i64) -> Self {
+        Self { b0, b1, b2, a1, a2 }
+    }
+
+    fn in_range(&self) -> bool {
+        [self.b0, self.b1, self.b2, self.a1, self.a2]
+            .iter()
+            .all(|&v| (-BIQUAD_COEF_MAX..=BIQUAD_COEF_MAX).contains(&v))
+    }
+}
 
 /// 相对图基准采样率的有理速率：`num / den` 个节点样本对应 1 个基准样本。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -94,6 +136,9 @@ pub enum Op {
     /// 单输入因果 FIR 节点；抽头存放在 [`ExecNode::taps`]，Q31 必须在 `[-ONE, ONE]`。
     /// 长度必须为奇数且不超过 [`MAX_FIR_TAPS`]；固有延迟为 `(len - 1) / 2` 个节点样本。
     Fir,
+    /// 单输入双二阶 IIR 节点（转置直接 II 型，零固有延迟，饱和算术）；系数存放在
+    /// [`ExecNode::biquad`]，Q1.30 定点且在 `[-2·ONE, 2·ONE]`。
+    Biquad,
 }
 
 /// 执行图节点定义。
@@ -112,6 +157,8 @@ pub struct ExecNode {
     /// 仅 `Op::Fir` 使用：Q31 抽头 `h[0]..h[L-1]`，满足
     /// `y[n] = Σ h[k] · x[n-k]`；其他算子必须为空。
     pub taps: Vec<i32>,
+    /// 仅 `Op::Biquad` 使用：转置直接 II 型系数；其他算子必须为 `None`。
+    pub biquad: Option<BiquadCoeffs>,
 }
 
 impl ExecNode {
@@ -125,6 +172,7 @@ impl ExecNode {
             inputs: Vec::new(),
             op: Op::Source,
             taps: Vec::new(),
+            biquad: None,
         }
     }
 
@@ -138,6 +186,7 @@ impl ExecNode {
             inputs: vec![input],
             op: Op::Gain(gain),
             taps: Vec::new(),
+            biquad: None,
         }
     }
 
@@ -151,6 +200,7 @@ impl ExecNode {
             inputs,
             op: Op::Mix,
             taps: Vec::new(),
+            biquad: None,
         }
     }
 
@@ -173,6 +223,26 @@ impl ExecNode {
             inputs: vec![input],
             op: Op::Fir,
             taps,
+            biquad: None,
+        }
+    }
+
+    /// 创建一个单输入双二阶 IIR 节点（转置直接 II 型，零固有延迟）。
+    ///
+    /// 系数为 Q1.30 定点 `[b0, b1, b2, a1, a2]`（`a0` 已归一化为 `ONE`），每个值必须
+    /// 在 `[-BIQUAD_COEF_MAX, BIQUAD_COEF_MAX]`（即 `[-2·ONE, 2·ONE]`）内，越界在
+    /// 编译时返回 [`ExecError::BiquadCoefOutOfRange`]。每步状态与输出都饱和到
+    /// `[-ONE, ONE]`，因此任意合法系数下内部状态与输出都不会溢出 `i32`。
+    #[must_use]
+    pub fn biquad(name: impl Into<String>, rate: Rate, input: usize, coeffs: BiquadCoeffs) -> Self {
+        Self {
+            name: name.into(),
+            rate,
+            latency: 0,
+            inputs: vec![input],
+            op: Op::Biquad,
+            taps: Vec::new(),
+            biquad: Some(coeffs),
         }
     }
 
@@ -309,6 +379,16 @@ pub enum ExecError {
         /// 实际设置的延迟。
         got: u32,
     },
+    /// 双二阶节点系数不合法：任一系数不在 `[-2·ONE, 2·ONE]`。
+    BiquadCoefOutOfRange {
+        /// 出错节点（原始下标）。
+        node: usize,
+    },
+    /// 双二阶节点缺少系数，或非双二阶节点携带了系数。
+    InvalidBiquad {
+        /// 出错节点（原始下标）。
+        node: usize,
+    },
 }
 
 impl fmt::Display for ExecError {
@@ -367,6 +447,12 @@ impl fmt::Display for ExecError {
                 f,
                 "node {node} FIR latency {got} does not match inherent latency {expected}"
             ),
+            Self::BiquadCoefOutOfRange { node } => {
+                write!(f, "node {node} biquad coefficient outside [-2*ONE, 2*ONE]")
+            }
+            Self::InvalidBiquad { node } => {
+                write!(f, "node {node} has invalid biquad configuration")
+            }
         }
     }
 }
@@ -481,6 +567,9 @@ pub fn compile_exec_with_resampling(
         if !matches!(node.op, Op::Fir) && !node.taps.is_empty() {
             return Err(ExecError::InvalidFirTaps { node: i });
         }
+        if !matches!(node.op, Op::Biquad) && node.biquad.is_some() {
+            return Err(ExecError::InvalidBiquad { node: i });
+        }
         match node.op {
             Op::Source => {
                 if !node.inputs.is_empty() {
@@ -524,6 +613,17 @@ pub fn compile_exec_with_resampling(
                         expected,
                         got: node.latency,
                     });
+                }
+            }
+            Op::Biquad => {
+                if node.inputs.len() != 1 {
+                    return Err(ExecError::BadArity { node: i });
+                }
+                let Some(coeffs) = node.biquad else {
+                    return Err(ExecError::InvalidBiquad { node: i });
+                };
+                if !coeffs.in_range() {
+                    return Err(ExecError::BiquadCoefOutOfRange { node: i });
                 }
             }
         }
@@ -732,6 +832,43 @@ fn fir_step(taps: &[i32], history: &mut [i32], head: &mut usize, x: i32) -> i32 
     rounded.clamp(-i128::from(ONE), i128::from(ONE)) as i32
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct BiquadState {
+    s1: i32,
+    s2: i32,
+}
+
+/// 把 Q60 累加器四舍五入右移 30 并饱和到 `[-ONE, ONE]`（`i128` 中间量，先削波再转 `i32`）。
+#[inline]
+fn sat_shift_q30(acc: i128) -> i32 {
+    let rounded = (acc + (1i128 << 29)) >> 30;
+    rounded.clamp(-i128::from(ONE), i128::from(ONE)) as i32
+}
+
+/// 双二阶节点单个样本：转置直接 II 型、Q1.30 系数、每步状态与输出都饱和。
+///
+/// 方程（所有量均为 Q1.30，`x`/`y`/`s` 在 `[-ONE, ONE]`，系数在 `[-2·ONE, 2·ONE]`）：
+///
+/// ```text
+/// y  = sat((b0*x + s1*ONE) >> 30)
+/// s1 = sat((b1*x - a1*y + s2*ONE) >> 30)
+/// s2 = sat((b2*x - a2*y) >> 30)
+/// ```
+///
+/// 由于每一步都先饱和，即使系数对应不稳定极点，状态与输出也始终留在 `[-ONE, ONE]`。
+fn biquad_step(c: &BiquadCoeffs, s: &mut BiquadState, x: i32) -> i32 {
+    let x128 = i128::from(x);
+    let y = sat_shift_q30(i128::from(c.b0) * x128 + i128::from(s.s1) * i128::from(ONE));
+    let y128 = i128::from(y);
+    let s1 = sat_shift_q30(
+        i128::from(c.b1) * x128 - i128::from(c.a1) * y128 + i128::from(s.s2) * i128::from(ONE),
+    );
+    let s2 = sat_shift_q30(i128::from(c.b2) * x128 - i128::from(c.a2) * y128);
+    s.s1 = s1;
+    s.s2 = s2;
+    y
+}
+
 /// 预分配好的多速率图执行器。
 pub struct Executor {
     compiled: ExecCompiled,
@@ -739,6 +876,8 @@ pub struct Executor {
     ops: Vec<Op>,
     fir_taps: Vec<Vec<i32>>,
     fir_state: Vec<FirNodeState>,
+    biquad_coeffs: Vec<Option<BiquadCoeffs>>,
+    biquad_state: Vec<BiquadState>,
     orig: Vec<usize>,
     rank_of_node: Vec<usize>,
     inputs_rank: Vec<Vec<usize>>,
@@ -871,6 +1010,9 @@ impl Executor {
                 });
             }
         }
+        let biquad_coeffs: Vec<Option<BiquadCoeffs>> =
+            order.iter().map(|&i| nodes[i].biquad).collect();
+        let biquad_state = vec![BiquadState::default(); n];
         let mut buffers = Vec::with_capacity(n);
         for (rank, &r) in rates.iter().enumerate() {
             let cap = max_block_len(r, max_base_block).ok_or(ExecError::InvalidBlockSize)?;
@@ -960,6 +1102,8 @@ impl Executor {
             ops,
             fir_taps,
             fir_state,
+            biquad_coeffs,
+            biquad_state,
             orig,
             rank_of_node,
             inputs_rank,
@@ -1091,6 +1235,8 @@ impl Executor {
             ops,
             fir_taps,
             fir_state,
+            biquad_coeffs,
+            biquad_state,
             orig,
             inputs_rank,
             source_slot,
@@ -1126,7 +1272,7 @@ impl Executor {
                         pending[r] = Some(out_buf[len - 1]);
                     }
                 }
-                Op::Gain(_) | Op::Mix | Op::Fir => {
+                Op::Gain(_) | Op::Mix | Op::Fir | Op::Biquad => {
                     let (prev_buffers, rest) = buffers.split_at_mut(r);
                     let out_buf = &mut rest[0][..len];
                     let gain = match op {
@@ -1230,6 +1376,20 @@ impl Executor {
                             out_buf.iter_mut().zip(&edges[r][0].scratch[..len])
                         {
                             *slot_out = fir_step(taps, &mut state.history, &mut state.head, sample);
+                        }
+                        let delay = &mut node_delay[r];
+                        for x in out_buf.iter_mut() {
+                            *x = delay.push(*x);
+                        }
+                    } else if matches!(op, Op::Biquad) {
+                        let Some(coeffs) = biquad_coeffs[r] else {
+                            return Err(ExecError::InvalidBiquad { node: orig[r] });
+                        };
+                        let state = &mut biquad_state[r];
+                        for (slot_out, &sample) in
+                            out_buf.iter_mut().zip(&edges[r][0].scratch[..len])
+                        {
+                            *slot_out = biquad_step(&coeffs, state, sample);
                         }
                         let delay = &mut node_delay[r];
                         for x in out_buf.iter_mut() {
@@ -2003,5 +2163,227 @@ mod tests {
         assert_eq!(got, &whole_out[..wn]);
         // 边重采样延迟 24 个 3/2 域样本 + FIR 固有延迟 1，换算到基准域 ceil(25 / 1.5) = 17。
         assert_eq!(chunked.compiled().total_latency_base, 17);
+    }
+
+    fn direct_biquad(c: &BiquadCoeffs, xs: &[i32]) -> Vec<i32> {
+        let mut s1 = 0i128;
+        let mut s2 = 0i128;
+        let one = i128::from(ONE);
+        let half = 1i128 << 29;
+        let mut out = Vec::with_capacity(xs.len());
+        for &x in xs {
+            let x = i128::from(x);
+            let y = ((i128::from(c.b0) * x + s1 * one + half) >> 30).clamp(-one, one);
+            let n1 = ((i128::from(c.b1) * x - i128::from(c.a1) * y + s2 * one + half) >> 30)
+                .clamp(-one, one);
+            let n2 = ((i128::from(c.b2) * x - i128::from(c.a2) * y + half) >> 30).clamp(-one, one);
+            s1 = n1;
+            s2 = n2;
+            out.push(y as i32);
+        }
+        out
+    }
+
+    #[test]
+    fn biquad_node_validates_coefficients_and_shape() {
+        let src = ExecNode::source("s", base());
+        let zero = BiquadCoeffs::new(0, 0, 0, 0, 0);
+        let max = BIQUAD_COEF_MAX;
+
+        let mut stray = src.clone();
+        stray.biquad = Some(zero);
+        assert_eq!(
+            compile_exec(&[stray], 0),
+            Err(ExecError::InvalidBiquad { node: 0 })
+        );
+
+        let mut missing = ExecNode::biquad("b", base(), 0, zero);
+        missing.biquad = None;
+        assert_eq!(
+            compile_exec(&[src.clone(), missing], 1),
+            Err(ExecError::InvalidBiquad { node: 1 })
+        );
+
+        let no_inputs = ExecNode {
+            inputs: Vec::new(),
+            ..ExecNode::biquad("b", base(), 0, zero)
+        };
+        assert_eq!(
+            compile_exec(&[src.clone(), no_inputs], 1),
+            Err(ExecError::BadArity { node: 1 })
+        );
+
+        let bad_shapes = [
+            BiquadCoeffs::new(max + 1, 0, 0, 0, 0),
+            BiquadCoeffs::new(0, -max - 1, 0, 0, 0),
+            BiquadCoeffs::new(0, 0, max + 1, 0, 0),
+            BiquadCoeffs::new(0, 0, 0, -max - 1, 0),
+            BiquadCoeffs::new(0, 0, 0, 0, max + 1),
+        ];
+        for coeffs in bad_shapes {
+            assert_eq!(
+                compile_exec(&[src.clone(), ExecNode::biquad("b", base(), 0, coeffs)], 1),
+                Err(ExecError::BiquadCoefOutOfRange { node: 1 })
+            );
+        }
+
+        let boundary = BiquadCoeffs::new(max, -max, max, -max, max);
+        let nodes = vec![src, ExecNode::biquad("b", base(), 0, boundary)];
+        let compiled = compile_exec(&nodes, 1).unwrap();
+        assert_eq!(compiled.total_latency_base, 0);
+        assert_eq!(compiled.pad[1], vec![0]);
+    }
+
+    #[test]
+    fn biquad_node_identity_and_one_pole_impulse() {
+        let identity = BiquadCoeffs::new(i64::from(ONE), 0, 0, 0, 0);
+        let xs: Vec<i32> = (0..41).map(|i| ((i * 73) % 1001) - 500).collect();
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::biquad("b", base(), 0, identity),
+        ];
+        let mut ex = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(xs.len(), &[&xs], &mut out).unwrap();
+        assert_eq!(&out[..n], &xs[..]);
+        assert_eq!(direct_biquad(&identity, &xs), xs);
+
+        // y[n] = x[n] + 0.5*y[n-1]：单位脉冲响应为 1, 1/2, 1/4, ...
+        let one_pole = BiquadCoeffs::new(i64::from(ONE), 0, 0, -i64::from(ONE / 2), 0);
+        let impulse = [ONE, 0, 0, 0, 0, 0];
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::biquad("b", base(), 0, one_pole),
+        ];
+        let mut ex = Executor::prepare(&nodes, 1, impulse.len()).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex
+            .process_block(impulse.len(), &[&impulse], &mut out)
+            .unwrap();
+        assert_eq!(
+            &out[..n],
+            &[ONE, ONE / 2, ONE / 4, ONE / 8, ONE / 16, ONE / 32]
+        );
+        assert_eq!(&out[..n], &direct_biquad(&one_pole, &impulse)[..]);
+    }
+
+    #[test]
+    fn biquad_node_saturates_and_stays_bounded_for_extreme_feedback() {
+        let max = BIQUAD_COEF_MAX;
+        let unstable = BiquadCoeffs::new(max, max, max, -max, -max);
+        let xs: Vec<i32> = (0..512)
+            .map(|i| if i % 3 == 0 { -ONE } else { ONE })
+            .collect();
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::biquad("b", base(), 0, unstable),
+        ];
+        let mut ex = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(xs.len(), &[&xs], &mut out).unwrap();
+        assert_eq!(&out[..n], &direct_biquad(&unstable, &xs)[..]);
+        assert!(out[..n].iter().all(|&v| (-ONE..=ONE).contains(&v)));
+        assert!(out[..n].contains(&ONE));
+        assert!(out[..n].contains(&-ONE));
+
+        // 确定性伪随机系数（含不稳定极点）与输入：逐样本对拍参考实现且输出有界。
+        let mut seed = 0x0b19a7du64;
+        let mut lcg = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as u32
+        };
+        let sample_span = 2 * (ONE as u32) + 1;
+        for _ in 0..12 {
+            let mut coeff = || i64::from(lcg()) - max;
+            let c = BiquadCoeffs::new(coeff(), coeff(), coeff(), coeff(), coeff());
+            let xs: Vec<i32> = (0..96)
+                .map(|_| (lcg() % sample_span) as i32 - ONE)
+                .collect();
+            let nodes = vec![
+                ExecNode::source("s", base()),
+                ExecNode::biquad("b", base(), 0, c),
+            ];
+            let mut ex = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+            let mut out = vec![0; ex.max_output_block()];
+            let n = ex.process_block(xs.len(), &[&xs], &mut out).unwrap();
+            assert_eq!(&out[..n], &direct_biquad(&c, &xs)[..]);
+            assert!(out[..n].iter().all(|&v| (-ONE..=ONE).contains(&v)));
+        }
+    }
+
+    #[test]
+    fn biquad_node_chunking_latency_and_polyphase_edge() {
+        let c = BiquadCoeffs::new(
+            i64::from(ONE / 2),
+            i64::from(ONE / 4),
+            i64::from(ONE / 8),
+            -i64::from(ONE / 3),
+            i64::from(ONE / 16),
+        );
+        let xs: Vec<i32> = (0..73).map(|i| ((i * 41) % 1201) - 600).collect();
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::biquad("b", base(), 0, c),
+        ];
+        let expect = direct_biquad(&c, &xs);
+        let mut whole = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+        let mut whole_out = vec![0; whole.max_output_block()];
+        let wn = whole
+            .process_block(xs.len(), &[&xs], &mut whole_out)
+            .unwrap();
+        assert_eq!(&whole_out[..wn], &expect[..]);
+
+        let mut ex = Executor::prepare(&nodes, 1, 5).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; ex.max_output_block()];
+        let sizes = [0usize, 1, 4, 0, 5, 2, 0, 3];
+        let mut pos = 0usize;
+        let mut idx = 0usize;
+        while pos < xs.len() {
+            let len = sizes[idx % sizes.len()].min(xs.len() - pos);
+            idx += 1;
+            let n = ex.process_block(len, &[&xs], &mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+            pos += len;
+        }
+        assert_eq!(got, expect);
+
+        // 声明的 latency 由节点延迟线实现（双二阶本身零固有延迟）。
+        let delayed = vec![
+            ExecNode::source("s", base()),
+            ExecNode::biquad("b", base(), 0, c).with_latency(2),
+        ];
+        let mut ex = Executor::prepare(&delayed, 1, 8).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(8, &[&xs], &mut out).unwrap();
+        assert_eq!(
+            &out[..n],
+            &[0, 0, expect[0], expect[1], expect[2], expect[3], expect[4], expect[5]]
+        );
+
+        // 多相 FIR 重采样边后接双二阶：整块与逐块一致；边延迟 ceil(24 / 1.5) = 16。
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::biquad("b", Rate::new(3, 2).unwrap(), 0, c),
+        ];
+        let src: Vec<i32> = (0..48).map(|i| ((i * 31) % 601) - 300).collect();
+        let mut whole =
+            Executor::prepare_with_resampling(&nodes, 1, src.len(), ResampleMode::PolyphaseFir)
+                .unwrap();
+        let mut whole_out = vec![0; whole.max_output_block()];
+        let wn = whole
+            .process_block(src.len(), &[&src], &mut whole_out)
+            .unwrap();
+        let mut chunked =
+            Executor::prepare_with_resampling(&nodes, 1, 1, ResampleMode::PolyphaseFir).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; chunked.max_output_block()];
+        for _ in 0..src.len() {
+            let n = chunked.process_block(1, &[&src], &mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(got.len(), wn);
+        assert_eq!(got, &whole_out[..wn]);
+        assert_eq!(chunked.compiled().total_latency_base, 16);
     }
 }
