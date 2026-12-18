@@ -25,6 +25,10 @@ def compile_probe(tmp):
     path = tmp / "probe.rs"
     path.write_text(source + "\n" + (HERE / "probe.rs").read_text(encoding="utf-8"),
                     encoding="utf-8")
+    # lib.rs declares `mod cert;`, so the probe crate root needs its sibling.
+    (tmp / "cert.rs").write_text(
+        (ROOT / "crates/yue-resample/src/cert.rs").read_text(encoding="utf-8"),
+        encoding="utf-8")
     exe = tmp / ("probe.exe" if os.name == "nt" else "probe")
     core = tmp / "debug/libyue_core.rlib"
     subprocess.run(["rustc", "--edition=2021", str(path), "--extern",

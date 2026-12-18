@@ -19,6 +19,9 @@ use std::fmt;
 
 use yue_core::ONE;
 
+mod cert;
+pub use cert::ContinuousCertificate;
+
 /// 最大相位数量（约分后的 `up` 上限）。
 pub const MAX_PHASES: u32 = 2048;
 /// 最大单边抽头数（总抽头 `2*half+1`）。
@@ -326,6 +329,9 @@ pub struct ResponseAudit {
     pub stopband_max_gain: Option<f64>,
     /// 精确匹配的已证明设计证书；未匹配时为 `None`。
     pub certificate: Option<&'static DesignCertificate>,
+    /// 针对本次请求频带的任意设计精确整数连续频带证书；
+    /// 精确证明成功时为 `Some`，否则为 `None`（此时只有上面的有限网格数值测量）。
+    pub continuous_certificate: Option<ContinuousCertificate>,
 }
 
 impl ResponseAudit {
@@ -387,6 +393,9 @@ pub struct DesignChoice {
     pub audit: ResponseAudit,
     /// 该档位系数表与环形历史缓冲合计占用的 `i32` 样本数。
     pub work_samples: usize,
+    /// 针对所选档位与请求频带现场生成的精确整数连续频带证书；
+    /// 整数谓词不能证明时为 `None`，此时只有数值审计结果可用。
+    pub continuous_certificate: Option<ContinuousCertificate>,
 }
 
 impl DesignSpec {
@@ -450,6 +459,7 @@ impl DesignSpec {
                     quality,
                     audit,
                     work_samples,
+                    continuous_certificate: audit.continuous_certificate,
                 });
             }
         }
@@ -885,6 +895,37 @@ impl Resampler {
         design_certificate(self.up, self.down, self.half)
     }
 
+    /// 为当前整数系数表生成任意频带的精确连续频带证书。
+    ///
+    /// 与 [`Self::audit`] 的有限网格数值测量不同，该方法对每个相位执行与
+    /// `research/resample-error-bound/Fir/Certificate.lean` 中 `passOKG` /
+    /// `stopOKG` 相同的任意精度整数谓词；成功时返回的界对连续频带内所有
+    /// 频率成立。通带边界向下、阻带边界向上量化到 `1/4096` 周期/输入样本
+    /// （即返回证书覆盖的频带是请求频带的子集）。整数谓词或覆盖参数无法
+    /// 证明时返回 `Ok(None)`，调用方仍可使用 [`Self::audit`] 的数值结果。
+    ///
+    /// # Errors
+    ///
+    /// 通带/阻带参数非法时返回对应的 [`DesignError`]。
+    pub fn continuous_certificate(
+        &self,
+        passband_cycles_per_sample: f64,
+        stopband_cycles_per_sample: Option<f64>,
+    ) -> Result<Option<ContinuousCertificate>, DesignError> {
+        validate_passband(passband_cycles_per_sample)?;
+        if let Some(stopband) = stopband_cycles_per_sample {
+            validate_stopband(passband_cycles_per_sample, stopband)?;
+        }
+        Ok(cert::certify(
+            self.up,
+            self.down,
+            self.half,
+            &self.coeffs,
+            passband_cycles_per_sample,
+            stopband_cycles_per_sample,
+        ))
+    }
+
     fn band_metrics(&self, start: f64, end: f64, target: f64, grid_points: usize) -> (f64, f64) {
         let inv_scale = 1.0 / f64::from(ONE);
         let mut zpow = vec![(0.0f64, 0.0f64); self.taps];
@@ -942,8 +983,9 @@ impl Resampler {
     /// 个等距频点（含两端）。通带评估相对目标 1 的幅度纹波与复误差，
     /// 阻带评估相对目标 0 的幅度增益。阻带对降采样（`up < down`）的混叠抑制
     /// 有意义；上采样没有输入域阻带，镜像幅度受通带复误差界控制。
-    /// 返回的数值来自当前整数表与浮点三角计算，用于设计筛选和对比；
-    /// 只有 [`ResponseAudit::certificate`] 为 `Some` 时才有 Lean 证明的连续频带界。
+    /// 返回的数值来自当前整数表与浮点三角计算，用于设计筛选和对比。
+    /// 连续频带的数学证明由 [`Self::continuous_certificate`] 给出；若其为 `None`，
+    /// 这些采样值不能推出全频带界。静态匹配证书见 [`Self::certificate`]。
     ///
     /// # Errors
     ///
@@ -977,6 +1019,8 @@ impl Resampler {
             passband_max_complex_error,
             stopband_max_gain,
             certificate: self.certificate(),
+            continuous_certificate: self
+                .continuous_certificate(passband_cycles_per_sample, stopband_cycles_per_sample)?,
         })
     }
 
@@ -2019,5 +2063,75 @@ mod tests {
             got, want,
             "update fingerprints only after re-auditing certificates"
         );
+    }
+
+    #[test]
+    fn continuous_certificate_validates_requests_and_reports_failures() {
+        let r = Resampler::with_half_len(1, 1, 1).unwrap();
+        assert_eq!(
+            r.continuous_certificate(0.0, None),
+            Err(DesignError::InvalidPassband)
+        );
+        assert_eq!(
+            r.continuous_certificate(f64::NAN, None),
+            Err(DesignError::InvalidPassband)
+        );
+        assert_eq!(
+            r.continuous_certificate(0.1, Some(0.1)),
+            Err(DesignError::InvalidStopband)
+        );
+        assert_eq!(r.continuous_certificate(0.1, Some(0.5)).unwrap(), None);
+        assert_eq!(
+            r.continuous_certificate(0.1, Some(0.500_001)),
+            Err(DesignError::InvalidStopband)
+        );
+        assert_eq!(
+            r.continuous_certificate(0.1, Some(f64::INFINITY)),
+            Err(DesignError::InvalidStopband)
+        );
+        // A 3-tap identity row cannot be flat across nearly the whole Nyquist band.
+        assert_eq!(r.continuous_certificate(0.49, None).unwrap(), None);
+        // Stopband at Nyquist quantizes to 1/2 and has no open interval to certify.
+        assert_eq!(
+            r.continuous_certificate(0.01, Some(0.499_999)).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn continuous_certificate_covers_default_and_custom_designs() {
+        let cases = [
+            (147u32, 160u32, 3.0 / 8.0, Some(63.0 / 128.0)),
+            (160, 147, 5.0 / 12.0, None),
+            (1, 2, 3.0 / 16.0, Some(5.0 / 16.0)),
+            (3, 2, 0.2, None),
+        ];
+        for (up, down, pass, stop) in cases {
+            let resampler = Resampler::new(up, down).unwrap();
+            let cert = resampler
+                .continuous_certificate(pass, stop)
+                .unwrap()
+                .unwrap_or_else(|| {
+                    panic!("no certificate for {up}/{down} pass={pass} stop={stop:?}")
+                });
+            let audit = resampler.audit(pass, stop, 257).unwrap();
+            assert_eq!(audit.continuous_certificate, Some(cert));
+            assert!(cert.passband_high_cycles_per_sample.value() <= pass + 1e-12);
+            assert!(audit.passband_max_ripple <= cert.passband_ripple_bound.value() + 1e-9);
+            assert!(
+                audit.passband_max_complex_error
+                    <= cert.passband_complex_error_bound.value() + 1e-9
+            );
+            match (stop, cert.stopband) {
+                (None, None) => {}
+                (Some(requested), Some(band)) => {
+                    assert!(band.low_cycles_per_sample.value() >= requested - 1e-12);
+                    assert_eq!(band.high_cycles_per_sample.value(), 0.5);
+                    let numeric = audit.stopband_max_gain.unwrap();
+                    assert!(numeric <= band.amplitude_bound.value() + 1e-9);
+                }
+                other => panic!("stop certificate mismatch: {other:?}"),
+            }
+        }
     }
 }

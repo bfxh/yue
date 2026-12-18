@@ -144,7 +144,7 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 - `Yue.ResampleFir`：多相 FIR 数值界与调度模型（21 条）——点积绝对值界（长度 × `ONE.natAbs` × `2^31`）、257 抽头上界、累加与四舍五入偏移不溢出 `i128`、削波输出落在 `[-ONE, ONE]` 与 `i32` 范围、归一化相位对常值输入恒等，以及 `readyCount` 与 `centerAvailable` 等价、`readyCount` 单调与 flush 后达到 `outCount`、分块输出可加且不破坏状态（不覆盖浮点窗系数频响或 Rust 环形缓冲逐位精化）。
 - `Yue.Voice`：语音池容量上限、严格更低优先级抢占与 `(priority, id)` 最小 victim、虚拟化时无低优先级可抢占、被抢占者变为停止、`stop`/`revive` 状态机语义（停止后不可复活、仅虚拟语音可复活、池满或非虚拟目标不复活、复活保持优先级与帧位置）、id 唯一且旧 id 严格小于 `next_id`，`start`/`stop`/`revive` 同时保持容量、id 唯一与 id 新鲜三个不变量，以及 `active_ids_into` 的纯函数写入模型（容量不足返回 `activeCount` 错误；容量足够时写入数等于活跃数、只改写前缀为按存储顺序的活跃 id、长度与尾部不变）（不覆盖 `Vec`/整数溢出、`next_id` 32 位回绕、原地可变切片写入与 Rust 实现精化）。
 
-另有 [FIR 解析界研究工程](research/resample-error-bound/)（固定 Mathlib，独立于主证明与 CI）。它覆盖窗与频带、有限谱混叠、中心补偿、定宽点积及环形输出模型；具体结论与实现假设见 [重采样规范](docs/specs/RESAMPLE.md)。
+另有 [FIR 解析界研究工程](research/resample-error-bound/)（固定 Mathlib，独立于主证明与 CI）。它覆盖窗与频带、有限谱混叠、中心补偿、定宽点积及环形输出模型，并提供任意设计的通用整数连续频带证书（`Fir.Certificate`）；`Resampler::continuous_certificate` 与 `yue design` 的 `verified`/`audited` 区分见 [重采样规范](docs/specs/RESAMPLE.md)。
 
 以上主工程证明覆盖的是**整数抽象模型**，不是浮点实现本身。哪些证了、哪些没证、假设是什么，逐条写在 [`docs/proofs/THEOREMS.md`](docs/proofs/THEOREMS.md)。简版边界：
 

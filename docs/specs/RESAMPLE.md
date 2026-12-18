@@ -75,7 +75,7 @@
 
 ## 5. 测试覆盖
 
-`crates/yue-resample/src/lib.rs` 27 个单元测试：
+`crates/yue-resample/src/lib.rs` 29 个单元测试（另 `cert.rs` 1 个任意精度整数测试）：
 
 - 比例校验/约分、`48000/44100 -> 160/147`、默认抽头与前瞻；
 - 各相位 Q31 系数和恰好为 `ONE`，零相位系数关于中心对称；
@@ -98,11 +98,10 @@
 - 三套已证固定系数表的 FNV-1a 指纹冻结，系数生成器变化时强制提示同步复核证书；
 - 数值频响审计对三套已证设计取样并落在其连续频带界内（含通带/阻带、上采样无阻带）；
 - `DesignSpec` 在四档中选最小满足项（半带标准档、宽松草稿档、上采样复误差约束、无解）；
-- 审计/自动设计的通带、阻带、网格点、容差和非法比例错误分支。
+- 审计/自动设计的通带、阻带、网格点、容差和非法比例错误分支；
+- 任意设计的精确连续证书：147/160（含保护阻带）、160/147、1/2（含保护阻带）与 3/2 均给出 `ContinuousCertificate`，数值审计落在证书界内；`ResponseAudit`/`DesignChoice` 同步携带证书；请求频带非法、NaN、Nyquist 阻带和 3 抽头平坦通带等边界返回错误或 `None`。
 
-`crates/yue-cli/tests/cli.rs` 新增 7 个端到端测试（含 2 个 `yue design` 测试）：立体声 16→12 kHz 分块、质量档位与 `--half-len` 输出校验；
-三套默认设计的证书报告与未证抽头省略；44.1→48 kHz 长输入 CLI 输出与库单块输出逐样本一致；
-非法参数、未知选项与超相位比例返回失败且不 panic。
+`crates/yue-cli/tests/cli.rs` 端到端测试覆盖立体声 16→12 kHz 分块、质量档位与 `--half-len` 输出校验、三套默认设计的 `certified:` 与 `verified: continuous ...` 连续证书报告及未证抽头省略、44.1→48 kHz 长输入 CLI 输出与库单块输出逐样本一致、非法参数/未知选项/超相位比例失败且不 panic，以及 `yue design` 的 `status=verified`/`audited` 输出。
 
 `crates/yue-conformance/tests/resample_stream.rs`（3 个测试）：固定种子随机化测试遍历 `up,down ∈ 1..=6`
 全部 36 组比例，随机抽头数、随机 Q31 输入和随机分块，验证分块输出与整块输出逐样本一致，
@@ -230,11 +229,15 @@
 - 单元测试冻结三套系数表的 FNV-1a 指纹：修改 `sin_pi`、窗、默认抽头或系数生成逻辑导致表变化时，
   测试失败，必须重新运行 `research/resample-error-bound/verify.py` 并复核证书后才能更新指纹。
 - `yue resample` 在匹配证书时追加一行 `certified: ...` 报告（精确有理数界与按输入采样率换算的 Hz）；
-  不匹配的档位/抽头不输出该行。证书只说明第 6 节所列线性频响误差界，不包含第 6 节“未证”范围。
+  随后调用 `continuous_certificate` 以静态证书的频带为请求，成功时再追加 `verified: continuous ...` 行，
+  证明失败时退回 `audited: ...`。不匹配的档位/抽头不输出这两行。证书只说明第 6 节所列线性频响误差界，
+  不包含第 6 节“未证”范围。
 
-## 9. 数值频响审计与自动档位选择
+## 9. 数值频响审计、自动档位选择与连续频带证书
 
-本节接口提供设计筛选与对比，**不是形式化证明**；形式证书仍只来自第 6 节三套固定表及第 8 节的精确匹配查询。
+本节把有限网格数值审计与任意设计的精确整数连续证书放在一起：数值审计用于筛选与实现对照，
+**不是形式化证明**；`continuous_certificate` 才给出不依赖采样网格的精确有理界。固定三套表的静态证书
+仍由第 6 节及第 8 节的精确匹配查询提供。
 
 - `Resampler::audit(passband, stopband: Option<f64>, grid_points)` 在每个频带取含两端的等距频点，
   对全部相位计算去分数延迟后的频响 `H_p(ω)`：通带 `[0, passband]` 相对目标 1 报告最大幅度纹波
@@ -245,14 +248,37 @@
   全部是通带，镜像抑制由 `passband_max_complex_error` 控制（相位误差的相干/非相干上界），因此上采样
   应使用 `stopband=None`，不要把 `[stop, 0.5]` 当成阻带目标 0。
 - `ResponseAudit` 在比例与 `half_len` 精确匹配时附带 `DesignCertificate`；未匹配的设计仍可审计，
-  但 `certificate` 为 `None`。
+  但 `certificate` 为 `None`。`continuous_certificate` 字段同时携带本次请求频带的 `ContinuousCertificate`
+  （无法证明时为 `None`）。
 - `DesignSpec`（`up`/`down`、通带上界、`max_passband_ripple`、可选 `max_passband_complex_error`、
   可选 `StopbandSpec { cycles_per_sample, max_gain }`、`grid_points`）的 `design()` 在
   `Draft`/`Standard`/`High`/`Ultra` 四档中按实际抽头数从小到大搜索，返回首个全部满足的
-  `DesignChoice`（含质量档位、数值审计、工作集样本数）；四档都不满足返回 `DesignError::NoDesign`。
-  这属于当前窗函数 sinc 设计族内的**自动档位选择**，不是任意滤波器综合器；采样网格上的数值满足
-  也不等于连续频带的数学证明。
+  `DesignChoice`（含质量档位、数值审计、工作集样本数与 `continuous_certificate`）；四档都不满足返回
+  `DesignError::NoDesign`。这属于当前窗函数 sinc 设计族内的**自动档位选择**，不是任意滤波器综合器；
+  采样网格上的数值满足仍不等于连续频带的数学证明，最终是否 `verified` 以连续证书是否成功为准。
 - CLI：`yue design --up N --down N --pass CYC --ripple R [--complex R] [--stop CYC --stop-gain G] [--grid N]`
   （`--grid` 默认 128，范围 `2..=4096`；`--stop`/`--stop-gain` 必须成对；严格拒绝未知/重复/非有限参数）。
-  输出 `up/down/quality/half_len/taps/work/pass_ripple/pass_complex/stop_gain/stop_db/certificate`；
-  无阻带时 `stop_gain=none stop_db=none`。`yue resample` 的已证证书报告保持不变。
+  输出 `up/down/quality/half_len/taps/work/pass_ripple/pass_complex/stop_gain/stop_db/certificate/status`；
+  无阻带时 `stop_gain=none stop_db=none`。`status=verified` 时追加 `verified: continuous ...` 行，
+  给出通带/阻带周期/样本、纹波、复误差、导数和阻带幅度界；否则 `status=audited` 并追加
+  `audited: finite-grid measurements only; no continuous certificate`。
+
+### 9.1 任意设计连续频带证书
+
+- 公开类型 `ContinuousCertificate`（`up`/`down`/`half_len`、通带上界、纹波界、复误差界、导数界、
+  `stopband: Option<CertifiedStopband>`）提供 `passband_high_hz`、`stopband_low_hz`、`stopband_high_hz`。
+  `Resampler::continuous_certificate(passband, stopband)` 先校验 `0<passband<0.5` 与
+  `passband<stopband<=0.5`（`stopband` 为 `Some` 时），失败返回 `DesignError::InvalidPassband` 或
+  `InvalidStopband`；无法证明（包括阻带下界为 0.5 时没有开区间）时返回 `Ok(None)`。
+- 频带量化为 `S=4096` 整数格：通带 `n=floor(passband*S)`（`n<2048`），阻带 `m=ceil(stopband*S)`（`m<2048`）。
+  证书只覆盖量化后的子/超集频带，因而对请求频带安全。通带/阻带覆盖分别取最接近 `cos` 界的
+  有理参数 `r/d`（通带 `d≤128`、阻带 `d≤2048`），用 `d cos x = b + r cos θ` 把输入角频率映入
+  `θ∈ℝ`；失败最多减半 `ripple`/`slope` 重试 12 次。
+- 行判据使用精确任意精度整数（不依赖 `i128`）镜像 Lean `Fir.Certificate`：
+  `pass_ok_g` 检查行长度/和、`power_ok` 通带目标 `h²`（容差 `ripple`）与加权导数目标 `(uh)²`
+  （容差 `slope²`）；`stop_ok_g` 检查目标 0 与容差 `q²`。任一行不通过则不颁发证书。
+- 证书界：通带纹波 `≤ 1/(2*ripple-1)`、复误差 `≤ err`（`err<1`，由 `π≤7/2` 与 `slope` 得出）、
+  导数 `≤ 1/slope`；阻带幅度 `≤ 1/q`。`Fir.Certificate` 证明对应通用行/全相位/整表定理
+  （`pass_power_general`、`row_pass_general`、`row_stop_general`、`certificate_pass_rows`、
+  `certificate_stop_rows`）、余弦覆盖包含引理和四条使用 `π<63/20` 的余弦上下界；Rust 测试对
+  147/160、160/147、1/2、3/2 四组生成证书并与数值审计交叉核对。Rust 到 Lean 的逐位精化仍未形式化。

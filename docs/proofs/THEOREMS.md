@@ -268,6 +268,7 @@ x >  ONE →  ONE
 | [逐操作误差](../../research/resample-error-bound/Fir/PrototypeError.lean) | `loop_exact`、`loop_roundoff`、`sinPiF_error`、`window_budget`、`argument_gap`、`concrete_errors`、`concrete_raw`、`concrete_output`：单个原始系数误差 ≤ `1/2500000`；输出误差 ≤ DC 偏差 + 中心夹取损失 + `1/4800` | `Arithmetic` 三项基础条件；合法的相位、比率、抽头数与样本。未形式化具体平台的正确舍入。 |
 | [固定表证书](../../research/resample-error-bound/Fir/Halfband.lean) | `checks_sound`、`mirror_response`、`halfband_checks`、`halfband_pass`、`halfband_stop`、`halfband_mass`、`halfband_output`：65 个整数的连续带内复增益误差和带外幅度分别 ≤ `1/3000` | 固定 `48→24 kHz`，绝对频率 0–9 和 15–24 kHz。与 Rust 表逐项对拍，不是跨平台精化。 |
 | [多相功率判据](../../research/resample-error-bound/Fir/Power.lean) | `autocorrelation`、`power_sound`、`row_derivative`、`pass_power`、`row_pass`：非对称整数抽头的全带平方模和导数界 | 仿射余弦区间须覆盖目标带，逐相位检查长度、DC 及残差。 |
+| [任意连续频带证书](../../research/resample-error-bound/Fir/Certificate.lean) | `passOKG` / `stopOKG`、`pass_power_general`、`row_pass_general`、`row_stop_general`、`certificate_pass_rows`、`certificate_stop_rows`、`pass_cover_from_ratio`、`stop_cover_from_ratio`、`cos_lower_le_quarter`、`cos_lower_ge_quarter`、`cos_upper_le_quarter`、`cos_upper_ge_quarter`：任意 `b,r,d` 仿射余弦覆盖与整表连续通带/阻带界 | 通用整数判据由 Rust 独立实现并在有限样例对拍；Rust 到 Lean 的逐位精化未形式化。 |
 | [147 相](../../research/resample-error-bound/Fir/Downsample.lean) / [160 相](../../research/resample-error-bound/Fir/Upsample.lean) | `down_all_phases`、`up_all_phases`、`down_scheduled`、`up_scheduled`、`down_folded_stop`：两张默认表的通带纹波 ≤1/3900、1/1100，降采样保护阻带幅度 ≤1/100 | 限定为 48→44.1 kHz 的 0–18、23.625–24 kHz，以及 44.1→48 kHz 的 0–18.375 kHz。与 Rust 的表一致性为数值复核。 |
 | [调度与镜像](../../research/resample-error-bound/Fir/Images.lean) | `certify_rate`、`rate_output`、`carrier_bound`、`noncarrier_bound`：每输出、载波及实际非零镜像的界，传播到舍入削波输出 | 频谱为稳态单音的一周期归一化 DFT，非宽带总功率。 |
 | [有限 binary64](../../research/resample-error-bound/Fir/Binary64.lean) / [最近偶数](../../research/resample-error-bound/Fir/Even.lean) | `nearest64_arithmetic`、`tie_parity`、`preferred_unique`、`even_arithmetic`、`even_raw`、`even_output`：在所定义的最近偶数实值模型中推出三条运算条件和 M4 具体界 | 未证明机器位级精化、异常与溢出语义；正负零合并。 |
@@ -277,7 +278,7 @@ x >  ONE →  ONE
 | [生成器全流误差](../../research/resample-error-bound/Fir/Pipeline.lean) | `stream_result`、`stream_dc`、`stream_energy`：每项相对同样削波的精确实数中心补偿参考 ≤1/4800，任意输出集合平方误差和 ≤ 项数/4800² | 合法输入；对未补偿实数行另加 DC 偏差。不是理想砖墙的统一 1/4800 界。 |
 | [有限谱](../../research/resample-error-bound/Fir/Wideband.lean) / [生成表](../../research/resample-error-bound/Fir/Design.lean) | `wide_down_alias`、`wide_gram`、`wide_grouped_energy`、`wide_orthogonal`、`wide_stream`、`design_rate`、`design_energy`：任意窗线性能量、同旋转分组、频率单元与实际削波输出界 | 有限频点；更紧界需 `WideAligned`，逐音平方和还需组间不同。首尾单列缺样误差。 |
 
-复核：在研究目录执行 `lake build`、`python audit.py`、`python verify.py`、`python bank_source.py --check`。建立独立的 221 条公开定理清单，审计仅允许 Lean 标准的 `propext`、`Quot.sound`、`Classical.choice`。各阶段单独复核命令与假设详见 [README](../../research/resample-error-bound/README.md)。
+复核：在研究目录执行 `lake build`、`python audit.py`、`python verify.py`、`python bank_source.py --check`。建立独立的 232 条公开定理清单，审计仅允许 Lean 标准的 `propext`、`Quot.sound`、`Classical.choice`。各阶段单独复核命令与假设详见 [README](../../research/resample-error-bound/README.md)。
 
 ### `Yue/Time.lean`（26 条）
 

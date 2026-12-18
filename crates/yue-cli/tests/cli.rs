@@ -186,19 +186,22 @@ fn resample_cli_reports_certificates_for_proven_default_designs() {
             48_000u32,
             44_100u32,
             "certified: 147/160 downsampling (48 kHz -> 44.1 kHz); passband 0..18000 Hz ripple<=1/3900 complex<=1/80 derivative<=1/225; guarded stopband 23625..24000 Hz amp<=1/100",
+            "verified: continuous 147/160 passband 0..18000 Hz (3/8) ripple<=1/2915 complex<=15533/1000000 derivative<=1/169; guarded stopband 23625..24000 Hz (63/128..1/2) amp<=1/88",
         ),
         (
             44_100,
             48_000,
             "certified: 160/147 upsampling (44.1 kHz -> 48 kHz); passband 0..18375 Hz ripple<=1/1100 complex<=1/24 derivative<=1/70",
+            "verified: continuous 160/147 passband 0..18368 Hz (853/2048) ripple<=1/699 complex<=33131/500000 derivative<=1/44",
         ),
         (
             48_000,
             24_000,
             "certified: 1/2 halfband downsampling (48 kHz -> 24 kHz); passband 0..9000 Hz ripple<=1/3000 complex<=1/3000; guarded stopband 15000..24000 Hz amp<=1/3000",
+            "verified: continuous 1/2 passband 0..9000 Hz (3/16) ripple<=1/3149 complex<=12153/1000000 derivative<=1/108; guarded stopband 15000..24000 Hz (5/16..1/2) amp<=1/3133",
         ),
     ];
-    for (source_rate, target_rate, expected_line) in cases {
+    for (source_rate, target_rate, expected_line, expected_verified) in cases {
         yue_codec::write_wav(
             &input,
             &yue_codec::Wav {
@@ -222,13 +225,18 @@ fn resample_cli_reports_certificates_for_proven_default_designs() {
         );
         let printed = String::from_utf8(out.stdout).unwrap();
         assert!(printed.contains(expected_line), "{printed}");
+        assert!(printed.contains(expected_verified), "{printed}");
         if target_rate == 44_100 || target_rate == 24_000 {
             assert!(printed.contains("guarded stopband"), "{printed}");
         } else {
             assert!(!printed.contains("guarded stopband"), "{printed}");
         }
+        let certified_line = printed
+            .lines()
+            .find(|line| line.starts_with("certified:"))
+            .unwrap();
         if target_rate == 24_000 {
-            assert!(!printed.contains("derivative"), "{printed}");
+            assert!(!certified_line.contains("derivative"), "{certified_line}");
         }
     }
     let _ = fs::remove_file(input);
@@ -262,6 +270,7 @@ fn resample_cli_omits_certificate_for_uncertified_taps() {
         assert!(out.status.success(), "{extra:?}: {out:?}");
         let printed = String::from_utf8(out.stdout).unwrap();
         assert!(!printed.contains("certified:"), "{extra:?}: {printed}");
+        assert!(!printed.contains("verified:"), "{extra:?}: {printed}");
     }
     let out = run(&[
         "resample",
@@ -276,6 +285,10 @@ fn resample_cli_omits_certificate_for_uncertified_taps() {
     let printed = String::from_utf8(out.stdout).unwrap();
     assert!(
         printed.contains("certified: 147/160 downsampling"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("verified: continuous 147/160 passband 0..18000 Hz (3/8)"),
         "{printed}"
     );
     let _ = fs::remove_file(input);
@@ -1001,6 +1014,13 @@ fn design_cli_selects_quality_and_reports_certificate() {
         "{printed}"
     );
     assert!(printed.contains("certificate=1/2 halfband"), "{printed}");
+    assert!(printed.contains("status=verified"), "{printed}");
+    assert!(
+        printed.contains(
+            "verified: continuous 1/2 passband 0..737/4096 cycles/sample ripple<=1/2255 complex<=1041/100000 derivative<=1/121; guarded stopband 717/2048..1/2 cycles/sample amp<=1/11177"
+        ),
+        "{printed}"
+    );
     assert!(printed.contains("stop_gain="), "{printed}");
     assert!(printed.contains("stop_db="), "{printed}");
 }
@@ -1027,6 +1047,11 @@ fn design_cli_reports_uncertified_and_rejects_bad_options() {
     assert!(printed.contains("quality=draft"), "{printed}");
     assert!(printed.contains("stop_gain=none stop_db=none"), "{printed}");
     assert!(printed.contains("certificate=none"), "{printed}");
+    assert!(printed.contains("status=verified"), "{printed}");
+    assert!(
+        printed.contains("verified: continuous 3/2 passband 0..51/1024 cycles/sample"),
+        "{printed}"
+    );
 
     let valid = [
         "design", "--up", "1", "--down", "2", "--pass", "0.18", "--ripple", "0.001",
@@ -1102,4 +1127,32 @@ fn design_cli_reports_uncertified_and_rejects_bad_options() {
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
+#[test]
+fn design_cli_reports_audited_when_continuous_certificate_fails() {
+    let out = run(&[
+        "design",
+        "--up",
+        "2",
+        "--down",
+        "1",
+        "--pass",
+        "0.4999",
+        "--ripple",
+        "100",
+        "--complex",
+        "100",
+        "--grid",
+        "8",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let printed = String::from_utf8(out.stdout).unwrap();
+    assert!(printed.contains("certificate=none"), "{printed}");
+    assert!(printed.contains("status=audited"), "{printed}");
+    assert!(
+        printed.contains("audited: finite-grid measurements only; no continuous certificate"),
+        "{printed}"
+    );
+    assert!(!printed.contains("verified:"), "{printed}");
 }

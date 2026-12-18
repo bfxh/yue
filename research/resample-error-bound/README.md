@@ -17,7 +17,7 @@ python verify.py
 python bank_source.py --check
 ```
 
-也可用 `lake exe cache get` 下载全部缓存。`audit.py` 读取本目录 Lean 源，检查禁用占位、显式公理等，再由 Lean 对每个公开定理打印传递公理依赖。当前 221 条，只有 `propext`、`Classical.choice`、`Quot.sound`。这不是 Rust 或 Mathlib 的逐文件形式审计。
+也可用 `lake exe cache get` 下载全部缓存。`audit.py` 读取本目录 Lean 源，检查禁用占位、显式公理等，再由 Lean 对每个公开定理打印传递公理依赖。当前 232 条，只有 `propext`、`Classical.choice`、`Quot.sound`。这不是 Rust 或 Mathlib 的逐文件形式审计。
 
 | 阶段 | 独立构建 | 独立数值对拍 | 主要结论 |
 | --- | --- | --- | --- |
@@ -33,6 +33,7 @@ python bank_source.py --check
 | 环形与定宽链 | `lake build Fir.Pipeline Fir.Control` | `python verify.py TRACE` | 分块、触发时间、每项定宽输出 |
 | 频谱叠加 | `lake build Fir.WideStream` | `python verify.py WIDE` | 相干、正交及瞬态边缘 |
 | 任意比率端到端 | `lake build Fir.Design` | `python verify.py DESIGN` | 从生成表到最终多音误差能量 |
+| 任意连续频带证书 | `lake build Fir.Certificate` | Rust `yue-resample` 证书测试 | 通用整数功率判据、余弦覆盖与全相位连续界 |
 
 ## 一条可核验的输出结论
 
@@ -77,6 +78,14 @@ python bank_source.py --check
 - `WithinPass` 还保证 `H≠0` 和残余对数相位斜率 `abs(Im(D/H)) ≤ Dmax/(1−复误差界)`，单位为输入样本。这不是输出时钟的固定延迟。
 - [RateBound](Fir/Scheduled.lean) 把通带复误差和阻带泄漏传递到 `q+m` 的非因果稳态单音模型，对每个输出序号和任意整数折叠代表均成立。[实际镜像](Fir/Images.lean) 在去载波的一周期归一化 DFT 上，零号分量相对目标的偏差以及每个非零分量的绝对幅度都受该误差界控制。`rate_output` 把这些线性界加上输入误差 `η·Σ|qⱼ/S|` 和半个输出 LSB，比较同样削波的目标；流首尾 η 须计入补零。
 - **不涵盖**：降采样输出 Nyquist 为 22.05 kHz，但 `down_folded_stop` 只断言 23.625–24 kHz；不可外推到 22.05–23.625 kHz。两张表的通带上缘也不等于设计截止频率。上述界不是宽带总混叠功率或所有比率的统一数值指标。
+
+### 任意比率 / 任意请求频带的连续证书
+
+[Certificate](Fir/Certificate.lean) 把上面的固定表专用判据推广为任意整数行可核验的证书，不依赖浮点近似：
+
+- `passOKG` / `stopOKG` 用精确整数功率判据检查任意 `b,r,d` 的仿射余弦覆盖 `d cos x = b + r cos θ`；`pass_power_general`、`row_pass_general`、`row_stop_general` 把整数判据转成全相位连续通带/阻带界，`certificate_pass_rows` / `certificate_stop_rows` 对整张多相表聚合。
+- 覆盖选择 `pass_cover_from_ratio` / `stop_cover_from_ratio` 分别以 `1−2r/d ≤ c ≤ cos A` 和 `cos B ≤ c ≤ 2r/d−1` 为条件；四个余弦界定理使用 `π<63/20` 与 `sin x ≥ x−x³/6`，给出通带 `[0,1/4]`、`[1/4,1/2]` 的下界与阻带两段上界。
+- Rust 的 `crates/yue-resample/src/cert.rs` 用自有无符号/有符号任意精度整数镜像同一套 `combine/times/adjacent/sweep/backward` 判据与有理覆盖公式，`Resampler::continuous_certificate(passband, stopband)` 输出 `ContinuousCertificate`（通带纹波 `1/(2·ripple−1)`、复误差、导数 `1/slope`、可选阻带幅度 `1/q`）。`ResponseAudit::continuous_certificate` 与 `DesignChoice::continuous_certificate` 携带结果；`yue design` 区分 `status=verified`（精确连续证书）与 `status=audited`（仅有限网格测量）。Rust 到 Lean 的逐位精化仍未形式化，测试对具体设计做数值对拍。
 
 ### 如何从 14835 个整数得到全带证明
 

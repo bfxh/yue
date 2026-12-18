@@ -14,8 +14,8 @@ use yue_codec::{read_wav, write_wav, Wav};
 use yue_core::UnknownReason;
 use yue_doctor::{diagnose, explain, Hop};
 use yue_resample::{
-    design_certificate, DesignCertificate, DesignSpec, ResampleError, ResampleQuality, Resampler,
-    StopbandSpec, MAX_AUDIT_GRID, MAX_HALF_LEN,
+    design_certificate, ContinuousCertificate, DesignCertificate, DesignSpec, ResampleError,
+    ResampleQuality, Resampler, StopbandSpec, MAX_AUDIT_GRID, MAX_HALF_LEN,
 };
 
 fn usage() -> ExitCode {
@@ -296,13 +296,7 @@ fn resample_wav(wav: &Wav, opts: &ResampleArgs) -> Result<(Wav, usize, usize), S
     if wav.sample_rate == 0 {
         return Err("input sample rate must be greater than zero".to_string());
     }
-    let make = || -> Result<Resampler, ResampleError> {
-        if let Some(half_len) = opts.half_len {
-            Resampler::with_half_len(opts.rate, wav.sample_rate, half_len)
-        } else {
-            Resampler::with_quality(opts.rate, wav.sample_rate, opts.quality)
-        }
-    };
+    let make = || -> Result<Resampler, ResampleError> { make_resampler(opts, wav.sample_rate) };
     let mut resamplers = Vec::new();
     resamplers
         .try_reserve_exact(channels)
@@ -427,6 +421,59 @@ fn describe_certificate(cert: &DesignCertificate, input_rate: u32) -> String {
     text
 }
 
+fn describe_continuous_certificate_cycles(cert: &ContinuousCertificate) -> String {
+    let mut text = format!(
+        "verified: continuous {}/{} passband 0..{} cycles/sample ripple<={} complex<={} derivative<={}",
+        cert.up,
+        cert.down,
+        cert.passband_high_cycles_per_sample,
+        cert.passband_ripple_bound,
+        cert.passband_complex_error_bound,
+        cert.passband_derivative_bound,
+    );
+    if let Some(stopband) = cert.stopband {
+        text.push_str(&format!(
+            "; guarded stopband {}..{} cycles/sample amp<={}",
+            stopband.low_cycles_per_sample,
+            stopband.high_cycles_per_sample,
+            stopband.amplitude_bound
+        ));
+    }
+    text
+}
+
+fn describe_continuous_certificate(cert: &ContinuousCertificate, input_rate: u32) -> String {
+    let mut text = format!(
+        "verified: continuous {}/{} passband 0..{:.0} Hz ({}) ripple<={} complex<={} derivative<={}",
+        cert.up,
+        cert.down,
+        cert.passband_high_hz(input_rate),
+        cert.passband_high_cycles_per_sample,
+        cert.passband_ripple_bound,
+        cert.passband_complex_error_bound,
+        cert.passband_derivative_bound,
+    );
+    if let Some(stopband) = cert.stopband {
+        let low = stopband.low_cycles_per_sample.scaled(input_rate);
+        let high = stopband.high_cycles_per_sample.scaled(input_rate);
+        text.push_str(&format!(
+            "; guarded stopband {low:.0}..{high:.0} Hz ({}..{}) amp<={}",
+            stopband.low_cycles_per_sample,
+            stopband.high_cycles_per_sample,
+            stopband.amplitude_bound
+        ));
+    }
+    text
+}
+
+fn make_resampler(opts: &ResampleArgs, source_rate: u32) -> Result<Resampler, ResampleError> {
+    if let Some(half_len) = opts.half_len {
+        Resampler::with_half_len(opts.rate, source_rate, half_len)
+    } else {
+        Resampler::with_quality(opts.rate, source_rate, opts.quality)
+    }
+}
+
 fn cmd_resample(input: &str, output: &str, args: &[String]) -> ExitCode {
     let result = (|| -> Result<String, String> {
         let opts = parse_resample_args(args)?;
@@ -447,6 +494,28 @@ fn cmd_resample(input: &str, output: &str, args: &[String]) -> ExitCode {
         if let Some(cert) = design_certificate(out.sample_rate, wav.sample_rate, half_len) {
             message.push('\n');
             message.push_str(&describe_certificate(cert, wav.sample_rate));
+            let passband = cert.passband_high_cycles_per_sample.value();
+            let stopband = cert
+                .guarded_stopband
+                .map(|band| band.low_cycles_per_sample.value());
+            let resampler = make_resampler(&opts, wav.sample_rate).map_err(|e| e.to_string())?;
+            match resampler
+                .continuous_certificate(passband, stopband)
+                .map_err(|e| e.to_string())?
+            {
+                Some(continuous) => {
+                    message.push('\n');
+                    message.push_str(&describe_continuous_certificate(
+                        &continuous,
+                        wav.sample_rate,
+                    ));
+                }
+                None => {
+                    message.push_str(
+                        "\naudited: generic continuous certificate unavailable (static certificate above remains valid)",
+                    );
+                }
+            }
         }
         Ok(message)
     })();
@@ -583,9 +652,16 @@ fn cmd_design(args: &[String]) -> ExitCode {
         let stop_db = audit
             .stopband_rejection_db()
             .map_or_else(|| "none".to_string(), |value| format!("{value:.2}"));
+        let (status, verification) = match choice.continuous_certificate {
+            Some(cert) => ("verified", describe_continuous_certificate_cycles(&cert)),
+            None => (
+                "audited",
+                "audited: finite-grid measurements only; no continuous certificate".to_string(),
+            ),
+        };
         Ok(format!(
             "design up={} down={} quality={} half_len={} taps={} work={} \
-             pass_ripple={:.6e} pass_complex={:.6e} stop_gain={stop_gain} stop_db={stop_db} certificate={certificate}",
+             pass_ripple={:.6e} pass_complex={:.6e} stop_gain={stop_gain} stop_db={stop_db} certificate={certificate} status={status}\n{verification}",
             audit.up,
             audit.down,
             choice.quality.as_str(),
