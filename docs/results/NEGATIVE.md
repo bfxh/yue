@@ -24,7 +24,7 @@ Q1.30 的量化噪声在 24-bit 以下通常不可闻，但它**不是**感知�
 
 ## 3. Lean 证明覆盖不到"声音对不对"
 
-461 个定理覆盖的是整数抽象、时间小节边界、RLE 列表级/字节层与 65535 拆分、状态机、诊断、混合进制打包、本地 CAS 键值模型、远端拉取键值模型、HTTP 响应头控制/格式字符与三位状态码字符判定、C ABI 错误码映射与 C1 解码错误优先级（浮点谓词为抽象条件）、语音淘汰的 Stopped→Virtual 顺序、常数时间标签比较的返回值语义、PDC 补齐与多速率分块恒等式、多相重采样的相位/中心调度、总输出数代数与 `ceil` 延迟取整代数、固定帧长列表分包往返与 32 位序号回绕、YFR1 帧头/长度/CRC 校验优先级（CRC 为抽象函数）与序号匹配、YLA1 解码容器错误→序号→IMA 载荷长度优先级与成功前置条件、IMA ADPCM 的 nibble 打包往返与步长索引上下界、Q31 增益、64 路 `i64` 累加器安全界、混音输出界与 `mix_into` 纯函数校验/写入语义。它们不能回答：
+541 个定理覆盖的是整数抽象、时间小节与任意 `beat`/`tick` 上取整模型及溢出见证、RLE 列表级/字节层与 65535 拆分、状态机、诊断、混合进制打包、本地 CAS 键值模型、远端拉取键值模型、HTTP 响应头控制/格式字符与三位状态码字符判定、C ABI 错误码映射与 C1 解码错误优先级（浮点谓词为抽象条件）、语音淘汰的 Stopped→Virtual 顺序、常数时间标签比较的返回值语义、PDC 补齐与多速率分块恒等式、多相重采样的相位/中心调度、总输出数代数与 `ceil` 延迟取整代数、固定帧长列表分包往返与 32 位序号回绕、YFR1 帧头/长度/CRC 校验优先级与序号匹配、YLA1 解码容器错误→序号→IMA 载荷长度优先级与成功前置条件、显式 IEEE CRC32 递推/标准向量/线性与单比特检错、YFR1/YLA1/conceal/编码状态机无副作用与序号回绕、`FrameConfig::validate` 边界与 PCM 载荷上界、IMA ADPCM 的 nibble 打包往返与步长索引上下界、Q31 增益、64 路 `i64` 累加器安全界、混音输出界与 `mix_into` 纯函数校验/写入语义。它们不能回答：
 
 - 这段混音是否好听。
 - 滤波器在真实硬件上是否稳定（`is_stable` 只是系数判据）。
@@ -76,7 +76,7 @@ Q1.30 的量化噪声在 24-bit 以下通常不可闻，但它**不是**感知�
 - **不做有损压缩**，也不实现或兼容 Opus 位流；`FrameConfig::opus_class` 只是接受 Opus 类采样率与 2.5–60 ms 帧时长配置，不能编码出 Opus 包。
 - 参考容器的 CRC32 只用于发现普通传输损坏，不是密码学完整性；恶意篡改者可以重算 CRC。需要防篡改时使用 `yue-bank` 的 SHA-256 内容寻址与 HMAC 清单签名。
 - `conceal_into` 只追加一帧静音并推进序号，不是真正的丢包隐藏（PLC），没有基音延续、淡出或听感评估。
-- Lean 只证明列表级固定帧长分包往返、32 位序号回绕，以及 `Yue.FrameWire` 的 YFR1 头部字段/配置/载荷长度/总长度/抽象 CRC/序号短路优先级与成功前置条件（26 条）；**没有**证明 CRC32 多项式数值与检错性质、Rust 小端字节数组读写/`Vec` 追加、错误预检无副作用或 trait 后端实现，Rust 侧由 `frame_wire.rs` 2 个性质测试与普通单测覆盖。
+- Lean 证明列表级固定帧长分包往返、32 位序号回绕、`Yue.FrameWire` 的 YFR1 头部字段/配置/载荷长度/总长度/CRC/序号短路优先级与成功前置条件（26 条）、`Yue.Crc32` 的显式 IEEE CRC32 递推/检错性质（29 条）、`Yue.FrameState` 的解码/conceal/编码状态机无副作用（25 条）与 `Yue.FrameConfig` 的配置/载荷边界（15 条）；**没有**证明 Rust 小端字节数组读写/`Vec` 追加/`FrameEncoder`/`FrameDecoder` trait 逐位精化，Rust 侧由 `frame_wire.rs`、`frame_state.rs`、`frame_config.rs` 性质测试与普通单测覆盖。
 - 序号是严格连续的；乱序/丢包需要调用方按丢失帧数调用 `conceal_into`，没有抖动缓冲、重排或重传。
 
 ## 3.5 有损适配层与 IMA ADPCM 不是“Opus 已支持”或“音质已保证”
@@ -87,7 +87,7 @@ Q1.30 的量化噪声在 24-bit 以下通常不可闻，但它**不是**感知�
 - IMA ADPCM 是固定 4:1 压缩的整数后端的参考实现，码流可确定复现并已用独立 Python 参考实现做 golden 对拍，但**没有**形式化的失真/信噪比界，不宣称听感或高保真；测试里的 SNR 下限只是防止明显退化的回归线。
 - `YLA1` 沿用 CRC32，只防普通传输损坏，不是密码学完整性。
 - 丢包补偿仍是追加一帧全零静音并把后端状态归零，不是真正的 PLC。
-- Lean 除 nibble 打包往返与 IMA 步长索引 `[0, 88]` 上下界外，还由 `Yue.Wire` 证明 `YLA1` 容器字段/长度/CRC 校验顺序，由 `Yue.LossyDecode`（41 条）证明 `LossyDecoder::decode_into` 的容器错误→序号→IMA 载荷长度短路优先级、`imaPayloadBytes s = ceil(s/2)` 边界与成功前置条件；**没有**证明预测器数值、`i16` 饱和、CRC32 多项式数值或 Rust 实现逐位精化，Rust 侧由 `lossy_decode.rs` 2 个性质测试与普通单测覆盖。
+- Lean 除 nibble 打包往返与 IMA 步长索引 `[0, 88]` 上下界外，还由 `Yue.Wire` 证明 `YLA1` 容器字段/长度/CRC 校验顺序，由 `Yue.LossyDecode`（41 条）证明 `LossyDecoder::decode_into` 的容器错误→序号→IMA 载荷长度短路优先级、`imaPayloadBytes s = ceil(s/2)` 边界与成功前置条件，由 `Yue.FrameState` 证明解码/补偿/编码失败不改状态与成功序号推进，由 `Yue.Crc32` 证明 IEEE CRC32 递推与单比特检错；**没有**证明预测器数值、`i16` 饱和或 Rust 实现逐位精化，Rust 侧由 `lossy_decode.rs`、`frame_state.rs` 性质测试与普通单测覆盖。
 
 ## 3.6 RLE 字节层往返不等于压缩器或 Rust 实现已证明
 
@@ -131,7 +131,7 @@ Q1.30 的量化噪声在 24-bit 以下通常不可闻，但它**不是**感知�
 
 - Windows/macOS 的 CI 矩阵由 GitHub Actions 跑，本地只验证 Linux。
 - `cargo doc -D warnings` 由 `make check` 本地与 CI 同步执行。
-- 已有 `fuzz/` 六个 `cargo-fuzz` 目标（RLE/YLA1、清单、PHYS、lossy_wire、WAV、YFR1/YLA1 帧解码）、`fuzz/corpus/` 共 42 个种子文件与 CI `fuzz-run` 每目标 15 秒短时运行，另加确定性 `parser_fuzz_smoke`（含语料回归与有效帧种子后端解码验证）与 nightly ASan 冒烟；但仍未做长时间、覆盖率引导的持续 fuzz 运行，也不在本地 `make check` 内执行，新增 `decode_wav` 与帧解码目标只验证不 panic 及既有语义，不构成对所有平台/内存分配失败路径的证明。
+- 已有 `fuzz/` 九个 `cargo-fuzz` 目标（RLE/YLA1、清单、PHYS、lossy_wire、WAV、YFR1/YLA1 帧解码、voice 操作序列、graph 编译/执行、resample 比率）、`fuzz/corpus/` 共 48 个种子文件与 CI `fuzz-run` 每目标 15 秒短时运行，另加确定性 `parser_fuzz_smoke`（含语料回归、三类新增驱动与有效帧种子后端解码验证）与 nightly ASan 冒烟；但仍未做长时间、覆盖率引导的持续 fuzz 运行，也不在本地 `make check` 内执行，新增目标只验证不 panic 及既有语义，不构成对所有平台/内存分配失败路径的证明。
 - 没有 Miri（全仓库 `forbid(unsafe_code)`，Miri 的收益有限）。
 
 这些不是"已完成"，是"已知缺口"。

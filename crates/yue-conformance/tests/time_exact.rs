@@ -53,3 +53,33 @@ fn bar_index_matches_boundaries() {
         }
     }
 }
+
+#[test]
+fn extreme_tempo_intermediate_overflow_still_returns_exact_sample() {
+    // 旧实现把 units * 60 * bpm.den * sample_rate 全塞进 i128，乘积约 139 bit
+    // 会 checked_mul 溢出并错误饱和到 u64::MAX，但真实结果仅约 1e14，能放进 u64。
+    let t = Tempo::new(
+        Rational::new(1_000_000_000_000_000_000, 1),
+        u32::MAX,
+        u32::MAX,
+    );
+    assert_eq!(
+        t.sample_at(192_000, 2_000_000_000_000_000, 0, 0),
+        98_956_046_476_800
+    );
+    assert_eq!(
+        t.sample_at(192_000, 2_000_000_000_000_000, 1, 7),
+        98_956_046_476_801
+    );
+    assert_eq!(
+        t.sample_at(192_000, 9_000_000_000_000_000, 0, 1),
+        445_302_209_145_601
+    );
+
+    // 真实结果超过 u64::MAX 时仍按文档饱和到 u64::MAX，而不是 panic。
+    let slow = Tempo::new(Rational::integer(1), 4, 960);
+    assert_eq!(
+        slow.sample_at(192_000, u64::MAX, u32::MAX, u32::MAX),
+        u64::MAX
+    );
+}

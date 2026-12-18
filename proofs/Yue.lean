@@ -14,7 +14,10 @@ import Yue.Auth
 import Yue.Remote
 import Yue.Frame
 import Yue.FrameWire
+import Yue.Crc32
 import Yue.LossyDecode
+import Yue.FrameState
+import Yue.FrameConfig
 import Yue.Adpcm
 import Yue.Wire
 

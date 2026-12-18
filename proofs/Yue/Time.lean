@@ -17,6 +17,176 @@ def sampleAtBar (N B P b : Nat) : Nat :=
 def barOfSample (N B P s : Nat) : Nat :=
   (s * N) / (B * P)
 
+/-- 包含任意拍与分拍的样本号模型：`T = ticks_per_beat`、`P = 60 * bpm.den * sample_rate`。
+
+    先算有理拍格位置 `units = (bar * B + beat) * T + tick`，再按
+    `ceil(units * P / (N * T))` 取上整。Rust `Tempo::sample_at` 的数学值就是此式；
+    `ticks_per_beat` 在分子与分母中同时出现，不能因为中间乘积超过 `i128` 就把结果
+    误饱和到 `u64::MAX`。 -/
+def sampleAtTick (N B T P bar beat tick : Nat) : Nat :=
+  (((bar * B + beat) * T + tick) * P + N * T - 1) / (N * T)
+
+/-- Rust 的 `u64::MAX`，用于上限饱和模型。 -/
+def u64Max : Nat := 18446744073709551615
+
+/-- `sample_at` 在真实结果超出 `u64` 时饱和到 `u64::MAX` 的模型。 -/
+def sampleAtTickCapped (N B T P bar beat tick : Nat) : Nat :=
+  min (sampleAtTick N B T P bar beat tick) u64Max
+
+/-- 第 0 小节第 0 拍第 0 分拍对应样本 0。 -/
+theorem sampleAtTick_zero (N B T P : Nat) (hN : 0 < N) (hT : 0 < T) :
+    sampleAtTick N B T P 0 0 0 = 0 := by
+  unfold sampleAtTick
+  simp only [Nat.zero_mul, Nat.zero_add]
+  have hD : 0 < N * T := Nat.mul_pos hN hT
+  exact Nat.div_eq_of_lt (by omega)
+
+/-- 去掉拍/分拍后，通用模型退化为原有的 `sampleAtBar`。 -/
+theorem sampleAtTick_eq_sampleAtBar (N B T P bar : Nat) (hN : 0 < N) (hT : 0 < T) :
+    sampleAtTick N B T P bar 0 0 = sampleAtBar N B P bar := by
+  unfold sampleAtTick sampleAtBar
+  simp only [Nat.add_zero]
+  have hD : 0 < N * T := Nat.mul_pos hN hT
+  generalize ha : bar * B * P = a
+  have hunits : (bar * B * T) * P = a * T := by
+    rw [← ha]
+    ac_rfl
+  have hbar : bar * (B * P) = a := by
+    rw [← ha]
+    ac_rfl
+  rw [hunits, hbar]
+  generalize hq : (a + N - 1) / N = q
+  have hdiv : q * N + (a + N - 1) % N = a + N - 1 := by
+    rw [← hq, Nat.mul_comm]
+    exact Nat.div_add_mod (a + N - 1) N
+  have hmod : (a + N - 1) % N < N := Nat.mod_lt _ hN
+  have hge : a ≤ q * N := by omega
+  have hle : q * N ≤ a + N - 1 := by omega
+  have hNsub : (N - 1) * T + T = N * T := by
+    have hN1 : N - 1 + 1 = N := by omega
+    calc (N - 1) * T + T = ((N - 1) + 1) * T := by
+          rw [Nat.add_mul, Nat.one_mul]
+      _ = N * T := by rw [hN1]
+  have hstep : (N - 1) * T ≤ N * T - 1 := by omega
+  have hsplit : a + N - 1 = a + (N - 1) := by omega
+  have hexp : (a + N - 1) * T = a * T + (N - 1) * T := by
+    rw [hsplit, Nat.add_mul]
+  have hlow : q * (N * T) ≤ a * T + N * T - 1 := by
+    calc q * (N * T) = q * N * T := by ac_rfl
+      _ ≤ (a + N - 1) * T := Nat.mul_le_mul_right T hle
+      _ = a * T + (N - 1) * T := hexp
+      _ ≤ a * T + N * T - 1 := by omega
+  have hhigh : a * T + N * T - 1 < (q + 1) * (N * T) := by
+    have hgeT : a * T ≤ q * N * T := Nat.mul_le_mul_right T hge
+    have hqD : q * N * T = q * (N * T) := by ac_rfl
+    have hexpand : (q + 1) * (N * T) = q * (N * T) + N * T := by
+      rw [Nat.add_mul, Nat.one_mul]
+    rw [hexpand]
+    omega
+  exact Nat.div_eq_of_lt_le hlow hhigh
+
+/-- 样本号随小节单调不减。 -/
+theorem sampleAtTick_mono_bar (N B T P : Nat) (bar1 bar2 beat tick : Nat)
+    (h : bar1 ≤ bar2) :
+    sampleAtTick N B T P bar1 beat tick ≤ sampleAtTick N B T P bar2 beat tick := by
+  unfold sampleAtTick
+  apply Nat.div_le_div_right
+  have h1 : bar1 * B ≤ bar2 * B := Nat.mul_le_mul_right B h
+  have h2 : bar1 * B + beat ≤ bar2 * B + beat := Nat.add_le_add_right h1 beat
+  have h3 : (bar1 * B + beat) * T ≤ (bar2 * B + beat) * T := Nat.mul_le_mul_right T h2
+  have h4 : (bar1 * B + beat) * T + tick ≤ (bar2 * B + beat) * T + tick :=
+    Nat.add_le_add_right h3 tick
+  have h5 := Nat.mul_le_mul_right P h4
+  omega
+
+/-- 同一小节内，样本号随拍单调不减。 -/
+theorem sampleAtTick_mono_beat (N B T P : Nat) (bar beat1 beat2 tick : Nat)
+    (h : beat1 ≤ beat2) :
+    sampleAtTick N B T P bar beat1 tick ≤ sampleAtTick N B T P bar beat2 tick := by
+  unfold sampleAtTick
+  apply Nat.div_le_div_right
+  have h1 : bar * B + beat1 ≤ bar * B + beat2 := Nat.add_le_add_left h (bar * B)
+  have h2 : (bar * B + beat1) * T ≤ (bar * B + beat2) * T := Nat.mul_le_mul_right T h1
+  have h3 : (bar * B + beat1) * T + tick ≤ (bar * B + beat2) * T + tick :=
+    Nat.add_le_add_right h2 tick
+  have h4 := Nat.mul_le_mul_right P h3
+  omega
+
+/-- 同一拍内，样本号随分拍单调不减。 -/
+theorem sampleAtTick_mono_tick (N B T P : Nat) (bar beat tick1 tick2 : Nat)
+    (h : tick1 ≤ tick2) :
+    sampleAtTick N B T P bar beat tick1 ≤ sampleAtTick N B T P bar beat tick2 := by
+  unfold sampleAtTick
+  apply Nat.div_le_div_right
+  have h1 := Nat.add_le_add_left h (((bar * B + beat) * T))
+  have h2 := Nat.mul_le_mul_right P h1
+  omega
+
+/-- 三坐标同时不减时，样本号单调不减。 -/
+theorem sampleAtTick_mono (N B T P : Nat) {bar1 bar2 beat1 beat2 tick1 tick2 : Nat}
+    (hBar : bar1 ≤ bar2) (hBeat : beat1 ≤ beat2) (hTick : tick1 ≤ tick2) :
+    sampleAtTick N B T P bar1 beat1 tick1 ≤ sampleAtTick N B T P bar2 beat2 tick2 :=
+  Nat.le_trans (sampleAtTick_mono_tick N B T P bar1 beat1 tick1 tick2 hTick)
+    (Nat.le_trans (sampleAtTick_mono_beat N B T P bar1 beat1 beat2 tick2 hBeat)
+      (sampleAtTick_mono_bar N B T P bar1 bar2 beat2 tick2 hBar))
+
+/-- 上取整下界：精确样本号乘以分母不小于分子的整数乘积。 -/
+theorem sampleAtTick_lower (N B T P bar beat tick : Nat) (hN : 0 < N) (hT : 0 < T) :
+    ((bar * B + beat) * T + tick) * P ≤
+      sampleAtTick N B T P bar beat tick * (N * T) := by
+  unfold sampleAtTick
+  generalize ha : ((bar * B + beat) * T + tick) * P = a
+  generalize hd : N * T = d
+  have hD : 0 < d := by rw [← hd]; exact Nat.mul_pos hN hT
+  have hdiv := Nat.div_add_mod (a + d - 1) d
+  have hmod := Nat.mod_lt (a + d - 1) hD
+  generalize hz : (a + d - 1) / d * d = z
+  have hq : z + (a + d - 1) % d = a + d - 1 := by
+    rw [← hz, Nat.mul_comm]
+    exact hdiv
+  omega
+
+/-- 上取整上界：样本号乘以分母严格小于分子加一个分母。 -/
+theorem sampleAtTick_upper (N B T P bar beat tick : Nat) (hN : 0 < N) (hT : 0 < T) :
+    sampleAtTick N B T P bar beat tick * (N * T) <
+      ((bar * B + beat) * T + tick) * P + N * T := by
+  unfold sampleAtTick
+  generalize ha : ((bar * B + beat) * T + tick) * P = a
+  generalize hd : N * T = d
+  have hD : 0 < d := by rw [← hd]; exact Nat.mul_pos hN hT
+  have hdiv := Nat.div_add_mod (a + d - 1) d
+  have hmod := Nat.mod_lt (a + d - 1) hD
+  generalize hz : (a + d - 1) / d * d = z
+  have hq : z + (a + d - 1) % d = a + d - 1 := by
+    rw [← hz, Nat.mul_comm]
+    exact hdiv
+  omega
+
+/-- 未超过 `u64::MAX` 时，饱和模型就是精确上取整值。 -/
+theorem sampleAtTickCapped_eq_of_le (N B T P bar beat tick : Nat)
+    (h : sampleAtTick N B T P bar beat tick ≤ u64Max) :
+    sampleAtTickCapped N B T P bar beat tick = sampleAtTick N B T P bar beat tick := by
+  unfold sampleAtTickCapped
+  exact Nat.min_eq_left h
+
+/-- 超过 `u64::MAX` 时才饱和到 `u64::MAX`。 -/
+theorem sampleAtTickCapped_eq_max (N B T P bar beat tick : Nat)
+    (h : u64Max ≤ sampleAtTick N B T P bar beat tick) :
+    sampleAtTickCapped N B T P bar beat tick = u64Max := by
+  unfold sampleAtTickCapped
+  exact Nat.min_eq_right h
+
+/-- 极端参数见证：旧实现的 `i128` 中间乘积会溢出，但精确上取整结果仍能放进 `u64`。 -/
+theorem sampleAtTick_overflow_witness :
+    let units := (2_000_000_000_000_000 * 4294967295 + 0) * 4294967295 + 0
+    let expanded := units * 60 * 1 * 192000
+    170141183460469231731687303715884105727 < expanded ∧
+      sampleAtTick 1_000_000_000_000_000_000 4294967295 4294967295 11520000
+        2_000_000_000_000_000 0 0 = 98956046476800 ∧
+      sampleAtTickCapped 1_000_000_000_000_000_000 4294967295 4294967295 11520000
+        2_000_000_000_000_000 0 0 = 98956046476800 := by
+  decide
+
 /-- 样本号随小节单调不减。 -/
 theorem sampleAtBar_mono (N B P : Nat) {b1 b2 : Nat} (h : b1 ≤ b2) :
     sampleAtBar N B P b1 ≤ sampleAtBar N B P b2 := by

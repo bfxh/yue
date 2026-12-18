@@ -12,6 +12,9 @@ libfuzzer-sys = "0.4"
 yue-bank = { path = "../crates/yue-bank" }
 yue-codec = { path = "../crates/yue-codec", features = ["external-backend"] }
 yue-phys = { path = "../crates/yue-phys" }
+yue-voice = { path = "../crates/yue-voice" }
+yue-graph = { path = "../crates/yue-graph" }
+yue-resample = { path = "../crates/yue-resample" }
 
 [[bin]]
 name = "rle"
@@ -56,3 +59,24 @@ doc = false
 bench = false
 
 [workspace]
+
+[[bin]]
+name = "voice"
+path = "fuzz_targets/voice.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "graph"
+path = "fuzz_targets/graph.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "resample"
+path = "fuzz_targets/resample.rs"
+test = false
+doc = false
+bench = false

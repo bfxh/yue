@@ -46,6 +46,8 @@
 - 2026-12-18（工程加固续）：`fuzz/corpus/` 提交 4 目标共 28 个种子文件，`parser_fuzz_smoke` 增加 `committed_fuzz_seed_corpus_is_exercised` 回归；CI 新增 `fuzz-run` 对 4 目标带语料短时运行。`scripts/check_bshsq_abi.sh` 完成 `yue-abi` 静态库与 BSHSQ `7ca6734` `vxl-phys-acoustics` 桥接库的实际链接冒烟。Lean 新增 `Yue.Http`（响应头控制/格式字符与三位状态码边界）、`Yue.Abi`（C ABI 错误码映射）及 `Yue.Voice` 淘汰顺序细化（21 模块、371 条定理）。
 - 2026-12-18（工程加固续二）：`yue-codec::decode_wav` 提供纯字节 WAV 解析并纳入 `fuzz` 的 `wav` 目标；新增 `frame` fuzz 目标覆盖 `PcmFrameDecoder` 与 `LossyDecoder<ImaAdpcmBackend>`/`conceal_into`；语料扩至 6 目标 42 个文件。Lean 新增 `Yue.AbiDecode`（23 条，C1 64 字节解码错误优先级与成功前置条件，浮点部分为抽象谓词），共 22 模块、394 条定理。
 - 2026-12-18（工程加固续三）：Lean 新增 `Yue.FrameWire`（26 条，YFR1 26 字节头、配置/载荷长度、截断/尾随、抽象 CRC 与序号检查的短路优先级），`frame_wire.rs` 用多错叠加包锁定偏移与拒绝顺序；共 23 模块、420 条定理、303 个 `#[test]`。
+- 2026-12-18（工程加固续五）：修复 `Tempo::sample_at` 极端参数下 `i128` 中间乘法溢出误饱和（改 `i128` 快速路径 + 256 位精确二分，仅真实结果超 `u64` 饱和），`time_exact.rs` 加入回归；Lean 新增 `Yue.Crc32`（29 条，显式 IEEE CRC32 递推/标准向量/线性/单比特检错与帧容器桥接）、`Yue.FrameState`（25 条，YFR1/YLA1/conceal/编码状态机无副作用与 `u32::MAX` 回绕）、`Yue.FrameConfig`（15 条，配置边界与载荷上界）并扩展 `Yue.Time` 到任意 `beat`/`tick` 与溢出见证；新增 `frame_state.rs`、`frame_config.rs` 一致性测试；fuzz 扩至 9 目标 48 个种子（新增 voice/graph/resample）；共 27 模块、541 条定理、311 个 `#[test]`（全仓 312 passed）。
+
 - 2026-12-18（工程加固续四）：Lean 新增 `Yue.LossyDecode`（41 条，YLA1 解码容器错误→序号→IMA 载荷长度短路优先级、`ceil(sampleCount/2)` 载荷边界与成功前置条件），`lossy_decode.rs` 用多错叠加包与合法容器/载荷组合锁定优先级；`manifest` fuzz 目标加入 `ManifestSignature::parse`；共 24 模块、461 条定理、305 个 `#[test]`。
 
 - 2026-12-18：`yue-phys::parse_events` 对事件 JSONL 无行长度/条数上限，256 MiB 输入可放大成大量事件对象；新增 `MAX_EVENT_LINE_BYTES = 64 KiB` 与 `MAX_EVENTS = 1_000_000` 及对应错误 `EventLineTooLong`/`TooManyEvents`。`render_impulses` 的 `vec![0i64; len]` 与 `collect` 改为 `try_reserve_exact`，失败返回 `PhysError::OutOfMemory`。

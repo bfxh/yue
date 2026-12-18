@@ -53,3 +53,50 @@ fn dedup_ratio_matches_formula() {
         assert!((m.dedup_ratio() - expected).abs() < 1e-12);
     }
 }
+
+#[test]
+fn manifest_signature_parse_and_verify_regression() {
+    use yue_bank::{Cue, Manifest, ManifestSignature, SignatureError};
+    let manifest = Manifest {
+        cues: vec![Cue {
+            name: "ui/click".into(),
+            hash: sha256(b"click"),
+            bytes: 42,
+        }],
+    };
+    let sig = ManifestSignature::sign("release-2026", b"secret-key", &manifest).unwrap();
+    let text = sig.to_text();
+    let parsed = ManifestSignature::parse(&text).unwrap();
+    assert_eq!(parsed, sig);
+    assert!(parsed.verify(b"secret-key", &manifest));
+    assert!(!parsed.verify(b"wrong-key", &manifest));
+    let mut other = manifest.clone();
+    other.cues.push(Cue {
+        name: "ui/hover".into(),
+        hash: sha256(b"hover"),
+        bytes: 7,
+    });
+    assert!(!parsed.verify(b"secret-key", &other));
+
+    // 畸形文本与篡改字段均拒绝，且不 panic。
+    for bad in [
+        "",
+        "yue-manifest-signature-v1\n",
+        "yue-manifest-signature-v1\nkey-id release-2026\n",
+        "yue-manifest-signature-v1\nkey-id release-2026\ntag 00\n",
+        "yue-manifest-signature-v1\nkey-id \ntag 0000000000000000000000000000000000000000000000000000000000000000\n",
+        "yue-manifest-signature-v1\nkey-id bad id\ntag 0000000000000000000000000000000000000000000000000000000000000000\n",
+        "yue-manifest-signature-v1\nkey-id release-2026\ntag 00\n" ,
+        "yue-manifest-signature-v1\nkey-id release-2026\ntag 0000000000000000000000000000000000000000000000000000000000000000\nextra\n",
+    ] {
+        assert!(ManifestSignature::parse(bad).is_err(), "accepted: {bad:?}");
+    }
+    assert_eq!(
+        ManifestSignature::sign("id", b"", &manifest),
+        Err(SignatureError::EmptyKey)
+    );
+    assert_eq!(
+        ManifestSignature::sign("bad id", b"k", &manifest),
+        Err(SignatureError::BadKeyId)
+    );
+}

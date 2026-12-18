@@ -1,0 +1,72 @@
+#![no_main]
+use libfuzzer_sys::fuzz_target;
+use yue_graph::{
+    compile_exec, compile_exec_with_resampling, ExecNode, Executor, Rate, ResampleMode,
+};
+
+fn rate_from(bits: u8) -> Rate {
+    let num = u32::from(bits % 7) + 1;
+    let den = u32::from((bits / 7) % 7) + 1;
+    Rate::new(num, den).expect("nonzero rate")
+}
+
+fuzz_target!(|data: &[u8]| {
+    if data.is_empty() {
+        return;
+    }
+    let count = usize::from(data[0] % 9);
+    let mut nodes = Vec::with_capacity(count);
+    for i in 0..count {
+        let base = 1 + i * 4;
+        let b = |k: usize| data.get(base + k).copied().unwrap_or(0);
+        let rate = rate_from(b(0));
+        let kind = if i == 0 { 0 } else { b(1) % 3 };
+        let mut node = match kind {
+            0 => ExecNode::source(format!("n{i}"), rate),
+            1 => {
+                let input = b(2) as usize % i;
+                let gain = i32::from(b(3) as i8) * 1024;
+                ExecNode::gain(format!("n{i}"), rate, input, gain)
+            }
+            _ => {
+                let fan_in = 1 + (b(2) as usize % i.min(3));
+                let inputs = (0..fan_in)
+                    .map(|k| (usize::from(b(3)) + k * 7) % i)
+                    .collect();
+                ExecNode::mix(format!("n{i}"), rate, inputs)
+            }
+        };
+        if b(3) % 5 == 0 {
+            node = node.with_latency(u32::from(b(3)) % 33);
+        }
+        nodes.push(node);
+    }
+    let tail = data.get(1 + count * 4).copied().unwrap_or(0);
+    let master = if nodes.is_empty() {
+        0
+    } else {
+        usize::from(tail) % nodes.len()
+    };
+    let max_block = 1 + usize::from(tail % 32) as usize;
+    for mode in [ResampleMode::ZeroOrderHold, ResampleMode::PolyphaseFir] {
+        let _ = compile_exec(&nodes, master);
+        let _ = compile_exec_with_resampling(&nodes, master, mode);
+        if let Ok(mut executor) = Executor::prepare_with_resampling(&nodes, master, max_block, mode)
+        {
+            let source_count = executor.compiled().source_nodes.len();
+            let source_buf: Vec<i32> = data
+                .iter()
+                .take(32)
+                .map(|&x| i32::from(x as i8) * 512)
+                .collect();
+            let sources: Vec<&[i32]> = (0..source_count).map(|_| source_buf.as_slice()).collect();
+            let mut out = vec![0i32; executor.max_output_block()];
+            for _ in 0..3 {
+                match executor.process_block(max_block, &sources, &mut out) {
+                    Ok(written) => assert!(written <= out.len()),
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+});

@@ -74,7 +74,7 @@ jobs:
       - name: Run each target with committed corpus (short budget)
         working-directory: fuzz
         run: |
-          for target in rle manifest phys lossy_wire wav frame; do
+          for target in rle manifest phys lossy_wire wav frame voice graph resample; do
             echo "== fuzz target: $target =="
             cargo +nightly fuzz run "$target" "corpus/$target" -- -max_total_time=15 -rss_limit_mb=2048
           done

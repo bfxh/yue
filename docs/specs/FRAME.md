@@ -111,12 +111,16 @@ Lean 模块 `proofs/Yue/Frame.lean`（4 条定理）：
 - `nextIndex_step`：`i < 2^32 - 1` 时，下一序号 `(i+1) % 2^32 = i+1`（不提前回绕）。
 - `nextIndex_wraps`：最大序号 `2^32 - 1` 的下一序号为 0。
 
-另有 `proofs/Yue/FrameWire.lean`（26 条定理）：复用 `Yue.Wire` 的 `fromLE`/`takeN`/`dropN`，建立 `YFR1` 头部宽度和 26、配置匹配判定、载荷长度 `channels * samples_per_channel * 2`，并按 Rust `parse_packet` / `decode_into` 的顺序证明截断头（26）→魔数 `YFR1`→版本=1→格式=1→保留=0→配置匹配→载荷长度→总长度截断/尾随→抽象 CRC（前缀 22 字节 + 载荷）→序号匹配的严格短路优先级、全条件成功，以及解析/解码成功必然满足各前置条件（`parseYfr1_ok_*`、`decodeYfr1_ok_frame_index`、`decodeYfr1_ok_parse`）。CRC32 以抽象函数 `crc : List Nat → List Nat → Nat` 表示，不建模多项式数值或检错性质。
+另有 `proofs/Yue/FrameWire.lean`（26 条定理）：复用 `Yue.Wire` 的 `fromLE`/`takeN`/`dropN`，建立 `YFR1` 头部宽度和 26、配置匹配判定、载荷长度 `channels * samples_per_channel * 2`，并按 Rust `parse_packet` / `decode_into` 的顺序证明截断头（26）→魔数 `YFR1`→版本=1→格式=1→保留=0→配置匹配→载荷长度→总长度截断/尾随→抽象 CRC（前缀 22 字节 + 载荷）→序号匹配的严格短路优先级、全条件成功，以及解析/解码成功必然满足各前置条件（`parseYfr1_ok_*`、`decodeYfr1_ok_frame_index`、`decodeYfr1_ok_parse`）。抽象 `crc head payload` 可由 `Yue.Crc32.crc32Parts` 实例化（`crc32Parts_eq_crc32_append`）。
 
-**没有证明**：小端读写/`Vec` 追加/`FrameConfig::validate` 边界与 Rust 实现精化、`FrameEncoder`/`FrameDecoder` trait 实现、丢包补偿听感或抖动缓冲策略；`crates/yue-conformance/tests/frame_wire.rs`（2 个）在 Rust 侧锁定头部偏移并用多错叠加包验证同一错误优先级。
+`proofs/Yue/Crc32.lean`（29 条）显式建模 IEEE 802.3 CRC32 递推（多项式 `0xEDB88320`、初值/输出异或 `0xFFFFFFFF`），证明空串、`"123456789" → 0xCBF43926`、状态界与拼接、异或线性及任意非空字节表单比特翻转检出；`proofs/Yue/FrameConfig.lean`（15 条）建模 `validate` 的采样率/声道/每声道样本边界、总样本 ≤ 11520 与载荷 ≤ 23040；`proofs/Yue/FrameState.lean`（25 条）建模 YFR1 解码与编码步骤：失败不改输出/待写字节与期待序号，成功追加并序号 `+1`/`u32::MAX` 后回绕、`conceal` 追加静音并推进序号。
+
+**没有证明**：Rust 小端读写/`Vec` 追加/`FrameEncoder`/`FrameDecoder` trait 逐位实现精化、丢包补偿听感或抖动缓冲策略；Rust 侧由 `frame_wire.rs`（2 个）、`frame_config.rs`（2 个）、`frame_state.rs`（2 个）性质测试锁定偏移、错误优先级、配置边界与状态语义。
 
 ## 7. 测试覆盖
 
 - `crates/yue-codec/src/frame.rs` 单测（8 个）：CRC32 已知向量、配置校验与 `opus_class` 预设、逐帧往返与序号、编码错长度无副作用、坏 CRC/乱序无副作用、头部各类畸形、静音补偿与序号连续、`reset`/起始序号/`u32::MAX` 回绕。
 - `crates/yue-conformance/tests/frame_codec.rs`（2 个）：全部 60 组 Opus 类配置（5 采样率 × 2 声道 × 6 时长）随机 PCM 三帧往返；随机丢包补偿与逐包字节翻转拒绝，验证坏包不泄漏样本、不推进序号。
 - `crates/yue-conformance/tests/frame_wire.rs`（2 个）：YFR1 硬编码头部偏移/长度与小端字段核对；叠加多项错误的包验证截断头→魔数→版本→格式→保留→配置→载荷长度→截断/尾随→CRC→`OutOfOrder` 的拒绝顺序，并验证合法包输出样本。
+- `crates/yue-conformance/tests/frame_config.rs`（2 个）：`FrameConfig::validate` 六类越界组合与六类公开字段非法配置拒绝、最大合法配置 PCM/IMA 往返；PCM/有损编码器错误长度与后端失败不污染输出/序号/后端状态，成功保留前缀、序号回绕与 `reset`。
+- `crates/yue-conformance/tests/frame_state.rs`（2 个）：YFR1/YLA1 解码坏 CRC/乱序/截短失败不改输出与期待序号，成功追加样本并推进/回绕，`conceal` 追加静音与序号推进，后端补偿失败不污染状态。

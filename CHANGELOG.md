@@ -32,6 +32,13 @@
 
 - YLA1 有损解码字节级证明（2026-12-18）：新增 `Yue.LossyDecode`（41 条）与 `crates/yue-conformance/tests/lossy_decode.rs`（2 个性质测试）；模型复用 `Yue.Wire.parseAndValidate`，证明 `imaPayloadBytes s = ceil(s/2)` 的零值/正值/奇偶/容量边界，容器错误优先包装为 `wire`（截断→魔数→版本→格式→保留→配置→长度截断/尾随→抽象 CRC），容器通过后 `OutOfOrder` 优先于载荷长度检查、随后 `WrongPayloadSize` 优先于成功，并给出成功时长度/魔数/版本/格式/保留/配置/CRC 等前置条件；Rust 测试锁定头部偏移、多错叠加优先级、序号错优先于 IMA 载荷长度错及合法解码后序号推进。另在 `fuzz` 的 `manifest` 目标加入 `ManifestSignature::parse`。共 **24 个模块、461 条定理**、**305 个 `#[test]`**（全仓 306 passed）。
 
+### 工程加固（续五）
+
+- 时间溢出修复与 `Yue.Time` 扩展（2026-12-18）：先以极端用例确认 `yue-time::Tempo::sample_at` 的 `i128` 中间乘法在超大 `bpm.num`/`bpm.den`/拍号下会误饱和到 `u64::MAX`（正确结果 `98_956_046_476_800`），新增回归测试后改为 `i128` 快速路径 + 溢出时 256 位精确分子/分母与单调二分上取整，仅真实结果超 `u64` 才饱和；`Yue.Time` 新增 11 条定理（共 18 条）建模任意 `(bar, beat, tick)` 的 `sampleAtTick`、单调/ceil 上下界、`sampleAtTickCapped` 与旧 `i128` 中间溢出见证。
+- 帧状态机与 CRC32 显式化（2026-12-18）：新增 `Yue.FrameState`（25 条）建模 YFR1/YLA1 解码、`conceal` 与编码适配层状态机——失败不改输出/待写字节与序号，成功序号严格 `+1` 并在 `u32::MAX` 后回绕到 0，`conceal` 追加静音并推进序号；新增 `crates/yue-conformance/tests/frame_state.rs`（2 个性质测试）。新增 `Yue.Crc32`（29 条）显式建模 IEEE 802.3 CRC32 递推，证明空串、`"123456789" → 0xCBF43926`、32 位状态界、状态可组合、按字节异或线性、任意非空字节表单比特翻转检出，并给出帧容器抽象 `crc head payload = crc32 (head ++ payload)` 桥接定理。
+- `FrameConfig` 与编码路径细化（2026-12-18）：新增 `Yue.FrameConfig`（15 条）证明 `validate` 的采样率/声道/每声道样本边界、合法配置总样本 ≤ 11520 与 PCM16 载荷 ≤ 23040 `< 2^32`，并锁定六类越界组合拒绝；新增 `crates/yue-conformance/tests/frame_config.rs`（2 个测试）覆盖边界校验、最大合法配置 PCM/IMA 往返、非法公开字段配置拒绝，以及 PCM/有损编码器失败无副作用、成功前缀保留、序号回绕与 `reset` 后端归位。
+- fuzz 与确定性冒烟扩展（2026-12-18）：新增 `voice`（语音池操作序列与容量/`active_ids_into` 不变量）、`graph`（图编译与两种重采样模式执行）与 `resample`（任意比率规划及小比率 `process_into`/`flush_into`/溢出查询）三个 fuzz 目标，语料扩至 9 目标 48 个文件，CI `fuzz-run` 覆盖全部目标；`parser_fuzz_smoke` 增加三类确定性驱动、全部新语料回归与 `ManifestSignature::parse` 随机文本覆盖；`bank_manifest.rs` 新增签名解析/验证/篡改与畸形文本回归测试。共 **27 个模块、541 条定理**、**311 个 `#[test]`**（全仓 312 passed，21 个一致性套件）。
+
 ### 安全
 
 - 安全审计修复（2026-12-18）：

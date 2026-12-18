@@ -150,7 +150,7 @@ Lean 模块 `proofs/Yue/Wire.lean`（96 条定理）：
 - `validatePacket_*_priority`（magic/version/format/reserved/config/truncated/trailing）、`validatePacket_bad_crc`、`validatePacket_ok_of_all`、`validatePacket_ok_iff`：完整校验顺序模型——头部字段 → 长度（溢出/截断/尾随）→ CRC，以及成功充要条件。
 - `parseAndValidate_short_truncated` / `parseAndValidate_isOk_iff`：`read_header` 长度预检先于所有字段校验；串联校验成功当且仅当头部解析与完整校验都成功。
 
-**没有证明**：完整 `u8` 数组布局与 Rust `Vec`/切片实现精化、`to_le_bytes`/`from_le_bytes` 逐位精化、CRC32 多项式与检错性质、Rust `parse_packet`/`decode_into` 的无副作用精化（校验顺序、错误变体、序号/IMA 载荷长度优先级与成功前置条件已有上述整数模型）、外部工厂实现、IMA 预测器/步长表的数值误差界、音频失真或 SNR、`i16` 饱和路径，以及任何 Opus 位流性质。
+**没有证明**：完整 `u8` 数组布局与 Rust `Vec`/切片实现精化、`to_le_bytes`/`from_le_bytes` 逐位精化、Rust `parse_packet`/`decode_into`/`encode_into` 的逐位实现精化（校验顺序、错误变体、CRC32 递推/检错、状态机失败无副作用、序号/IMA 载荷长度优先级与成功前置条件已由 `Yue.Wire`/`Yue.FrameWire`/`Yue.LossyDecode`/`Yue.Crc32`/`Yue.FrameState` 覆盖整数模型）、外部工厂实现、IMA 预测器/步长表的数值误差界、音频失真或 SNR、`i16` 饱和路径，以及任何 Opus 位流性质。
 
 ## 7. 测试覆盖
 
@@ -163,3 +163,4 @@ Lean 模块 `proofs/Yue/Wire.lean`（96 条定理）：
 - `crates/yue-conformance/tests/wire_fields.rs`（5 个）：1..=4 字节宽度大端/小端与反转往返；200 组随机字段串 LE/BE 编解码往返及截断/尾随拒绝；`encode_header` 26 字节与手写 `YLA1` 字段 LE 拼接逐字节一致并解析复核；300 组随机宽度/字节下小端与大端字段流仅当字节数等于宽度和时接受（截断/尾随均拒绝）；100 组随机 26 字节头逐长度 0..25 返回 `Truncated`、逐字段按文档偏移读取且尾随字节不影响头部解析。
 - `crates/yue-conformance/tests/lossy_decode.rs`（2 个）：硬编码头部偏移与 13 层多错叠加包校验（短头→魔数→版本→格式→保留→配置→截断→尾随→坏 CRC→`OutOfOrder` 优先于 IMA 载荷长度错→坏载荷长度→成功），以及 1..=2 声道 × 1..=32 样本的 `payload_bytes = ceil(sample_count/2)` 边界、奇数样本载荷向上取整、合法包成功前置条件与解码后 `OutOfOrder` 不污染输出/不推进序号。
 - `crates/yue-conformance/tests/external_backend.rs`（2 个，仅测试用 `Raw16LeBackend` 示例，不引第三方）：格式号 200 多帧往返与 `YLA1` 字段/序号/载荷检查；不支持配置拒绝与工厂返回不匹配 format/config 时 `ConfigMismatch`。
+- `crates/yue-conformance/tests/frame_state.rs`（2 个）与 `frame_config.rs`（2 个）：锁定 YLA1 解码/补偿状态机失败无副作用与序号回绕、后端失败不消耗状态、最大合法配置 IMA 往返与配置边界。

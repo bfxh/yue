@@ -105,6 +105,91 @@ impl Default for Tempo {
     }
 }
 
+/// 256 位无符号整数，仅用于 `sample_at` 的精确有理性计算。
+///
+/// 旧实现把 `units * 60 * bpm.den * sample_rate` 直接塞进 `i128`，即使最终
+/// 取整结果很小（例如 `ticks_per_beat` 与 `bpm.num` 约掉后能放进 `u64`），
+/// 中间乘积也可能超过 `i128` 而错误饱和。这里先构造精确的 256 位分子，
+/// 再用二分求最小的 `q` 使 `q * den >= num`，从而得到准确的上取整。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Wide256([u64; 4]);
+
+impl Wide256 {
+    fn from_u128(value: u128) -> Self {
+        Self([value as u64, (value >> 64) as u64, 0, 0])
+    }
+
+    fn mul_small(self, factor: u64) -> Option<Self> {
+        let mut limbs = [0u64; 4];
+        let mut carry = 0u128;
+        let mut i = 0;
+        while i < 4 {
+            let value = u128::from(self.0[i]) * u128::from(factor) + carry;
+            limbs[i] = value as u64;
+            carry = value >> 64;
+            i += 1;
+        }
+        if carry == 0 {
+            Some(Self(limbs))
+        } else {
+            None
+        }
+    }
+
+    fn mul_u64_u128(a: u64, b: u128) -> Self {
+        let a = u128::from(a);
+        let p0 = a * u128::from(b as u64);
+        let p1 = a * u128::from((b >> 64) as u64);
+        let limb0 = p0 as u64;
+        let mid = (p0 >> 64) + u128::from(p1 as u64);
+        let limb1 = mid as u64;
+        let high = (p1 >> 64) + (mid >> 64);
+        let limb2 = high as u64;
+        let limb3 = (high >> 64) as u64;
+        Self([limb0, limb1, limb2, limb3])
+    }
+
+    fn le(self, other: Self) -> bool {
+        let mut i = 3;
+        loop {
+            if self.0[i] != other.0[i] {
+                return self.0[i] < other.0[i];
+            }
+            if i == 0 {
+                return true;
+            }
+            i -= 1;
+        }
+    }
+}
+
+fn ceil_div_u256_capped(num: Wide256, den: u128) -> u64 {
+    if den == 0 {
+        return u64::MAX;
+    }
+    let max = u128::from(u64::MAX);
+    let mut lo = 0u128;
+    let mut hi = max;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let product = Wide256::mul_u64_u128(mid as u64, den);
+        if num.le(product) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    if lo > max {
+        return u64::MAX;
+    }
+    let product = Wide256::mul_u64_u128(lo as u64, den);
+    if num.le(product) {
+        lo as u64
+    } else {
+        u64::MAX
+    }
+}
+
 impl Tempo {
     /// 构造。
     #[must_use]
@@ -139,8 +224,9 @@ impl Tempo {
     /// 给定的 (小节, 拍, 分拍) 换算成样本位置：**向上取整**，
     /// 即返回第一个不早于该边界的样本，保证 ``bar_of_sample(sample_at(b)) == b``。
     ///
-    /// 退化输入（采样率/拍号/分拍/速度为 0 或非正）返回 0；`i128` 中间量溢出时
-    /// 饱和到 `u64::MAX`，不 panic。
+    /// 退化输入（采样率/拍号/分拍/速度为 0 或非正）返回 0；内部用 256 位无符号
+    /// 精确乘积计算，不会因 `ticks_per_beat` / `bpm` 的中间放大而误饱和；只有真实
+    /// 取整结果超出 `u64` 可表示范围时才饱和到 `u64::MAX`，不 panic。
     #[must_use]
     pub fn sample_at(&self, sample_rate: u32, bar: u64, beat: u32, tick: u32) -> u64 {
         if sample_rate == 0
@@ -152,24 +238,25 @@ impl Tempo {
             return 0;
         }
         let compute = || -> Option<u64> {
-            let bars = i128::from(bar)
-                .checked_mul(i128::from(self.beats_per_bar))?
-                .checked_add(i128::from(beat))?;
+            let bars = u128::from(bar)
+                .checked_mul(u128::from(self.beats_per_bar))?
+                .checked_add(u128::from(beat))?;
             let units = bars
-                .checked_mul(i128::from(self.ticks_per_beat))?
-                .checked_add(i128::from(tick))?;
-            let num = units
-                .checked_mul(60)?
-                .checked_mul(i128::from(self.bpm.den))?
-                .checked_mul(i128::from(sample_rate))?;
-            let den = i128::from(self.bpm.num).checked_mul(i128::from(self.ticks_per_beat))?;
-            if den <= 0 || num <= 0 {
+                .checked_mul(u128::from(self.ticks_per_beat))?
+                .checked_add(u128::from(tick))?;
+            if units == 0 {
                 return Some(0);
             }
-            let q = num / den;
-            let r = num % den;
-            let ceiled = if r > 0 { q.checked_add(1)? } else { q };
-            Some(u64::try_from(ceiled.max(0)).unwrap_or(u64::MAX))
+            let den = u128::from(self.ticks_per_beat)
+                .checked_mul(u128::from(u64::try_from(self.bpm.num).ok()?))?;
+            if den == 0 {
+                return Some(0);
+            }
+            let numerator = Wide256::from_u128(units)
+                .mul_small(60)?
+                .mul_small(u64::from(sample_rate))?
+                .mul_small(u64::try_from(self.bpm.den).ok()?)?;
+            Some(ceil_div_u256_capped(numerator, den))
         };
         compute().unwrap_or(u64::MAX)
     }
