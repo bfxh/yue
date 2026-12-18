@@ -14,7 +14,8 @@ use yue_codec::{read_wav, write_wav, Wav};
 use yue_core::UnknownReason;
 use yue_doctor::{diagnose, explain, Hop};
 use yue_resample::{
-    design_certificate, DesignCertificate, ResampleError, ResampleQuality, Resampler, MAX_HALF_LEN,
+    design_certificate, DesignCertificate, DesignSpec, ResampleError, ResampleQuality, Resampler,
+    StopbandSpec, MAX_AUDIT_GRID, MAX_HALF_LEN,
 };
 
 fn usage() -> ExitCode {
@@ -25,6 +26,7 @@ fn usage() -> ExitCode {
          yue info <file.wav>\n  \
          yue render <out.wav> [--rate N] [--freq HZ] [--secs S] [--amp A]\n  \
          yue resample <in.wav> <out.wav> --rate N [--quality draft|standard|high|ultra] [--half-len N]\n  \
+         yue design --up N --down N --pass CYC --ripple R [--complex R] [--stop CYC --stop-gain G] [--grid N]\n  \
          yue doctor\n  \
          yue store put <root> <file>\n  \
          yue store get <root> <hash> <out>\n  \
@@ -447,6 +449,152 @@ fn cmd_resample(input: &str, output: &str, args: &[String]) -> ExitCode {
             message.push_str(&describe_certificate(cert, wav.sample_rate));
         }
         Ok(message)
+    })();
+    match result {
+        Ok(message) => {
+            println!("{message}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("yue: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+const DESIGN_DEFAULT_GRID: usize = 128;
+
+fn parse_design_args(args: &[String]) -> Result<DesignSpec, String> {
+    let mut up = None;
+    let mut down = None;
+    let mut pass = None;
+    let mut ripple = None;
+    let mut complex = None;
+    let mut stop = None;
+    let mut stop_gain = None;
+    let mut grid = None;
+    let mut i = 0;
+    while i < args.len() {
+        let name = args[i].as_str();
+        if !matches!(
+            name,
+            "--up"
+                | "--down"
+                | "--pass"
+                | "--ripple"
+                | "--complex"
+                | "--stop"
+                | "--stop-gain"
+                | "--grid"
+        ) {
+            return Err(format!("unknown option: {name}"));
+        }
+        let value = args
+            .get(i + 1)
+            .ok_or_else(|| format!("missing value for {name}"))?;
+        match name {
+            "--up" => {
+                if up.is_some() {
+                    return Err("duplicate --up".to_string());
+                }
+                let parsed = value
+                    .parse::<u32>()
+                    .map_err(|_| "invalid --up".to_string())?;
+                if parsed == 0 {
+                    return Err("up must be greater than zero".to_string());
+                }
+                up = Some(parsed);
+            }
+            "--down" => {
+                if down.is_some() {
+                    return Err("duplicate --down".to_string());
+                }
+                let parsed = value
+                    .parse::<u32>()
+                    .map_err(|_| "invalid --down".to_string())?;
+                if parsed == 0 {
+                    return Err("down must be greater than zero".to_string());
+                }
+                down = Some(parsed);
+            }
+            "--pass" | "--ripple" | "--complex" | "--stop" | "--stop-gain" => {
+                let slot = match name {
+                    "--pass" => &mut pass,
+                    "--ripple" => &mut ripple,
+                    "--complex" => &mut complex,
+                    "--stop" => &mut stop,
+                    _ => &mut stop_gain,
+                };
+                if slot.is_some() {
+                    return Err(format!("duplicate {name}"));
+                }
+                let parsed = value
+                    .parse::<f64>()
+                    .map_err(|_| format!("invalid {name}"))?;
+                if !parsed.is_finite() {
+                    return Err(format!("{name} must be finite"));
+                }
+                *slot = Some(parsed);
+            }
+            "--grid" => {
+                if grid.is_some() {
+                    return Err("duplicate --grid".to_string());
+                }
+                let parsed = value
+                    .parse::<usize>()
+                    .map_err(|_| "invalid --grid".to_string())?;
+                if !(2..=MAX_AUDIT_GRID).contains(&parsed) {
+                    return Err(format!("grid must be in 2..={MAX_AUDIT_GRID}"));
+                }
+                grid = Some(parsed);
+            }
+            _ => unreachable!(),
+        }
+        i += 2;
+    }
+    let stopband = match (stop, stop_gain) {
+        (Some(cycles_per_sample), Some(max_gain)) => Some(StopbandSpec {
+            cycles_per_sample,
+            max_gain,
+        }),
+        (None, None) => None,
+        _ => return Err("use --stop and --stop-gain together".to_string()),
+    };
+    Ok(DesignSpec {
+        up: up.ok_or_else(|| "missing --up".to_string())?,
+        down: down.ok_or_else(|| "missing --down".to_string())?,
+        passband_cycles_per_sample: pass.ok_or_else(|| "missing --pass".to_string())?,
+        max_passband_ripple: ripple.ok_or_else(|| "missing --ripple".to_string())?,
+        max_passband_complex_error: complex,
+        stopband,
+        grid_points: grid.unwrap_or(DESIGN_DEFAULT_GRID),
+    })
+}
+
+fn cmd_design(args: &[String]) -> ExitCode {
+    let result = (|| -> Result<String, String> {
+        let spec = parse_design_args(args)?;
+        let choice = spec.design().map_err(|e| e.to_string())?;
+        let audit = choice.audit;
+        let certificate = audit.certificate.map_or("none", |cert| cert.name);
+        let stop_gain = audit
+            .stopband_max_gain
+            .map_or_else(|| "none".to_string(), |value| format!("{value:.6e}"));
+        let stop_db = audit
+            .stopband_rejection_db()
+            .map_or_else(|| "none".to_string(), |value| format!("{value:.2}"));
+        Ok(format!(
+            "design up={} down={} quality={} half_len={} taps={} work={} \
+             pass_ripple={:.6e} pass_complex={:.6e} stop_gain={stop_gain} stop_db={stop_db} certificate={certificate}",
+            audit.up,
+            audit.down,
+            choice.quality.as_str(),
+            audit.half_len,
+            audit.taps,
+            choice.work_samples,
+            audit.passband_max_ripple,
+            audit.passband_max_complex_error,
+        ))
     })();
     match result {
         Ok(message) => {
@@ -935,6 +1083,7 @@ fn main() -> ExitCode {
             (Some(input), Some(output)) => cmd_resample(input, output, &args[3..]),
             _ => usage(),
         },
+        Some("design") => cmd_design(&args[1..]),
         Some("doctor") => cmd_doctor(),
         Some("store") => cmd_store(&args[1..]),
         Some("remote") => cmd_remote(&args[1..]),

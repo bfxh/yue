@@ -187,6 +187,9 @@ impl ResampleQuality {
         }
     }
 
+    /// 全部质量档位，按抽头数从低到高排列。
+    pub const ALL: [Self; 4] = [Self::Draft, Self::Standard, Self::High, Self::Ultra];
+
     /// 解析档位名称（`draft` / `standard` / `high` / `ultra`，区分大小写）。
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
@@ -238,6 +241,220 @@ pub struct CertifiedStopband {
     pub high_cycles_per_sample: Rational,
     /// 该频带内频率响应幅度上界。
     pub amplitude_bound: Rational,
+}
+
+/// 数值频响审计允许的最大频率采样点数。
+pub const MAX_AUDIT_GRID: usize = 4096;
+
+/// 自动档位选择或数值频响审计的错误。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DesignError {
+    /// 重采样配置或系数表构造失败。
+    Resample(ResampleError),
+    /// 通带上界必须是 `(0, 0.5]` 周期/输入样本内的有限数。
+    InvalidPassband,
+    /// 阻带下界必须大于通带上界且不超过 `0.5` 周期/输入样本，并为有限数。
+    InvalidStopband,
+    /// 频率网格点数必须在 `2..=MAX_AUDIT_GRID`。
+    InvalidGrid,
+    /// 目标纹波、复误差或阻带上界必须是非负有限数。
+    InvalidTolerance,
+    /// 所有标准质量档位都未达到指定验收指标。
+    NoDesign,
+}
+
+impl From<ResampleError> for DesignError {
+    fn from(error: ResampleError) -> Self {
+        Self::Resample(error)
+    }
+}
+
+impl fmt::Display for DesignError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Resample(error) => write!(f, "resample error: {error}"),
+            Self::InvalidPassband => {
+                f.write_str("passband must be finite and in (0, 0.5] cycles/sample")
+            }
+            Self::InvalidStopband => {
+                f.write_str("stopband must be finite, greater than passband, and <= 0.5 cycles/sample")
+            }
+            Self::InvalidGrid => write!(f, "grid points must be in 2..={MAX_AUDIT_GRID}"),
+            Self::InvalidTolerance => {
+                f.write_str("target ripple, complex error and stopband gain must be non-negative finite numbers")
+            }
+            Self::NoDesign => f.write_str("no standard quality tier meets the requested limits"),
+        }
+    }
+}
+
+impl std::error::Error for DesignError {}
+
+/// 对给定多相 FIR 表做数值频响审计的结果。
+///
+/// 频带以**输入采样率**归一化（周期/输入样本）。通带和阻带由有限频率网格
+/// 采样评估，取所有相位中的最坏值；这是可重复的数值测量，不是连续频带的
+/// 形式证书。仅当比例、质量档位/抽头数与 [`design_certificate`] 精确匹配时，
+/// `certificate` 才附带 Lean 证明的解析界；数值测量不能替代该证书。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResponseAudit {
+    /// 约分后的输出/输入速率分子。
+    pub up: u32,
+    /// 约分后的输出/输入速率分母。
+    pub down: u32,
+    /// 单边抽头数。
+    pub half_len: usize,
+    /// 总抽头数 `2 * half_len + 1`。
+    pub taps: usize,
+    /// 通带采样上界（周期/输入样本）。
+    pub passband_cycles_per_sample: f64,
+    /// 阻带采样下界（周期/输入样本）；未请求阻带时为 `None`。
+    pub stopband_cycles_per_sample: Option<f64>,
+    /// 每个频带使用的采样点数（含两端）。
+    pub grid_points: usize,
+    /// 通带内所有相位、所有采样频点的最大幅度纹波 `max ||H|-1|`。
+    pub passband_max_ripple: f64,
+    /// 通带内所有相位、所有采样频点的最大复误差 `max |H-1|`。
+    /// 上采样时所有输出镜像的幅度都受此值控制（对相位误差取平均/三角不等式）。
+    pub passband_max_complex_error: f64,
+    /// 阻带内所有相位、所有采样频点的最大幅度增益 `max |H|`；未请求时为 `None`。
+    ///
+    /// 阻带仅对降采样（`up < down`）有实际混叠意义：输入高于输出 Nyquist 的
+    /// 频率会折叠回基带。上采样（`up >= down`）的输入 Nyquist 内全部是通带，
+    /// 镜像抑制由 [`Self::passband_max_complex_error`] 描述，不应把
+    /// `[stop, 0.5]` 当作目标为 0 的阻带。
+    pub stopband_max_gain: Option<f64>,
+    /// 精确匹配的已证明设计证书；未匹配时为 `None`。
+    pub certificate: Option<&'static DesignCertificate>,
+}
+
+impl ResponseAudit {
+    /// 阻带最小衰减（dB，正值表示抑制量）；未请求阻带时返回 `None`，
+    /// 阻带增益为 0 时返回无穷大。
+    #[must_use]
+    pub fn stopband_rejection_db(&self) -> Option<f64> {
+        self.stopband_max_gain.map(|gain| {
+            if gain == 0.0 {
+                f64::INFINITY
+            } else {
+                -20.0 * gain.log10()
+            }
+        })
+    }
+}
+
+/// 降采样阻带验收条件：输入频率从 `cycles_per_sample` 到 0.5 的频率响应
+/// 幅度不得超过 `max_gain`。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StopbandSpec {
+    /// 阻带下界（周期/输入样本），大于通带上界且 `<= 0.5`。
+    pub cycles_per_sample: f64,
+    /// 阻带内允许的最大幅度增益。
+    pub max_gain: f64,
+}
+
+/// 自动选择质量档位所用的验收规格。
+///
+/// 在当前窗函数 sinc 设计的四个标准档位中，挑选满足各项要求的抽头数最小档位。
+/// 通带/阻带以输入采样率归一化（周期/样本），网格采样评估是数值验收，
+/// 不构成形式化证明。上采样（`up >= down`）通常不设置 `stopband`，此时用
+/// `max_passband_ripple` 与可选的 `max_passband_complex_error` 约束通带和镜像；
+/// 降采样（`up < down`）可设置 `stopband` 约束混叠抑制。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DesignSpec {
+    /// 输出/输入速率分子（可未约分）。
+    pub up: u32,
+    /// 输出/输入速率分母（可未约分）。
+    pub down: u32,
+    /// 通带上界（周期/输入样本），`(0, 0.5]`。
+    pub passband_cycles_per_sample: f64,
+    /// 通带内允许的最大幅度纹波。
+    pub max_passband_ripple: f64,
+    /// 通带内允许的最大复误差；`None` 表示不约束。
+    pub max_passband_complex_error: Option<f64>,
+    /// 降采样的阻带验收条件；`None` 表示不约束阻带。
+    pub stopband: Option<StopbandSpec>,
+    /// 每个频带的采样点数（含两端），`2..=MAX_AUDIT_GRID`。
+    pub grid_points: usize,
+}
+
+/// 自动选择的档位与数值审计结果。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DesignChoice {
+    /// 选中的标准质量档位。
+    pub quality: ResampleQuality,
+    /// 该档位的数值频响审计。
+    pub audit: ResponseAudit,
+    /// 该档位系数表与环形历史缓冲合计占用的 `i32` 样本数。
+    pub work_samples: usize,
+}
+
+impl DesignSpec {
+    /// 按通带与可选阻带验收条件挑选最小标准档位。
+    ///
+    /// 档位只在 `Draft`/`Standard`/`High`/`Ultra` 中搜索；对达到
+    /// [`MAX_HALF_LEN`] 后抽头数相同的档位只评估一次（按较低档位报告）。
+    /// 评估使用 [`Resampler::audit`] 的有限网格数值测量，不是形式化证书。
+    ///
+    /// # Errors
+    ///
+    /// 比例、频带、网格点数、容差非法时返回对应的 [`DesignError`]；
+    /// 没有任何标准档位满足要求时返回 [`DesignError::NoDesign`]。
+    pub fn design(&self) -> Result<DesignChoice, DesignError> {
+        validate_passband(self.passband_cycles_per_sample)?;
+        validate_grid(self.grid_points)?;
+        validate_tolerance(self.max_passband_ripple)?;
+        if let Some(complex) = self.max_passband_complex_error {
+            validate_tolerance(complex)?;
+        }
+        if let Some(stopband) = self.stopband {
+            validate_stopband(self.passband_cycles_per_sample, stopband.cycles_per_sample)?;
+            validate_tolerance(stopband.max_gain)?;
+        }
+        let _ = Resampler::plan_default(self.up, self.down)?;
+        let mut candidates: Vec<(usize, ResampleQuality)> = Vec::new();
+        for quality in ResampleQuality::ALL {
+            let (_, _, half) = match Resampler::plan_quality(self.up, self.down, quality) {
+                Ok(plan) => plan,
+                Err(ResampleError::CoefficientsTooLarge { .. }) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            if !candidates.iter().any(|&(h, _)| h == half) {
+                candidates.push((half, quality));
+            }
+        }
+        candidates.sort_by_key(|&(half, _)| half);
+        for (_, quality) in candidates {
+            let resampler = match Resampler::with_quality(self.up, self.down, quality) {
+                Ok(resampler) => resampler,
+                Err(ResampleError::CoefficientsTooLarge { .. }) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let audit = resampler.audit(
+                self.passband_cycles_per_sample,
+                self.stopband.map(|stop| stop.cycles_per_sample),
+                self.grid_points,
+            )?;
+            let mut meets = audit.passband_max_ripple <= self.max_passband_ripple;
+            if let Some(limit) = self.max_passband_complex_error {
+                meets &= audit.passband_max_complex_error <= limit;
+            }
+            if let Some(stopband) = self.stopband {
+                meets &= audit
+                    .stopband_max_gain
+                    .is_some_and(|gain| gain <= stopband.max_gain);
+            }
+            if meets {
+                let work_samples = Resampler::quality_work_samples(self.up, self.down, quality)?;
+                return Ok(DesignChoice {
+                    quality,
+                    audit,
+                    work_samples,
+                });
+            }
+        }
+        Err(DesignError::NoDesign)
+    }
 }
 
 /// 与某个默认多相 FIR 设计精确对应的解析证书。
@@ -403,6 +620,34 @@ pub fn design_certificate(
     CERTIFIED_DESIGNS
         .iter()
         .find(|cert| cert.up == u && cert.down == d && cert.half_len == half_len)
+}
+
+fn validate_passband(passband: f64) -> Result<(), DesignError> {
+    if !passband.is_finite() || passband <= 0.0 || passband > 0.5 {
+        return Err(DesignError::InvalidPassband);
+    }
+    Ok(())
+}
+
+fn validate_stopband(passband: f64, stopband: f64) -> Result<(), DesignError> {
+    if !stopband.is_finite() || stopband <= passband || stopband > 0.5 {
+        return Err(DesignError::InvalidStopband);
+    }
+    Ok(())
+}
+
+fn validate_grid(grid_points: usize) -> Result<(), DesignError> {
+    if !(2..=MAX_AUDIT_GRID).contains(&grid_points) {
+        return Err(DesignError::InvalidGrid);
+    }
+    Ok(())
+}
+
+fn validate_tolerance(value: f64) -> Result<(), DesignError> {
+    if !value.is_finite() || value < 0.0 {
+        return Err(DesignError::InvalidTolerance);
+    }
+    Ok(())
 }
 
 /// 预计算系数的有理速率多相 FIR 重采样器。
@@ -638,6 +883,101 @@ impl Resampler {
     #[must_use]
     pub fn certificate(&self) -> Option<&'static DesignCertificate> {
         design_certificate(self.up, self.down, self.half)
+    }
+
+    fn band_metrics(&self, start: f64, end: f64, target: f64, grid_points: usize) -> (f64, f64) {
+        let inv_scale = 1.0 / f64::from(ONE);
+        let mut zpow = vec![(0.0f64, 0.0f64); self.taps];
+        let mut max_amp = 0.0f64;
+        let mut max_complex = 0.0f64;
+        let denom = (grid_points - 1) as f64;
+        for i in 0..grid_points {
+            let f = start + (end - start) * (i as f64) / denom;
+            let w = std::f64::consts::TAU * f;
+            let (sin_w, cos_w) = w.sin_cos();
+            let mut zr = 1.0f64;
+            let mut zi = 0.0f64;
+            for slot in &mut zpow {
+                *slot = (zr, zi);
+                let next_r = zr * cos_w - zi * sin_w;
+                let next_i = zr * sin_w + zi * cos_w;
+                zr = next_r;
+                zi = next_i;
+            }
+            let base_angle = -w * (self.half as f64);
+            for phase in 0..self.up as usize {
+                let base = phase * self.taps;
+                let row = &self.coeffs[base..base + self.taps];
+                let mut sum_re = 0.0f64;
+                let mut sum_im = 0.0f64;
+                for (j, &q) in row.iter().enumerate() {
+                    if q != 0 {
+                        let c = f64::from(q);
+                        sum_re += c * zpow[j].0;
+                        sum_im += c * zpow[j].1;
+                    }
+                }
+                let angle = base_angle - w * (phase as f64 / f64::from(self.up));
+                let (sin_p, cos_p) = angle.sin_cos();
+                let h_re = (sum_re * cos_p - sum_im * sin_p) * inv_scale;
+                let h_im = (sum_re * sin_p + sum_im * cos_p) * inv_scale;
+                let magnitude = h_re.hypot(h_im);
+                let amp_err = (magnitude - target).abs();
+                let complex_err = (h_re - target).hypot(h_im);
+                if amp_err > max_amp {
+                    max_amp = amp_err;
+                }
+                if complex_err > max_complex {
+                    max_complex = complex_err;
+                }
+            }
+        }
+        (max_amp, max_complex)
+    }
+
+    /// 对给定通带与可选阻带做数值频响审计（所有相位、有限网格最坏值）。
+    ///
+    /// 频带以输入采样率归一化（周期/输入样本）：通带为 `[0, passband]`，
+    /// 若给出 `stopband` 则阻带为 `[stopband, 0.5]`；各自包含 `grid_points`
+    /// 个等距频点（含两端）。通带评估相对目标 1 的幅度纹波与复误差，
+    /// 阻带评估相对目标 0 的幅度增益。阻带对降采样（`up < down`）的混叠抑制
+    /// 有意义；上采样没有输入域阻带，镜像幅度受通带复误差界控制。
+    /// 返回的数值来自当前整数表与浮点三角计算，用于设计筛选和对比；
+    /// 只有 [`ResponseAudit::certificate`] 为 `Some` 时才有 Lean 证明的连续频带界。
+    ///
+    /// # Errors
+    ///
+    /// 通带越界返回 [`DesignError::InvalidPassband`]；阻带越界或顺序错误返回
+    /// [`DesignError::InvalidStopband`]；`grid_points` 不在
+    /// `2..=MAX_AUDIT_GRID` 返回 [`DesignError::InvalidGrid`]。
+    pub fn audit(
+        &self,
+        passband_cycles_per_sample: f64,
+        stopband_cycles_per_sample: Option<f64>,
+        grid_points: usize,
+    ) -> Result<ResponseAudit, DesignError> {
+        validate_passband(passband_cycles_per_sample)?;
+        if let Some(stopband) = stopband_cycles_per_sample {
+            validate_stopband(passband_cycles_per_sample, stopband)?;
+        }
+        validate_grid(grid_points)?;
+        let (passband_max_ripple, passband_max_complex_error) =
+            self.band_metrics(0.0, passband_cycles_per_sample, 1.0, grid_points);
+        let stopband_max_gain = stopband_cycles_per_sample
+            .map(|stopband| self.band_metrics(stopband, 0.5, 0.0, grid_points).0);
+        Ok(ResponseAudit {
+            up: self.up,
+            down: self.down,
+            half_len: self.half,
+            taps: self.taps,
+            passband_cycles_per_sample,
+            stopband_cycles_per_sample,
+            grid_points,
+            passband_max_ripple,
+            passband_max_complex_error,
+            stopband_max_gain,
+            certificate: self.certificate(),
+        })
     }
 
     /// 因果前瞻的输入样本数（等于 `half_len`）。
@@ -1470,6 +1810,192 @@ mod tests {
         );
         assert_eq!(design_certificate(0, 48_000, 32), None);
         assert_eq!(design_certificate(44_100, 48_000, 16), None);
+    }
+
+    #[test]
+    fn audit_matches_certified_continuous_bounds() {
+        let r = Resampler::new(1, 2).unwrap();
+        let audit = r.audit(0.18, Some(0.35), 65).unwrap();
+        assert_eq!((audit.up, audit.down, audit.half_len), (1, 2, 32));
+        assert!(audit.certificate.is_some());
+        let bound = 1.0 / 3000.0;
+        assert!(
+            audit.passband_max_ripple <= bound + 1e-9,
+            "ripple {}",
+            audit.passband_max_ripple
+        );
+        assert!(
+            audit.passband_max_complex_error <= bound + 1e-9,
+            "complex {}",
+            audit.passband_max_complex_error
+        );
+        let stopband_gain = audit.stopband_max_gain.unwrap();
+        assert!(stopband_gain <= bound + 1e-9, "stop gain {stopband_gain}");
+        assert!(audit.stopband_rejection_db().unwrap() >= 60.0);
+
+        let down = Resampler::with_half_len(44_100, 48_000, 32).unwrap();
+        let audit = down.audit(3.0 / 8.0, Some(63.0 / 128.0), 65).unwrap();
+        assert_eq!((audit.up, audit.down, audit.half_len), (147, 160, 32));
+        assert!(audit.certificate.is_some());
+        assert!(audit.passband_max_ripple <= 1.0 / 3900.0 + 1e-9);
+        assert!(audit.passband_max_complex_error <= 1.0 / 80.0 + 1e-9);
+        assert!(audit.stopband_max_gain.unwrap() <= 1.0 / 100.0 + 1e-9);
+
+        let up = Resampler::new(48_000, 44_100).unwrap();
+        let audit = up.audit(5.0 / 12.0, None, 65).unwrap();
+        assert_eq!((audit.up, audit.down, audit.half_len), (160, 147, 16));
+        assert!(audit.certificate.is_some());
+        assert!(audit.passband_max_ripple <= 1.0 / 1100.0 + 1e-9);
+        assert!(audit.passband_max_complex_error <= 1.0 / 24.0 + 1e-9);
+        assert_eq!(audit.stopband_max_gain, None);
+        assert_eq!(audit.stopband_rejection_db(), None);
+    }
+
+    #[test]
+    fn audit_without_certificate_remains_available() {
+        let r = Resampler::with_quality(3, 2, ResampleQuality::High).unwrap();
+        let audit = r.audit(0.3, None, 33).unwrap();
+        assert_eq!((audit.up, audit.down), (3, 2));
+        assert_eq!(audit.half_len, 32);
+        assert_eq!(audit.certificate, None);
+        assert!(audit.passband_max_ripple.is_finite());
+        assert!(audit.passband_max_complex_error.is_finite());
+        assert_eq!(audit.stopband_max_gain, None);
+    }
+
+    #[test]
+    fn design_spec_chooses_smallest_quality_meeting_limits() {
+        let spec = DesignSpec {
+            up: 1,
+            down: 2,
+            passband_cycles_per_sample: 0.18,
+            max_passband_ripple: 1.0 / 3000.0,
+            max_passband_complex_error: Some(1.0 / 3000.0),
+            stopband: Some(StopbandSpec {
+                cycles_per_sample: 0.35,
+                max_gain: 1.0 / 3000.0,
+            }),
+            grid_points: 65,
+        };
+        let choice = spec.design().unwrap();
+        assert_eq!(choice.quality, ResampleQuality::Standard);
+        assert_eq!(choice.audit.half_len, 32);
+        assert!(choice.audit.certificate.is_some());
+        assert_eq!(
+            choice.work_samples,
+            Resampler::quality_work_samples(1, 2, ResampleQuality::Standard).unwrap()
+        );
+
+        let loose = DesignSpec {
+            up: 1,
+            down: 2,
+            passband_cycles_per_sample: 0.05,
+            max_passband_ripple: 0.05,
+            max_passband_complex_error: None,
+            stopband: Some(StopbandSpec {
+                cycles_per_sample: 0.45,
+                max_gain: 0.05,
+            }),
+            grid_points: 33,
+        };
+        assert_eq!(loose.design().unwrap().quality, ResampleQuality::Draft);
+
+        let impossible = DesignSpec {
+            max_passband_ripple: 1e-12,
+            max_passband_complex_error: Some(1e-12),
+            ..spec
+        };
+        assert_eq!(impossible.design(), Err(DesignError::NoDesign));
+
+        let upsample = DesignSpec {
+            up: 48_000,
+            down: 44_100,
+            passband_cycles_per_sample: 5.0 / 12.0,
+            max_passband_ripple: 1.0 / 1100.0,
+            max_passband_complex_error: Some(1.0 / 24.0),
+            stopband: None,
+            grid_points: 65,
+        };
+        let choice = upsample.design().unwrap();
+        assert_eq!(choice.quality, ResampleQuality::Standard);
+        assert_eq!(choice.audit.half_len, 16);
+        assert!(choice.audit.certificate.is_some());
+        assert_eq!(choice.audit.stopband_max_gain, None);
+    }
+
+    #[test]
+    fn audit_and_design_validate_arguments() {
+        let r = Resampler::new(1, 2).unwrap();
+        assert_eq!(r.audit(0.0, None, 33), Err(DesignError::InvalidPassband));
+        assert_eq!(
+            r.audit(f64::NAN, None, 33),
+            Err(DesignError::InvalidPassband)
+        );
+        assert_eq!(
+            r.audit(0.25, Some(0.25), 33),
+            Err(DesignError::InvalidStopband)
+        );
+        assert_eq!(
+            r.audit(0.25, Some(0.6), 33),
+            Err(DesignError::InvalidStopband)
+        );
+        assert_eq!(r.audit(0.2, None, 1), Err(DesignError::InvalidGrid));
+        assert_eq!(
+            r.audit(0.2, None, MAX_AUDIT_GRID + 1),
+            Err(DesignError::InvalidGrid)
+        );
+
+        let base = DesignSpec {
+            up: 1,
+            down: 2,
+            passband_cycles_per_sample: 0.1,
+            max_passband_ripple: 0.1,
+            max_passband_complex_error: None,
+            stopband: Some(StopbandSpec {
+                cycles_per_sample: 0.4,
+                max_gain: 0.1,
+            }),
+            grid_points: 17,
+        };
+        assert_eq!(
+            DesignSpec {
+                max_passband_ripple: -0.1,
+                ..base
+            }
+            .design(),
+            Err(DesignError::InvalidTolerance)
+        );
+        assert_eq!(
+            DesignSpec {
+                max_passband_complex_error: Some(f64::INFINITY),
+                ..base
+            }
+            .design(),
+            Err(DesignError::InvalidTolerance)
+        );
+        assert_eq!(
+            DesignSpec {
+                stopband: Some(StopbandSpec {
+                    cycles_per_sample: 0.4,
+                    max_gain: -0.1,
+                }),
+                ..base
+            }
+            .design(),
+            Err(DesignError::InvalidTolerance)
+        );
+        assert_eq!(
+            DesignSpec {
+                passband_cycles_per_sample: 0.5,
+                ..base
+            }
+            .design(),
+            Err(DesignError::InvalidStopband)
+        );
+        assert_eq!(
+            DesignSpec { up: 0, ..base }.design(),
+            Err(DesignError::Resample(ResampleError::ZeroRatio))
+        );
     }
 
     #[test]

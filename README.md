@@ -74,6 +74,8 @@ cargo fmt --all --check
 cargo run -p yue-cli -- render /tmp/tone.wav --rate 48000 --freq 440 --secs 1.0 --amp 0.5
 cargo run -p yue-cli -- resample /tmp/tone.wav /tmp/tone-24k.wav --rate 24000
 # 默认的 48k→44.1k / 44.1k→48k / 48k→24k 配置会额外打印 certified: 频带误差界
+# 任意比例：按通带纹波/复误差与降采样阻带指标自动挑质量档位（数值审计；已证配置会标出证书）
+cargo run -p yue-cli -- design --up 1 --down 2 --pass 0.18 --ripple 0.00034 --complex 0.00034 --stop 0.35 --stop-gain 0.00034
 cargo run -p yue-cli -- info /tmp/tone.wav
 cargo run -p yue-cli -- hash /tmp/tone.wav
 cargo run -p yue-cli -- doctor

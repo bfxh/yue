@@ -75,7 +75,7 @@
 
 ## 5. 测试覆盖
 
-`crates/yue-resample/src/lib.rs` 23 个单元测试：
+`crates/yue-resample/src/lib.rs` 27 个单元测试：
 
 - 比例校验/约分、`48000/44100 -> 160/147`、默认抽头与前瞻；
 - 各相位 Q31 系数和恰好为 `ONE`，零相位系数关于中心对称；
@@ -95,9 +95,12 @@
 - 在接近 `u64::MAX` 的常值前缀状态，最后有效抽头不回绕，下一未就绪中心不影响当前块；真正的计数溢出仍在预检时拒绝；
 - 四档质量缩放的抽头/工作集/输出总数与边界封顶、`Standard` 与 `new` 逐样本一致、档位名称解析与非法比例错误一致；
 - 证书查询对三套默认设计及任意约分输入的正确匹配、频带精确有理数与 Hz 换算、非匹配抽头返回 `None`；
-- 三套已证固定系数表的 FNV-1a 指纹冻结，系数生成器变化时强制提示同步复核证书。
+- 三套已证固定系数表的 FNV-1a 指纹冻结，系数生成器变化时强制提示同步复核证书；
+- 数值频响审计对三套已证设计取样并落在其连续频带界内（含通带/阻带、上采样无阻带）；
+- `DesignSpec` 在四档中选最小满足项（半带标准档、宽松草稿档、上采样复误差约束、无解）；
+- 审计/自动设计的通带、阻带、网格点、容差和非法比例错误分支。
 
-`crates/yue-cli/tests/cli.rs` 新增 5 个端到端测试：立体声 16→12 kHz 分块、质量档位与 `--half-len` 输出校验；
+`crates/yue-cli/tests/cli.rs` 新增 7 个端到端测试（含 2 个 `yue design` 测试）：立体声 16→12 kHz 分块、质量档位与 `--half-len` 输出校验；
 三套默认设计的证书报告与未证抽头省略；44.1→48 kHz 长输入 CLI 输出与库单块输出逐样本一致；
 非法参数、未知选项与超相位比例返回失败且不 panic。
 
@@ -228,3 +231,28 @@
   测试失败，必须重新运行 `research/resample-error-bound/verify.py` 并复核证书后才能更新指纹。
 - `yue resample` 在匹配证书时追加一行 `certified: ...` 报告（精确有理数界与按输入采样率换算的 Hz）；
   不匹配的档位/抽头不输出该行。证书只说明第 6 节所列线性频响误差界，不包含第 6 节“未证”范围。
+
+## 9. 数值频响审计与自动档位选择
+
+本节接口提供设计筛选与对比，**不是形式化证明**；形式证书仍只来自第 6 节三套固定表及第 8 节的精确匹配查询。
+
+- `Resampler::audit(passband, stopband: Option<f64>, grid_points)` 在每个频带取含两端的等距频点，
+  对全部相位计算去分数延迟后的频响 `H_p(ω)`：通带 `[0, passband]` 相对目标 1 报告最大幅度纹波
+  `passband_max_ripple` 与最大复误差 `passband_max_complex_error`；若给出阻带下界，则对
+  `[stopband, 0.5]` 相对目标 0 报告 `stopband_max_gain` 和 `stopband_rejection_db()`。频带均以输入采样率
+  归一化（周期/输入样本），默认误差类型为 `DesignError`（拦截非有限数、越界、网格点数超限）。
+- **方向语义**：阻带只对降采样（`up < down`）的混叠抑制有意义；上采样（`up >= down`）输入 Nyquist 内
+  全部是通带，镜像抑制由 `passband_max_complex_error` 控制（相位误差的相干/非相干上界），因此上采样
+  应使用 `stopband=None`，不要把 `[stop, 0.5]` 当成阻带目标 0。
+- `ResponseAudit` 在比例与 `half_len` 精确匹配时附带 `DesignCertificate`；未匹配的设计仍可审计，
+  但 `certificate` 为 `None`。
+- `DesignSpec`（`up`/`down`、通带上界、`max_passband_ripple`、可选 `max_passband_complex_error`、
+  可选 `StopbandSpec { cycles_per_sample, max_gain }`、`grid_points`）的 `design()` 在
+  `Draft`/`Standard`/`High`/`Ultra` 四档中按实际抽头数从小到大搜索，返回首个全部满足的
+  `DesignChoice`（含质量档位、数值审计、工作集样本数）；四档都不满足返回 `DesignError::NoDesign`。
+  这属于当前窗函数 sinc 设计族内的**自动档位选择**，不是任意滤波器综合器；采样网格上的数值满足
+  也不等于连续频带的数学证明。
+- CLI：`yue design --up N --down N --pass CYC --ripple R [--complex R] [--stop CYC --stop-gain G] [--grid N]`
+  （`--grid` 默认 128，范围 `2..=4096`；`--stop`/`--stop-gain` 必须成对；严格拒绝未知/重复/非有限参数）。
+  输出 `up/down/quality/half_len/taps/work/pass_ripple/pass_complex/stop_gain/stop_db/certificate`；
+  无阻带时 `stop_gain=none stop_db=none`。`yue resample` 的已证证书报告保持不变。

@@ -972,3 +972,134 @@ fn stub_response(
     }
     stream.flush()
 }
+
+#[test]
+fn design_cli_selects_quality_and_reports_certificate() {
+    let out = run(&[
+        "design",
+        "--up",
+        "1",
+        "--down",
+        "2",
+        "--pass",
+        "0.18",
+        "--ripple",
+        "0.00034",
+        "--complex",
+        "0.00034",
+        "--stop",
+        "0.35",
+        "--stop-gain",
+        "0.00034",
+        "--grid",
+        "65",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let printed = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        printed.contains("design up=1 down=2 quality=standard half_len=32"),
+        "{printed}"
+    );
+    assert!(printed.contains("certificate=1/2 halfband"), "{printed}");
+    assert!(printed.contains("stop_gain="), "{printed}");
+    assert!(printed.contains("stop_db="), "{printed}");
+}
+
+#[test]
+fn design_cli_reports_uncertified_and_rejects_bad_options() {
+    let out = run(&[
+        "design",
+        "--up",
+        "3",
+        "--down",
+        "2",
+        "--pass",
+        "0.05",
+        "--ripple",
+        "0.2",
+        "--complex",
+        "0.2",
+        "--grid",
+        "33",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let printed = String::from_utf8(out.stdout).unwrap();
+    assert!(printed.contains("quality=draft"), "{printed}");
+    assert!(printed.contains("stop_gain=none stop_db=none"), "{printed}");
+    assert!(printed.contains("certificate=none"), "{printed}");
+
+    let valid = [
+        "design", "--up", "1", "--down", "2", "--pass", "0.18", "--ripple", "0.001",
+    ];
+    let bad: Vec<Vec<&str>> = vec![
+        {
+            let mut v = valid.to_vec();
+            v.extend_from_slice(&["--bogus", "1"]);
+            v
+        },
+        {
+            let mut v = valid.to_vec();
+            v.extend_from_slice(&["--up", "2"]);
+            v
+        },
+        {
+            let mut v = valid.to_vec();
+            v.extend_from_slice(&["--pass", "nan"]);
+            v
+        },
+        {
+            let mut v = valid.to_vec();
+            v.extend_from_slice(&["--ripple", "-0.1"]);
+            v
+        },
+        {
+            let mut v = valid.to_vec();
+            v.extend_from_slice(&["--complex", "-0.1"]);
+            v
+        },
+        {
+            let mut v = valid.to_vec();
+            v.extend_from_slice(&["--grid", "1"]);
+            v
+        },
+        {
+            let mut v = valid.to_vec();
+            v.extend_from_slice(&["--stop", "0.35"]);
+            v
+        },
+        {
+            let mut v = valid.to_vec();
+            v.extend_from_slice(&["--stop", "0.18", "--stop-gain", "0.1"]);
+            v
+        },
+        {
+            let mut v = valid.to_vec();
+            v.extend_from_slice(&[
+                "--ripple",
+                "1e-12",
+                "--complex",
+                "1e-12",
+                "--stop",
+                "0.35",
+                "--stop-gain",
+                "1e-12",
+            ]);
+            v
+        },
+        {
+            let mut v = valid.to_vec();
+            v.extend_from_slice(&["--up", "0"]);
+            v
+        },
+    ];
+    for args in bad {
+        let out = run(&args);
+        assert_eq!(out.status.code(), Some(1), "args {args:?}: {out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(!stderr.contains("panicked"), "args {args:?}: {stderr}");
+    }
+    let out = run(&["design", "--up"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}

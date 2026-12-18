@@ -1,6 +1,9 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use yue_resample::{design_certificate, ResampleQuality, Resampler, MAX_HALF_LEN, MAX_PHASES};
+use yue_resample::{
+    design_certificate, DesignSpec, ResampleQuality, Resampler, StopbandSpec, MAX_HALF_LEN,
+    MAX_PHASES,
+};
 
 fuzz_target!(|data: &[u8]| {
     if data.len() < 8 {
@@ -50,6 +53,27 @@ fuzz_target!(|data: &[u8]| {
     if up < 512 {
         let quality = qualities[usize::from(data.get(9).copied().unwrap_or(0)) % qualities.len()];
         let _ = Resampler::with_quality(up, down, quality);
+    }
+    if up <= 8 && down <= 8 {
+        let _ = resampler.audit(0.1, None, 4);
+        let stopband = if up < down {
+            Some(StopbandSpec {
+                cycles_per_sample: 0.4,
+                max_gain: 0.5,
+            })
+        } else {
+            None
+        };
+        let spec = DesignSpec {
+            up,
+            down,
+            passband_cycles_per_sample: 0.1,
+            max_passband_ripple: 0.5,
+            max_passband_complex_error: Some(0.5),
+            stopband,
+            grid_points: 4,
+        };
+        let _ = spec.design();
     }
     let input_len = if up >= 512 { 4 } else { data.len().min(32) };
     let input: Vec<i32> = data
