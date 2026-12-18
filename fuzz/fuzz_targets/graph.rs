@@ -1,7 +1,8 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use yue_graph::{
-    compile_exec, compile_exec_with_resampling, ExecError, ExecNode, Executor, Rate, ResampleMode,
+    compile_exec, compile_exec_with_resampling, ExecError, ExecNode, Executor, Op, Rate,
+    ResampleMode,
 };
 
 fn rate_from(bits: u8) -> Rate {
@@ -20,7 +21,7 @@ fuzz_target!(|data: &[u8]| {
         let base = 1 + i * 4;
         let b = |k: usize| data.get(base + k).copied().unwrap_or(0);
         let rate = rate_from(b(0));
-        let kind = if i == 0 { 0 } else { b(1) % 3 };
+        let kind = if i == 0 { 0 } else { b(1) % 4 };
         let mut node = match kind {
             0 => ExecNode::source(format!("n{i}"), rate),
             1 => {
@@ -28,15 +29,26 @@ fuzz_target!(|data: &[u8]| {
                 let gain = i32::from(b(3) as i8) * 1024;
                 ExecNode::gain(format!("n{i}"), rate, input, gain)
             }
-            _ => {
+            2 => {
                 let fan_in = 1 + (b(2) as usize % i.min(3));
                 let inputs = (0..fan_in)
                     .map(|k| (usize::from(b(3)) + k * 7) % i)
                     .collect();
                 ExecNode::mix(format!("n{i}"), rate, inputs)
             }
+            _ => {
+                let input = b(2) as usize % i;
+                let len = [1usize, 3, 5, 7][usize::from(b(3) % 4)];
+                let taps = (0..len)
+                    .map(|k| {
+                        let v = i32::from(b(4 + k).wrapping_mul(37) as i8) * 4096;
+                        v.clamp(-(1 << 30), 1 << 30)
+                    })
+                    .collect();
+                ExecNode::fir(format!("n{i}"), rate, input, taps)
+            }
         };
-        if b(3) % 5 == 0 {
+        if b(3) % 5 == 0 && !matches!(node.op, Op::Fir) {
             node = node.with_latency(u32::from(b(3)) % 33);
         }
         nodes.push(node);

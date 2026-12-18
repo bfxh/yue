@@ -9,6 +9,7 @@
   - `Source`：外部输入源，`inputs` 必须为空；对应 `process_block` 的 `sources[slot]`，顺序等于 `compiled().source_nodes`（按节点下标升序）。
   - `Gain(i32)`：单输入，Q31 增益，必须在 `[-ONE, ONE]`。
   - `Mix`：多输入求和，输入数 1..=`MAX_VOICES`（64）。
+  - `Fir`：单输入因果 FIR 滤波，节点 `taps: Vec<i32>` 是 Q31 抽头 `h[0]..h[L-1]`（`y[n] = Σ h[k]·x[n-k]`），必须非空、奇数长度、`L <= MAX_FIR_TAPS`（257）且每个抽头在 `[-ONE, ONE]`；节点 `latency` 必须等于固有中心延迟 `K = (L - 1) / 2`（`ExecNode::fir` 自动设置，`with_latency` 改成其他值会在编译时报错）。非 `Fir` 节点不得携带非空 `taps`。
 - 图必须是有向无环图；`compile_exec(nodes, master)` / `compile_exec_with_resampling(nodes, master, mode)` 做校验、拓扑排序、延迟传播和 PDC 补齐。
 - **边重采样模式** `ResampleMode`：
   - `ZeroOrderHold`（默认，`compile_exec` / `Executor::prepare`）：确定性零阶保持，保持早期 M2 行为；
@@ -35,7 +36,7 @@ count = end - start
 
 ## 3. 延迟与 PDC
 
-- 节点的 `latency` 以**该节点自身采样率**的样本数计，执行器用每节点延迟线真实延迟输出（初值为 0）。
+- 节点的 `latency` 以**该节点自身采样率**的样本数计。对 `Source`/`Gain`/`Mix`，执行器用每节点延迟线真实延迟输出（初值为 0）；对 `Fir`，`latency` 是因果卷积的固有延迟 `K = (L-1)/2`：原始卷积输出 `y[n]` 已相对输入中心晚 `K` 个样本，运行期不再叠加第二段延迟线，但 `latency` 仍照常参与到达时刻与 PDC 计算。
 - 节点的 `arrival` 也以自身采样率样本数计：`Source` 的到达时刻就是它的 `latency`。
 - 输入到达目的节点 `i` 的换算（从源节点 `j`）：
 
@@ -109,7 +110,7 @@ pos = floor(k * dst.den * src.num / (dst.num * src.den))
   `1 <= max_base_block <= MAX_BASE_BLOCK`（`65_536`），否则返回 `ExecError::InvalidBlockSize`。
   `prepare_with_resampling` 完成编译并一次性分配：
   - 每节点工作缓冲区（上界 `ceil(max_base_block * num / den) + 1`）；
-  - 每节点延迟线（`latency` 个样本）；
+  - 每节点延迟线（`Source`/`Gain`/`Mix` 为 `latency` 个样本；`Fir` 为 0 个额外延迟样本，改为预分配 `L` 个抽头副本与 `L-1` 个样本历史环，均计入预算）；
   - 每条边的重采样暂存区与 PDC 延迟线（`pad` 个样本）；
   - `PolyphaseFir` 的每条异速率边：`Resampler`（系数表 `up * (2*half_len+1)` 与输入历史
     `2*half_len+1` 个 `i32`，由 `Resampler::default_work_samples` 在构造前计入预算）、`fresh`
@@ -126,19 +127,19 @@ pos = floor(k * dst.den * src.num / (dst.num * src.den))
   - `base_len <= max_base_block`；`sources.len()` 等于 Source 节点数；`out.len()` 至少为本次主节点输出样本数；源样本必须在 `[-ONE, ONE]`（只校验切片内存在的部分）。
   - 超出源切片长度按静音处理。
   - **先校验后写入**：上述错误在修改任何执行器状态之前返回；成功后 `base_pos += base_len`，并返回写入 `out` 的样本数。
-  - 热路径不做堆分配：输入暂存、重采样 `fresh`、`pending` 环形队列、混音贡献数组都使用预分配缓冲区或栈上固定数组；`Gain`/`Mix` 直接调用 `yue_mix::mix_into`（`id` 为输入槽位 `0,1,...`，严格递增）。
+  - 热路径不做堆分配：输入暂存、重采样 `fresh`、`pending` 环形队列、混音贡献数组与 `Fir` 节点历史环都使用预分配缓冲区或栈上固定数组；`Gain`/`Mix` 直接调用 `yue_mix::mix_into`（`id` 为输入槽位 `0,1,...`，严格递增）。`Fir` 节点对每条输入记录直接做 `i128` 抽头点积（`L <= 257`，界为 `257·ONE²`），加 `2^29` 后算术右移 30，再削波到 `[-ONE, ONE]`；历史缓冲按“最新在前”的逻辑顺序更新（实现为定长环形缓冲），单抽头 `[ONE]` 为恒等直通。
   - 主节点输出样本数随块变化（例如主节点速率为 `1/2` 时某些块可能是 0 个样本）；输出缓冲上界由 `Executor::max_output_block()` 给出。
   - FIR 模式没有额外的图结束 `flush` 接口；输出是在因果延迟线中延迟后的流，末尾不会补出依赖图时间范围之外未来输入的样本。
 
 ## 6. 错误
 
-`ExecError` 覆盖：`Empty`、`Cycle`、`BadInput`、`BadOutput`、`BadArity`、`GainOutOfRange`、`TooManyInputs`、`BadRate`、`LatencyOverflow`、`InvalidBlockSize`、`ResourceLimit { node, samples }`、`BlockTooLarge`、`SourceCount`、`OutputTooSmall`、`BufferOverflow`、`PositionOverflow`、`SourceOutOfRange`、`Mix`、`Resample { node, input, error }`、`ResampleUnderrun { node }`。`compile`/`compile_exec` 都拒绝超过 64 路扇入。
+`ExecError` 覆盖：`Empty`、`Cycle`、`BadInput`、`BadOutput`、`BadArity`、`GainOutOfRange`、`TooManyInputs`、`BadRate`、`LatencyOverflow`、`InvalidBlockSize`、`ResourceLimit { node, samples }`、`BlockTooLarge`、`SourceCount`、`OutputTooSmall`、`BufferOverflow`、`PositionOverflow`、`SourceOutOfRange`、`Mix`、`Resample { node, input, error }`、`ResampleUnderrun { node }`、`InvalidFirTaps { node }`、`FirTapOutOfRange { node }`、`FirLatencyMismatch { node, expected, got }`。`compile`/`compile_exec` 都拒绝超过 64 路扇入；`Fir` 抽头形状/范围/固有延迟校验排在拓扑排序与 PDC 计算之前。
 
 ## 7. 测试与证明边界
 
-- Rust：`crates/yue-graph/src/exec.rs` 单测覆盖 PDC 补齐、跨速率延迟取整、跨块重采样、分块一致性、增益/混音数值对拍、错误预检不推进状态、短源静音补齐、超大 `max_base_block`/速率/延迟/节点数触发 `InvalidBlockSize`/`ResourceLimit`；FIR 模式另覆盖延迟/PDC 补齐、单边结果与独立 `Resampler + delayDst` 逐样本对拍、整块与逐块执行一致、同速率边直通、比例超限拒绝、FIR 并行路径 PDC 对齐、最大 2048 相位上采样，以及大量 FIR 边时重采样器系数表计入预算并触发 `ResourceLimit`（`fir_resampler_coefficients_are_charged_to_work_budget`）。
-  `crates/yue-conformance/tests/graph_executor.rs` 用固定种子随机 DAG（单速率、多速率 ZOH、多速率 FIR 各 40 组）验证不同分块方式输出逐样本一致。
+- Rust：`crates/yue-graph/src/exec.rs` 单测覆盖 PDC 补齐、跨速率延迟取整、跨块重采样、分块一致性、增益/混音数值对拍、错误预检不推进状态、短源静音补齐、超大 `max_base_block`/速率/延迟/节点数触发 `InvalidBlockSize`/`ResourceLimit`；FIR 模式另覆盖延迟/PDC 补齐、单边结果与独立 `Resampler + delayDst` 逐样本对拍、整块与逐块执行一致、同速率边直通、比例超限拒绝、FIR 并行路径 PDC 对齐、最大 2048 相位上采样，以及大量 FIR 边时重采样器系数表计入预算并触发 `ResourceLimit`（`fir_resampler_coefficients_are_charged_to_work_budget`）。`Fir` 节点单测覆盖抽头形状/范围/固有延迟校验与错误变体、与独立直接卷积参考逐样本对拍、`[ONE]` 单抽头恒等、固有延迟进入 PDC 且不双倍延迟、跨空块分块一致性、多相 FIR 重采样边后接 FIR 节点的分块一致性（`fir_node_*`）。
+  `crates/yue-conformance/tests/graph_executor.rs` 用固定种子随机 DAG（单速率、多速率 ZOH、多速率 FIR 各 40 组，含 `Fir` 节点的多速率 ZOH/PolyphaseFir 混合 DAG 30 组）验证不同分块方式输出逐样本一致；`fuzz/fuzz_targets/graph.rs` 也随机生成 1/3/5/7 抽头 `Fir` 节点执行。
 - Rust（续）：`crates/yue-conformance/tests/graph_latency.rs`（4 个测试）用独立 DFS 判环与记忆化最长路 oracle 对拍任意节点下标排列的随机 DAG 及任意随机有环/无环图，核对 `Compile` 的 `order`/`pad`/`arrival`/`total` 与 `GraphError::Cycle`。
-- Lean：`proofs/Yue/Graph.lean` 证明 PDC 补齐与块划分望远镜恒等式；`proofs/Yue/GraphTopo.lean` 证明拓扑序存在性（`range_is_topo`）、无环可达（`topo_no_cycle`）、最长路径取得（`arrival_attained`）、`padFor` 对齐与汇点总延迟取得（`totalLatency_attained`）；`proofs/Yue/Resample.lean` 的 `ceilDivR_add_ge`/`outCount_latency_gap` 与 `Yue.ResampleFir` 的调度模型覆盖 FIR 边输出充足性与分块/flush 状态。
-- **未证明**：图执行器内存实现的精化（延迟线、`pending` 环形缓冲容量界、跨块 `last` 采样、预分配边界、`u64`/`u128` 溢出、FIR 流式状态机与 Rust 逐位精化）；整个执行图含重采样边的频响、失真与延迟误差界；真实实时回调时序与性能。
+- Lean：`proofs/Yue/Graph.lean` 证明 PDC 补齐与块划分望远镜恒等式；`proofs/Yue/GraphTopo.lean` 证明拓扑序存在性（`range_is_topo`）、无环可达（`topo_no_cycle`）、最长路径取得（`arrival_attained`）、`padFor` 对齐与汇点总延迟取得（`totalLatency_attained`）；`proofs/Yue/GraphFir.lean`（16 条）建模输入输出、历史与流式 `graphFirPush`/`graphFirRun`，证明合法抽头下点积与四舍五入偏移不溢出 `i128`、输出 `[-ONE, ONE]`/`i32` 界、历史长度保持、输出个数等于输入个数、任意输出有界、逐块拼接（`graphFirRun_append`）、单抽头恒等与直流不动点；`proofs/Yue/Resample.lean` 的 `ceilDivR_add_ge`/`outCount_latency_gap` 与 `Yue.ResampleFir` 的调度模型覆盖 FIR 边输出充足性与分块/flush 状态。
+- **未证明**：图执行器内存实现的精化（延迟线、`pending` 环形缓冲容量界、跨块 `last` 采样、预分配边界、`u64`/`u128` 溢出、`Fir` 节点环形索引实现与 Rust 逐位精化）；整个执行图含重采样边的频响、失真与延迟误差界；真实实时回调时序与性能。
 - [独立 FIR 研究工程](../../research/resample-error-bound/) 的频带、定宽及流式定理只针对独立重采样器模型，不包含图上的混合、链路累计误差或 PDC 队列。

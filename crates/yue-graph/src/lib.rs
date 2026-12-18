@@ -12,7 +12,7 @@ pub mod exec;
 
 pub use exec::{
     compile_exec, compile_exec_with_resampling, ExecCompiled, ExecError, ExecNode, Executor, Op,
-    Rate, ResampleMode, MAX_BASE_BLOCK, MAX_WORK_SAMPLES,
+    Rate, ResampleMode, MAX_BASE_BLOCK, MAX_FIR_TAPS, MAX_WORK_SAMPLES,
 };
 
 use std::collections::VecDeque;

@@ -24,6 +24,8 @@ use yue_resample::{ResampleError, Resampler};
 pub const MAX_BASE_BLOCK: usize = 65_536;
 /// 整张图预分配工作缓冲、延迟线与重采样暂存的总样本数上限（64 MiB，i32）。
 pub const MAX_WORK_SAMPLES: usize = 16_777_216;
+/// FIR 滤波节点的最大抽头数（与 `yue-resample` 的 257 抽头上界一致）。
+pub const MAX_FIR_TAPS: usize = 257;
 
 /// 相对图基准采样率的有理速率：`num / den` 个节点样本对应 1 个基准样本。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -89,6 +91,9 @@ pub enum Op {
     Gain(i32),
     /// 多输入求和节点；输入数 1..=[`MAX_VOICES`]。
     Mix,
+    /// 单输入因果 FIR 节点；抽头存放在 [`ExecNode::taps`]，Q31 必须在 `[-ONE, ONE]`。
+    /// 长度必须为奇数且不超过 [`MAX_FIR_TAPS`]；固有延迟为 `(len - 1) / 2` 个节点样本。
+    Fir,
 }
 
 /// 执行图节点定义。
@@ -104,6 +109,9 @@ pub struct ExecNode {
     pub inputs: Vec<usize>,
     /// 节点算子。
     pub op: Op,
+    /// 仅 `Op::Fir` 使用：Q31 抽头 `h[0]..h[L-1]`，满足
+    /// `y[n] = Σ h[k] · x[n-k]`；其他算子必须为空。
+    pub taps: Vec<i32>,
 }
 
 impl ExecNode {
@@ -116,6 +124,7 @@ impl ExecNode {
             latency: 0,
             inputs: Vec::new(),
             op: Op::Source,
+            taps: Vec::new(),
         }
     }
 
@@ -128,6 +137,7 @@ impl ExecNode {
             latency: 0,
             inputs: vec![input],
             op: Op::Gain(gain),
+            taps: Vec::new(),
         }
     }
 
@@ -140,6 +150,29 @@ impl ExecNode {
             latency: 0,
             inputs,
             op: Op::Mix,
+            taps: Vec::new(),
+        }
+    }
+
+    /// 创建一个单输入因果 FIR 节点。
+    ///
+    /// `taps` 是 Q31 抽头（`y[n] = Σ taps[k] · x[n-k]`），必须非空、奇数长度且
+    /// 不超过 [`MAX_FIR_TAPS`]，每个值在 `[-ONE, ONE]`。节点固有延迟自动设为
+    /// `(taps.len() - 1) / 2`（中心抽头位置），编译时若被 [`Self::with_latency`]
+    /// 改成别的值会返回 [`ExecError::FirLatencyMismatch`]。
+    #[must_use]
+    pub fn fir(name: impl Into<String>, rate: Rate, input: usize, taps: Vec<i32>) -> Self {
+        let latency = taps
+            .len()
+            .checked_sub(1)
+            .map_or(0, |n| u32::try_from(n / 2).unwrap_or(u32::MAX));
+        Self {
+            name: name.into(),
+            rate,
+            latency,
+            inputs: vec![input],
+            op: Op::Fir,
+            taps,
         }
     }
 
@@ -257,6 +290,25 @@ pub enum ExecError {
         /// 目的节点（原始下标）。
         node: usize,
     },
+    /// FIR 节点抽头不合法：空、偶数长度、超过 [`MAX_FIR_TAPS`]，或非 FIR 节点携带抽头。
+    InvalidFirTaps {
+        /// 出错节点（原始下标）。
+        node: usize,
+    },
+    /// FIR 节点抽头不在 `[-ONE, ONE]`。
+    FirTapOutOfRange {
+        /// 出错节点（原始下标）。
+        node: usize,
+    },
+    /// FIR 节点延迟与固有中心延迟 `(len - 1) / 2` 不一致。
+    FirLatencyMismatch {
+        /// 出错节点（原始下标）。
+        node: usize,
+        /// 期望延迟。
+        expected: u32,
+        /// 实际设置的延迟。
+        got: u32,
+    },
 }
 
 impl fmt::Display for ExecError {
@@ -301,6 +353,20 @@ impl fmt::Display for ExecError {
             Self::ResampleUnderrun { node } => {
                 write!(f, "node {node} FIR resampler underrun")
             }
+            Self::InvalidFirTaps { node } => {
+                write!(f, "node {node} has invalid FIR taps")
+            }
+            Self::FirTapOutOfRange { node } => {
+                write!(f, "node {node} FIR tap outside [-ONE, ONE]")
+            }
+            Self::FirLatencyMismatch {
+                node,
+                expected,
+                got,
+            } => write!(
+                f,
+                "node {node} FIR latency {got} does not match inherent latency {expected}"
+            ),
         }
     }
 }
@@ -412,6 +478,9 @@ pub fn compile_exec_with_resampling(
                 return Err(ExecError::BadInput { node: i, input: j });
             }
         }
+        if !matches!(node.op, Op::Fir) && !node.taps.is_empty() {
+            return Err(ExecError::InvalidFirTaps { node: i });
+        }
         match node.op {
             Op::Source => {
                 if !node.inputs.is_empty() {
@@ -434,6 +503,26 @@ pub fn compile_exec_with_resampling(
                     return Err(ExecError::TooManyInputs {
                         node: i,
                         count: node.inputs.len(),
+                    });
+                }
+            }
+            Op::Fir => {
+                if node.inputs.len() != 1 {
+                    return Err(ExecError::BadArity { node: i });
+                }
+                let len = node.taps.len();
+                if len == 0 || len % 2 == 0 || len > MAX_FIR_TAPS {
+                    return Err(ExecError::InvalidFirTaps { node: i });
+                }
+                if node.taps.iter().any(|&t| !(-ONE..=ONE).contains(&t)) {
+                    return Err(ExecError::FirTapOutOfRange { node: i });
+                }
+                let expected = ((len - 1) / 2) as u32;
+                if node.latency != expected {
+                    return Err(ExecError::FirLatencyMismatch {
+                        node: i,
+                        expected,
+                        got: node.latency,
                     });
                 }
             }
@@ -610,11 +699,46 @@ struct FirEdge {
     delay_dst: u64,
 }
 
+struct FirNodeState {
+    history: Vec<i32>,
+    head: usize,
+}
+
+/// 一个 FIR 输出样本：Q31 点积、四舍五入右移 30、出口削波到 `[-ONE, ONE]`。
+///
+/// `history` 长度为 `taps.len() - 1`，`head` 指向最近一次写入的输入；
+/// `taps.len() == 1` 时 `history` 为空且不更新历史。
+fn fir_step(taps: &[i32], history: &mut [i32], head: &mut usize, x: i32) -> i32 {
+    debug_assert_eq!(history.len() + 1, taps.len());
+    let mut acc = i128::from(taps[0]) * i128::from(x);
+    let cap = history.len();
+    if cap > 0 {
+        for (k, &tap) in taps.iter().enumerate().skip(1) {
+            let offset = k - 1;
+            let idx = if *head >= offset {
+                *head - offset
+            } else {
+                *head + cap - offset
+            };
+            acc += i128::from(tap) * i128::from(history[idx]);
+        }
+        *head += 1;
+        if *head == cap {
+            *head = 0;
+        }
+        history[*head] = x;
+    }
+    let rounded = (acc + (1i128 << 29)) >> 30;
+    rounded.clamp(-i128::from(ONE), i128::from(ONE)) as i32
+}
+
 /// 预分配好的多速率图执行器。
 pub struct Executor {
     compiled: ExecCompiled,
     rates: Vec<Rate>,
     ops: Vec<Op>,
+    fir_taps: Vec<Vec<i32>>,
+    fir_state: Vec<FirNodeState>,
     orig: Vec<usize>,
     rank_of_node: Vec<usize>,
     inputs_rank: Vec<Vec<usize>>,
@@ -728,6 +852,25 @@ impl Executor {
             source_slot[rank_of_node[orig_i]] = slot;
         }
         let mut total_work = 0usize;
+        let fir_taps: Vec<Vec<i32>> = order.iter().map(|&i| nodes[i].taps.clone()).collect();
+        let mut fir_state = Vec::with_capacity(n);
+        for (rank, &orig_i) in order.iter().enumerate() {
+            if matches!(nodes[orig_i].op, Op::Fir) {
+                let tap_len = fir_taps[rank].len();
+                charge_work(&mut total_work, tap_len, orig_i)?;
+                let hist_len = tap_len - 1;
+                charge_work(&mut total_work, hist_len, orig_i)?;
+                fir_state.push(FirNodeState {
+                    history: vec![0; hist_len],
+                    head: 0,
+                });
+            } else {
+                fir_state.push(FirNodeState {
+                    history: Vec::new(),
+                    head: 0,
+                });
+            }
+        }
         let mut buffers = Vec::with_capacity(n);
         for (rank, &r) in rates.iter().enumerate() {
             let cap = max_block_len(r, max_base_block).ok_or(ExecError::InvalidBlockSize)?;
@@ -736,8 +879,14 @@ impl Executor {
         }
         let mut node_delay = Vec::with_capacity(n);
         for &orig_i in &order {
-            let d = usize::try_from(nodes[orig_i].latency)
-                .map_err(|_| ExecError::LatencyOverflow { node: orig_i })?;
+            // FIR 节点的延迟已由因果卷积本身实现（原始输出相对输入中心晚 half 个样本），
+            // 不再叠加额外延迟线；其余节点用延迟线实现声明的 latency。
+            let d = if matches!(nodes[orig_i].op, Op::Fir) {
+                0
+            } else {
+                usize::try_from(nodes[orig_i].latency)
+                    .map_err(|_| ExecError::LatencyOverflow { node: orig_i })?
+            };
             charge_work(&mut total_work, d, orig_i)?;
             node_delay.push(DelayLine::new(d));
         }
@@ -809,6 +958,8 @@ impl Executor {
             compiled,
             rates,
             ops,
+            fir_taps,
+            fir_state,
             orig,
             rank_of_node,
             inputs_rank,
@@ -938,6 +1089,8 @@ impl Executor {
         let Self {
             rates,
             ops,
+            fir_taps,
+            fir_state,
             orig,
             inputs_rank,
             source_slot,
@@ -973,7 +1126,7 @@ impl Executor {
                         pending[r] = Some(out_buf[len - 1]);
                     }
                 }
-                Op::Gain(_) | Op::Mix => {
+                Op::Gain(_) | Op::Mix | Op::Fir => {
                     let (prev_buffers, rest) = buffers.split_at_mut(r);
                     let out_buf = &mut rest[0][..len];
                     let gain = match op {
@@ -1070,27 +1223,41 @@ impl Executor {
                             }
                         }
                     }
-                    let mut contribs = [Contribution {
-                        id: 0,
-                        gain: 0,
-                        samples: &[],
-                    }; MAX_VOICES];
-                    for (k, slot) in contribs.iter_mut().enumerate().take(input_count) {
-                        *slot = Contribution {
-                            id: u32::try_from(k).map_err(|_| ExecError::PositionOverflow)?,
-                            gain,
-                            samples: &edges[r][k].scratch[..len],
-                        };
-                    }
-                    mix_into(&contribs[..input_count], out_buf).map_err(|error| {
-                        ExecError::Mix {
-                            node: orig[r],
-                            error,
+                    if matches!(op, Op::Fir) {
+                        let taps = &fir_taps[r];
+                        let state = &mut fir_state[r];
+                        for (slot_out, &sample) in
+                            out_buf.iter_mut().zip(&edges[r][0].scratch[..len])
+                        {
+                            *slot_out = fir_step(taps, &mut state.history, &mut state.head, sample);
                         }
-                    })?;
-                    let delay = &mut node_delay[r];
-                    for x in out_buf.iter_mut() {
-                        *x = delay.push(*x);
+                        let delay = &mut node_delay[r];
+                        for x in out_buf.iter_mut() {
+                            *x = delay.push(*x);
+                        }
+                    } else {
+                        let mut contribs = [Contribution {
+                            id: 0,
+                            gain: 0,
+                            samples: &[],
+                        }; MAX_VOICES];
+                        for (k, slot) in contribs.iter_mut().enumerate().take(input_count) {
+                            *slot = Contribution {
+                                id: u32::try_from(k).map_err(|_| ExecError::PositionOverflow)?,
+                                gain,
+                                samples: &edges[r][k].scratch[..len],
+                            };
+                        }
+                        mix_into(&contribs[..input_count], out_buf).map_err(|error| {
+                            ExecError::Mix {
+                                node: orig[r],
+                                error,
+                            }
+                        })?;
+                        let delay = &mut node_delay[r];
+                        for x in out_buf.iter_mut() {
+                            *x = delay.push(*x);
+                        }
                     }
                     if len > 0 {
                         pending[r] = Some(out_buf[len - 1]);
@@ -1661,5 +1828,180 @@ mod tests {
             let expect = (2i64 * i64::from(b)).clamp(i64::from(-ONE), i64::from(ONE)) as i32;
             assert_eq!(*a, expect);
         }
+    }
+
+    fn direct_fir(taps: &[i32], xs: &[i32]) -> Vec<i32> {
+        let mut out = Vec::with_capacity(xs.len());
+        for n in 0..xs.len() {
+            let mut acc = 0i128;
+            for (k, &tap) in taps.iter().enumerate() {
+                if k <= n {
+                    acc += i128::from(tap) * i128::from(xs[n - k]);
+                }
+            }
+            let rounded = (acc + (1i128 << 29)) >> 30;
+            out.push(rounded.clamp(-i128::from(ONE), i128::from(ONE)) as i32);
+        }
+        out
+    }
+
+    #[test]
+    fn fir_node_validates_taps_and_inherent_latency() {
+        let src = ExecNode::source("s", base());
+        for taps in [vec![], vec![ONE, 0], vec![0; MAX_FIR_TAPS + 2]] {
+            let node = ExecNode::fir("f", base(), 0, taps);
+            assert_eq!(
+                compile_exec(&[src.clone(), node], 1),
+                Err(ExecError::InvalidFirTaps { node: 1 })
+            );
+        }
+        let bad_tap = ExecNode::fir("f", base(), 0, vec![0, ONE + 1, 0]);
+        assert_eq!(
+            compile_exec(&[src.clone(), bad_tap], 1),
+            Err(ExecError::FirTapOutOfRange { node: 1 })
+        );
+        let wrong_latency = ExecNode::fir("f", base(), 0, vec![0, ONE, 0]).with_latency(0);
+        assert_eq!(
+            compile_exec(&[src.clone(), wrong_latency], 1),
+            Err(ExecError::FirLatencyMismatch {
+                node: 1,
+                expected: 1,
+                got: 0
+            })
+        );
+        let mut stray = src.clone();
+        stray.taps = vec![ONE];
+        assert_eq!(
+            compile_exec(&[stray], 0),
+            Err(ExecError::InvalidFirTaps { node: 0 })
+        );
+        let one_tap = ExecNode::fir("f", base(), 0, vec![ONE]);
+        assert_eq!(one_tap.latency, 0);
+        assert!(compile_exec(&[src.clone(), one_tap], 1).is_ok());
+        let max_taps = ExecNode::fir("f", base(), 0, vec![0; MAX_FIR_TAPS]);
+        assert_eq!(max_taps.latency, 128);
+        assert!(compile_exec(&[src, max_taps], 1).is_ok());
+    }
+
+    #[test]
+    fn fir_node_matches_direct_convolution_and_inherent_delay() {
+        let taps = vec![ONE / 8, ONE / 4, ONE / 4, ONE / 4, ONE / 8];
+        let xs: Vec<i32> = (0..37).map(|i| ((i * 97) % 801) - 400).collect();
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::fir("f", base(), 0, taps.clone()),
+        ];
+        let compiled = compile_exec(&nodes, 1).unwrap();
+        assert_eq!(compiled.arrival, vec![0, 2]);
+        assert_eq!(compiled.total_latency_base, 2);
+        assert_eq!(compiled.pad[1], vec![0]);
+        let mut ex = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(xs.len(), &[&xs], &mut out).unwrap();
+        assert_eq!(&out[..n], &direct_fir(&taps, &xs)[..]);
+
+        // 1-tap FIR 是零延迟 Q31 增益（四舍五入 + 削波）。
+        let one = vec![
+            ExecNode::source("s", base()),
+            ExecNode::fir("f", base(), 0, vec![ONE]),
+        ];
+        let mut ex = Executor::prepare(&one, 1, 4).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex
+            .process_block(4, &[&[10, -20, 30, -40]], &mut out)
+            .unwrap();
+        assert_eq!(&out[..n], &[10, -20, 30, -40]);
+    }
+
+    #[test]
+    fn fir_node_inherent_latency_enters_pdc_without_double_delay() {
+        // 5-tap centered identity (center tap at k=2): y[n] = x[n-2].
+        let taps = vec![0, 0, ONE, 0, 0];
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::gain("dry", base(), 0, ONE),
+            ExecNode::fir("delayed", base(), 0, taps),
+            ExecNode::mix("bus", base(), vec![1, 2]),
+        ];
+        let compiled = compile_exec(&nodes, 3).unwrap();
+        assert_eq!(compiled.arrival, vec![0, 0, 2, 2]);
+        assert_eq!(compiled.pad[3], vec![2, 0]);
+        assert_eq!(compiled.total_latency_base, 2);
+        let mut ex = Executor::prepare(&nodes, 3, 6).unwrap();
+        let s = [100, 200, 300, 400, 500, 600];
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(6, &[&s], &mut out).unwrap();
+        // dry path is padded by 2, FIR path is already delayed 2 by convolution; no extra delay.
+        assert_eq!(&out[..n], &[0, 0, 200, 400, 600, 800]);
+    }
+
+    #[test]
+    fn fir_node_chunking_matches_whole_block_across_empty_chunks() {
+        let taps = vec![
+            ONE / 16,
+            -ONE / 8,
+            ONE / 4,
+            ONE / 2,
+            ONE / 4,
+            -ONE / 8,
+            ONE / 16,
+        ];
+        let xs: Vec<i32> = (0..89).map(|i| ((i * 53) % 1001) - 500).collect();
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::fir("f", base(), 0, taps.clone()),
+        ];
+        let mut whole = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+        let mut whole_out = vec![0; whole.max_output_block()];
+        let wn = whole
+            .process_block(xs.len(), &[&xs], &mut whole_out)
+            .unwrap();
+        let expect = direct_fir(&taps, &xs);
+        assert_eq!(&whole_out[..wn], &expect[..]);
+
+        let mut ex = Executor::prepare(&nodes, 1, 7).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; ex.max_output_block()];
+        let sizes = [0usize, 1, 3, 0, 5, 2, 7, 1, 0, 4];
+        let mut pos = 0usize;
+        let mut idx = 0usize;
+        while pos < xs.len() {
+            let want = sizes[idx % sizes.len()];
+            idx += 1;
+            let len = want.min(xs.len() - pos);
+            let n = ex.process_block(len, &[&xs], &mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+            pos += len;
+        }
+        assert_eq!(got, expect);
+    }
+
+    #[test]
+    fn fir_node_works_after_polyphase_resampling_edge() {
+        let taps = vec![ONE / 4, ONE / 2, ONE / 4];
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::fir("f", Rate::new(3, 2).unwrap(), 0, taps),
+        ];
+        let xs: Vec<i32> = (0..48).map(|i| ((i * 31) % 601) - 300).collect();
+        let mut whole =
+            Executor::prepare_with_resampling(&nodes, 1, xs.len(), ResampleMode::PolyphaseFir)
+                .unwrap();
+        let mut whole_out = vec![0; whole.max_output_block()];
+        let wn = whole
+            .process_block(xs.len(), &[&xs], &mut whole_out)
+            .unwrap();
+        let mut chunked =
+            Executor::prepare_with_resampling(&nodes, 1, 1, ResampleMode::PolyphaseFir).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; chunked.max_output_block()];
+        for _ in 0..xs.len() {
+            let n = chunked.process_block(1, &[&xs], &mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(got.len(), wn);
+        assert_eq!(got, &whole_out[..wn]);
+        // 边重采样延迟 24 个 3/2 域样本 + FIR 固有延迟 1，换算到基准域 ceil(25 / 1.5) = 17。
+        assert_eq!(chunked.compiled().total_latency_base, 17);
     }
 }

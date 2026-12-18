@@ -7,7 +7,7 @@ cd proofs
 lake build          # 首次会下载 Lean 4.36.0
 ```
 
-当前 18 个模块、332 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
+当前 31 个模块、630 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
 
 ## 目录
 
@@ -33,6 +33,7 @@ proofs/
     ├── Adpcm.lean      # nibble 打包往返与 IMA 步长索引上下界
     ├── Wire.lean       # 小端/大端字节表往返、字段串串联编解码与精确长度判定、YLA1 22/26 宽度与偏移/头部解析、校验顺序与错误变体、固定字节偏移抽取与原始字节级优先级、C1 64 字节 ABI 布局与保留零（96 条）
     ├── Graph.lean      # PDC 补齐与多速率 ceil 分块恒等式
+    ├── GraphFir.lean   # Op::Fir 节点整数流式点积、历史长度、输出界与分块拼接（16 条）
     ├── Resample.lean   # 多相重采样相位/中心调度、总输出数与 ceil 延迟取整代数
     └── Voice.lean      # 语音池容量、严格更低优先级抢占、最小 victim、虚拟化、stop/revive 状态机、id 不变量与 active_ids_into 前缀写入/错误语义（76 条）
 ```

@@ -237,3 +237,60 @@ fn random_multirate_fir_dags_are_chunking_invariant() {
         assert_eq!(chunked, whole, "FIR case {case}");
     }
 }
+
+#[test]
+fn random_dags_with_fir_nodes_are_chunking_invariant() {
+    let rates = [
+        Rate::new(2, 3).unwrap(),
+        Rate::BASE,
+        Rate::new(3, 2).unwrap(),
+        Rate::new(2, 1).unwrap(),
+    ];
+    let mut seed = 0xf1a0_5eedu64;
+    for case in 0..30 {
+        let n = 3 + (lcg(&mut seed) % 6) as usize;
+        let mut nodes = Vec::new();
+        for i in 0..n {
+            let mut inputs = Vec::new();
+            for j in 0..i {
+                if lcg(&mut seed) % 3 == 0 {
+                    inputs.push(j);
+                }
+            }
+            if i == n - 1 && inputs.is_empty() {
+                inputs.push(0);
+            }
+            let rate = rates[(lcg(&mut seed) % rates.len() as u32) as usize];
+            let is_fir = !inputs.is_empty() && lcg(&mut seed) % 3 == 0;
+            if is_fir {
+                let len = [1usize, 3, 5, 7][(lcg(&mut seed) % 4) as usize];
+                let taps: Vec<i32> = (0..len)
+                    .map(|_| (lcg(&mut seed) % 2001) as i32 - 1000)
+                    .collect();
+                nodes.push(ExecNode::fir(format!("f{i}"), rate, inputs[0], taps));
+                continue;
+            }
+            let node = if inputs.is_empty() {
+                ExecNode::source(format!("s{i}"), rate)
+            } else if lcg(&mut seed) % 2 == 0 {
+                ExecNode::mix(format!("m{i}"), rate, inputs)
+            } else {
+                let gain = match lcg(&mut seed) % 3 {
+                    0 => ONE,
+                    1 => ONE / 2,
+                    _ => ONE / 5,
+                };
+                ExecNode::gain(format!("g{i}"), rate, inputs[0], gain)
+            };
+            let latency = lcg(&mut seed) % 4;
+            nodes.push(node.with_latency(latency));
+        }
+        let total_base = 36usize;
+        let sources = source_buffers(&nodes, total_base, &mut seed);
+        for mode in [ResampleMode::ZeroOrderHold, ResampleMode::PolyphaseFir] {
+            let (whole, _) = render_whole(&nodes, n - 1, total_base, &sources, mode);
+            let chunked = render_chunked(&nodes, n - 1, total_base, &sources, &mut seed, mode);
+            assert_eq!(chunked, whole, "fir-node case {case} mode {mode:?}");
+        }
+    }
+}
