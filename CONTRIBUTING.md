@@ -8,8 +8,8 @@
 
 ## 环境
 
-- Rust 1.85+（`rust-toolchain.toml` 固定 stable + rustfmt + clippy）。
-- Lean 4.36.0（`proofs/lean-toolchain`，用 `elan` 自动安装）。
+- Rust 1.101+（`rust-toolchain.toml` 固定 stable + rustfmt + clippy）。
+- Lean 4.37.1（`proofs/lean-toolchain`，用 `elan` 自动安装）。
 - Python 3.11+（`scripts/check_repo.py` 用 `tomllib`，无第三方包）。
 
 ## 本地检查（提交前必须全绿）

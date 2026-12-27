@@ -65,7 +65,7 @@
 ## 快速开始
 
 ```bash
-# 需要 Rust 1.85+（仓库带 rust-toolchain.toml）
+# 需要 Rust 1.101+（仓库带 rust-toolchain.toml）
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check

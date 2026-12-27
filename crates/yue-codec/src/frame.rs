@@ -441,8 +441,8 @@ impl FrameDecoder for PcmFrameDecoder {
         }
         let payload = &packet[FRAME_HEADER_BYTES..];
         out.reserve(self.config.sample_count());
-        for chunk in payload.chunks_exact(2) {
-            out.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+        for chunk in payload.as_chunks::<2>().0 {
+            out.push(i16::from_le_bytes(*chunk));
         }
         self.expected_index = self.expected_index.wrapping_add(1);
         Ok(FrameInfo {

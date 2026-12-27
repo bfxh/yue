@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 工具链
+
+- MSRV 抬到 Rust 1.101（当前 stable）；MSRV 作业同步为 1.101.0。
+- proofs/ 的 Lean 工具链从 v4.36.0 升到 v4.37.1（proofs/lean-toolchain、CI job 名同步），lake build 通过。
+- 修掉 clippy 1.101 的新 lint：定长 chunks_exact 改 s_chunks，
+umer % denom != 0 改 !numer.is_multiple_of(denom)；行为不变。
+
 ### 新增
 
 - `yue-graph` 双二阶（Biquad）IIR 滤波节点与 Lean 流式模型（2026-12-19）：新增 `Op::Biquad`、`BiquadCoeffs`、`ExecNode::biquad`、`ExecNode.biquad` 与 `BIQUAD_COEF_MAX`（`2·ONE = 2^31`）。节点是单输入转置直接 II 型，Q1.30 系数 `(b0,b1,b2,a1,a2)`（`a0` 归一化为 `ONE`，用 `i64` 存放以覆盖 `+2·ONE`）必须在 `[-BIQUAD_COEF_MAX, BIQUAD_COEF_MAX]`；非 `Biquad` 节点不得携带系数，缺系数/携带系数返回 `InvalidBiquad`，越界返回 `BiquadCoefOutOfRange`。每步三处 `i128` 累加（合法输入时绝对值界 `3/5/4·ONE²`，加 `2^29` 后连 `i64` 都不溢出），四舍五入右移 30 后先削波到 `[-ONE, ONE]` 再转 `i32`，两个状态同样削波，因此任意合法系数（含不稳定极点）下状态与输出不会溢出且始终有界；零固有延迟，声明的 `latency` 由节点延迟线实现，热路径零堆分配、每节点仅固定两个 `i32` 状态。新增 4 个 `yue-graph` 单元测试（校验/错误变体、恒等与单极点解析脉冲响应、极端不稳定反馈与 12 组随机系数对拍、跨空块分块/延迟线/多相 FIR 边后接 Biquad）、`yue-conformance` 30 组随机混合多速率 DAG 分块一致性测试（含 `Fir` 与 `Biquad` 均覆盖 ZOH/PolyphaseFir），并扩展 graph fuzz、确定性 graph 冒烟与 `biquad_unstable` 语料种子（10 组共 59 个）。新增 Lean `proofs/Yue/GraphBiquad.lean` 27 条定理（`biquadPush`/`biquadRun` 的 Q60 累加器界与 `i64`/`i128` 安全、每步输出与状态饱和界、任意输入流输出界/状态界、单位系数恒等、仅 `b0` 的首样本增益语义、零输入静音与 `biquadRun_append` 分块拼接，主证明工程共 32 个模块、657 条定理）；同步 `docs/specs/GRAPH.md`、`docs/proofs/THEOREMS.md`、`docs/results/NEGATIVE.md`、`proofs/README.md` 与 `README.md`。

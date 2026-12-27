@@ -41,8 +41,8 @@ impl LossyBackend for Raw16LeBackend {
         if payload.len() != self.config.sample_count() * 2 {
             return Err(BackendError::Failed(RAW16_BAD_FRAME));
         }
-        for chunk in payload.chunks_exact(2) {
-            out.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+        for chunk in payload.as_chunks::<2>().0 {
+            out.push(i16::from_le_bytes(*chunk));
         }
         Ok(())
     }

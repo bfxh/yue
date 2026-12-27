@@ -47,7 +47,7 @@ fn rle_long_runs_split_at_65535_with_exact_record_count() {
         );
         assert_eq!(encoded.len(), 8 + 4 * expect_records, "len {run_len}");
         let mut total = 0usize;
-        for (index, rec) in encoded[8..].chunks_exact(4).enumerate() {
+        for (index, rec) in encoded[8..].as_chunks::<4>().0.iter().enumerate() {
             let run = usize::from(u16::from_le_bytes([rec[0], rec[1]]));
             assert!((1..=65_535).contains(&run), "len {run_len} rec {index}");
             assert_eq!(i16::from_le_bytes([rec[2], rec[3]]), 1234);

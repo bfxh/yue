@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   lean:
-    name: Lean 4.36.0
+    name: Lean 4.37.1
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

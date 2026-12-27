@@ -219,8 +219,8 @@ pub fn decode_wav(bytes: &[u8]) -> Result<Wav, CodecError> {
     samples
         .try_reserve_exact(sample_count)
         .map_err(|_| CodecError::OutOfMemory)?;
-    for c in raw.chunks_exact(2) {
-        samples.push(i16::from_le_bytes([c[0], c[1]]));
+    for c in raw.as_chunks::<2>().0 {
+        samples.push(i16::from_le_bytes(*c));
     }
     Ok(Wav {
         sample_rate,
@@ -371,7 +371,7 @@ pub fn decode_rle(bytes: &[u8]) -> Result<Vec<i16>, CodecError> {
         return Err(CodecError::BadLength);
     }
     let mut total = 0usize;
-    for rec in body.chunks_exact(4) {
+    for rec in body.as_chunks::<4>().0 {
         let run = u16::from_le_bytes([rec[0], rec[1]]);
         if run == 0 {
             return Err(CodecError::BadLength);
@@ -389,7 +389,7 @@ pub fn decode_rle(bytes: &[u8]) -> Result<Vec<i16>, CodecError> {
     let mut out = Vec::new();
     out.try_reserve_exact(count)
         .map_err(|_| CodecError::OutOfMemory)?;
-    for rec in body.chunks_exact(4) {
+    for rec in body.as_chunks::<4>().0 {
         let run = u16::from_le_bytes([rec[0], rec[1]]);
         let value = i16::from_le_bytes([rec[2], rec[3]]);
         out.extend(std::iter::repeat_n(value, usize::from(run)));
@@ -601,11 +601,13 @@ mod tests {
         );
         assert_eq!(encoded.len(), 8 + 3 * 4);
         let runs: Vec<u16> = encoded[8..]
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|r| u16::from_le_bytes([r[0], r[1]]))
             .collect();
         assert_eq!(runs, vec![65_535, 65_535, 3]);
-        for rec in encoded[8..].chunks_exact(4) {
+        for rec in encoded[8..].as_chunks::<4>().0 {
             assert_eq!(i16::from_le_bytes([rec[2], rec[3]]), -7);
         }
         assert_eq!(decode_rle(&encoded).unwrap(), xs);

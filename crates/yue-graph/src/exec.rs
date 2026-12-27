@@ -480,7 +480,7 @@ fn ceil_ratio(numer: u128, denom: u128) -> Option<u64> {
     if denom == 0 {
         return None;
     }
-    let q = numer / denom + u128::from(numer % denom != 0);
+    let q = numer / denom + u128::from(!numer.is_multiple_of(denom));
     u64::try_from(q).ok()
 }
 

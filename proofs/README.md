@@ -4,7 +4,7 @@
 
 ```bash
 cd proofs
-lake build          # 首次会下载 Lean 4.36.0
+lake build          # 首次会下载 Lean 4.37.1
 ```
 
 当前 32 个模块、657 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
@@ -14,7 +14,7 @@ lake build          # 首次会下载 Lean 4.36.0
 ```
 proofs/
 ├── lakefile.lean       # package yue_proofs，autoImplicit = false
-├── lean-toolchain      # leanprover/lean4:v4.36.0
+├── lean-toolchain      # leanprover/lean4:v4.37.1
 ├── Yue.lean            # 汇总导入
 └── Yue/
     ├── Basic.lean      # ONE、absLe、clip、求和界
