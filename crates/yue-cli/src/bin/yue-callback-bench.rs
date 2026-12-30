@@ -64,6 +64,17 @@ fn source_signal(len: usize, step: usize) -> Vec<i32> {
 }
 
 fn main() {
+    let zoh = std::env::args().any(|arg| arg == "--zoh");
+    let mode = if zoh {
+        ResampleMode::ZeroOrderHold
+    } else {
+        ResampleMode::PolyphaseFir
+    };
+    let mode_name = if zoh {
+        "zero_order_hold"
+    } else {
+        "polyphase_fir"
+    };
     let nodes = build_nodes();
     let master = 6usize;
     let total_base = PASSES * CALLBACKS_PER_PASS * BLOCK;
@@ -75,8 +86,7 @@ fn main() {
     let mut sink = 0u64;
     for _ in 0..PASSES {
         let mut ex =
-            Executor::prepare_with_resampling(&nodes, master, BLOCK, ResampleMode::PolyphaseFir)
-                .expect("graph prepare");
+            Executor::prepare_with_resampling(&nodes, master, BLOCK, mode).expect("graph prepare");
         let mut out = vec![0i32; ex.max_output_block()];
         for _ in 0..CALLBACKS_PER_PASS {
             let start = Instant::now();
@@ -94,6 +104,7 @@ fn main() {
     let misses = durations_us.iter().filter(|&&us| us > deadline_us).count();
 
     println!("{{");
+    println!("  \"mode\": \"{mode_name}\",");
     println!("  \"master_rate\": {MASTER_RATE},");
     println!("  \"block\": {BLOCK},");
     println!("  \"callbacks\": {},", durations_us.len());

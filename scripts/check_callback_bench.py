@@ -5,7 +5,7 @@ import json
 import sys
 
 REQUIRED = (
-    "master_rate", "block", "callbacks", "deadline_us", "compute_ms",
+    "mode", "master_rate", "block", "callbacks", "deadline_us", "compute_ms",
     "p50_us", "p90_us", "p99_us", "max_us", "deadline_misses", "sink",
 )
 # 宽松上限：只拦截数量级退化或死循环，不追求微基准稳定性。
@@ -23,6 +23,8 @@ def main() -> int:
         print(f"missing fields: {missing}", file=sys.stderr)
         return 1
     errors: list[str] = []
+    if str(data["mode"]) not in ("polyphase_fir", "zero_order_hold"):
+        errors.append(f"unexpected mode: {data['mode']}")
     if int(data["master_rate"]) != 48_000:
         errors.append(f"unexpected master_rate: {data['master_rate']}")
     if int(data["block"]) != 64:
@@ -48,8 +50,9 @@ def main() -> int:
         for e in errors:
             print(f"✗ {e}", file=sys.stderr)
         return 1
-    print(f"callbacks={data['callbacks']} deadline_us={deadline:.3f} p50={p50:.3f} "
-          f"p90={p90:.3f} p99={p99:.3f} max={mx:.3f} misses={misses} compute_ms={compute:.3f}")
+    print(f"mode={data['mode']} callbacks={data['callbacks']} deadline_us={deadline:.3f} "
+          f"p50={p50:.3f} p90={p90:.3f} p99={p99:.3f} max={mx:.3f} misses={misses} "
+          f"compute_ms={compute:.3f}")
     return 0
 
 
