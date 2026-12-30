@@ -151,6 +151,11 @@ pub enum Op {
     /// 上一输出最多变化 `step`（Q1.30 差值，`[0, MAX_SLEW_STEP]`）：
     /// 输出朝输入移动 `step`，差距不超过 `step` 时直接取输入。
     Slew(i64),
+    /// 单输入隔直高通（DC blocker）节点：零固有延迟，一阶 IIR
+    /// `y[n] = sat(((x[n] - x[n-1]) * ONE + r * y[n-1] + HALF) >> 30)`（Q1.30 定点）；
+    /// 反馈系数 `r` 是 Q1.30 定点且在 `[0, ONE]`，`ONE` 在值域内是恒等直通、
+    /// `0` 是一阶差分（零初态下首样本直通，其后 `sat(x[n] - x[n-1])`）。
+    DcBlock(i32),
 }
 
 /// 执行图节点定义。
@@ -317,6 +322,27 @@ impl ExecNode {
         }
     }
 
+    /// 创建一个单输入隔直高通（DC blocker）节点（零固有延迟）。
+    ///
+    /// 反馈系数 `r` 为 Q1.30 定点 `[0, ONE]`（越界在编译时返回
+    /// [`ExecError::DcBlockCoefOutOfRange`]）。差分方程为
+    /// `y[n] = sat(((x[n] - x[n-1]) * ONE + r * y[n-1] + HALF) >> 30)`，
+    /// 初始状态 `x[-1] = y[-1] = 0`，每步输出饱和到 `[-ONE, ONE]`；
+    /// 每节点保存 `(x1, y1)` 两个 `i32` 状态。`r = ONE` 在值域内是恒等直通，
+    /// `r = 0` 是饱和一阶差分（`y[n] = sat(x[n] - x[n-1])`）。
+    #[must_use]
+    pub fn dcblock(name: impl Into<String>, rate: Rate, input: usize, r: i32) -> Self {
+        Self {
+            name: name.into(),
+            rate,
+            latency: 0,
+            inputs: vec![input],
+            op: Op::DcBlock(r),
+            taps: Vec::new(),
+            biquad: None,
+        }
+    }
+
     /// 设置节点自身延迟（节点采样率下的样本数）。
     #[must_use]
     pub fn with_latency(mut self, latency: u32) -> Self {
@@ -341,8 +367,8 @@ pub enum ExecError {
     },
     /// `master` 下标越界。
     BadOutput(usize),
-    /// 节点算子与输入数量不匹配（Source 带输入、Gain/Fir/Biquad/OnePole/Slew 非单输入、
-    /// Mul 非双输入、Mix 空输入）。
+    /// 节点算子与输入数量不匹配（Source 带输入、Gain/Fir/Biquad/OnePole/Slew/DcBlock
+    /// 非单输入、Mul 非双输入、Mix 空输入）。
     BadArity {
         /// 出错节点（原始下标）。
         node: usize,
@@ -471,6 +497,11 @@ pub enum ExecError {
         /// 出错节点（原始下标）。
         node: usize,
     },
+    /// 隔直高通节点系数不在 `[0, ONE]`。
+    DcBlockCoefOutOfRange {
+        /// 出错节点（原始下标）。
+        node: usize,
+    },
 }
 
 impl fmt::Display for ExecError {
@@ -540,6 +571,9 @@ impl fmt::Display for ExecError {
             }
             Self::SlewStepOutOfRange { node } => {
                 write!(f, "node {node} slew step outside [0, MAX_SLEW_STEP]")
+            }
+            Self::DcBlockCoefOutOfRange { node } => {
+                write!(f, "node {node} dc-block coefficient outside [0, ONE]")
             }
         }
     }
@@ -733,6 +767,14 @@ pub fn compile_exec_with_resampling(
                 }
                 if !(0..=MAX_SLEW_STEP).contains(&step) {
                     return Err(ExecError::SlewStepOutOfRange { node: i });
+                }
+            }
+            Op::DcBlock(r) => {
+                if node.inputs.len() != 1 {
+                    return Err(ExecError::BadArity { node: i });
+                }
+                if !(0..=ONE).contains(&r) {
+                    return Err(ExecError::DcBlockCoefOutOfRange { node: i });
                 }
             }
         }
@@ -1023,6 +1065,29 @@ fn slew_step(step: i64, state: &mut i32, x: i32) -> i32 {
     out
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DcBlockState {
+    x1: i32,
+    y1: i32,
+}
+
+/// `Op::DcBlock` 节点单个样本：`y = sat(((x - x1) * ONE + r * y1 + HALF) >> 30)`。
+///
+/// `r` 在 `[0, ONE]`，`x`/`x1`/`y1` 在 `[-ONE, ONE]`。`(x - x1)` 绝对值不超过
+/// `2·ONE`，乘 `ONE` 后不超过 `2·ONE²`，再加 `r·y1`（不超过 `ONE²`），总和绝对值
+/// 不超过 `3·ONE²`（加 `HALF` 后仍远小于 `i64` 上界）；结果经 `sat_shift_q30`
+/// 四舍五入右移 30 并饱和到 `[-ONE, ONE]`。`r = ONE` 且 `y1 = x1` 时 `y = x`
+/// （恒等直通）；`r = 0` 时 `y = sat(x - x1)`（一阶差分）。
+#[inline]
+fn dcblock_step(r: i32, state: &mut DcBlockState, x: i32) -> i32 {
+    let acc = (i128::from(x) - i128::from(state.x1)) * i128::from(ONE)
+        + i128::from(r) * i128::from(state.y1);
+    let y = sat_shift_q30(acc);
+    state.x1 = x;
+    state.y1 = y;
+    y
+}
+
 /// 预分配好的多速率图执行器。
 pub struct Executor {
     compiled: ExecCompiled,
@@ -1034,6 +1099,7 @@ pub struct Executor {
     biquad_state: Vec<BiquadState>,
     onepole_state: Vec<i32>,
     slew_state: Vec<i32>,
+    dcblock_state: Vec<DcBlockState>,
     orig: Vec<usize>,
     rank_of_node: Vec<usize>,
     inputs_rank: Vec<Vec<usize>>,
@@ -1171,6 +1237,7 @@ impl Executor {
         let biquad_state = vec![BiquadState::default(); n];
         let onepole_state = vec![0i32; n];
         let slew_state = vec![0i32; n];
+        let dcblock_state = vec![DcBlockState::default(); n];
         let mut buffers = Vec::with_capacity(n);
         for (rank, &r) in rates.iter().enumerate() {
             let cap = max_block_len(r, max_base_block).ok_or(ExecError::InvalidBlockSize)?;
@@ -1264,6 +1331,7 @@ impl Executor {
             biquad_state,
             onepole_state,
             slew_state,
+            dcblock_state,
             orig,
             rank_of_node,
             inputs_rank,
@@ -1399,6 +1467,7 @@ impl Executor {
             biquad_state,
             onepole_state,
             slew_state,
+            dcblock_state,
             orig,
             inputs_rank,
             source_slot,
@@ -1440,7 +1509,8 @@ impl Executor {
                 | Op::Biquad
                 | Op::OnePole(_)
                 | Op::Mul
-                | Op::Slew(_) => {
+                | Op::Slew(_)
+                | Op::DcBlock(_) => {
                     let (prev_buffers, rest) = buffers.split_at_mut(r);
                     let out_buf = &mut rest[0][..len];
                     let gain = match op {
@@ -1590,6 +1660,17 @@ impl Executor {
                             out_buf.iter_mut().zip(&edges[r][0].scratch[..len])
                         {
                             *slot_out = slew_step(step, state, sample);
+                        }
+                        let delay = &mut node_delay[r];
+                        for x in out_buf.iter_mut() {
+                            *x = delay.push(*x);
+                        }
+                    } else if let Op::DcBlock(r_coef) = op {
+                        let state = &mut dcblock_state[r];
+                        for (slot_out, &sample) in
+                            out_buf.iter_mut().zip(&edges[r][0].scratch[..len])
+                        {
+                            *slot_out = dcblock_step(r_coef, state, sample);
                         }
                         let delay = &mut node_delay[r];
                         for x in out_buf.iter_mut() {
@@ -3157,6 +3238,217 @@ mod tests {
         let nodes = vec![
             ExecNode::source("s", base()),
             ExecNode::slew("r", Rate::new(3, 2).unwrap(), 0, step),
+        ];
+        let src: Vec<i32> = (0..48).map(|i| ((i * 31) % 601) - 300).collect();
+        let mut whole =
+            Executor::prepare_with_resampling(&nodes, 1, src.len(), ResampleMode::PolyphaseFir)
+                .unwrap();
+        let mut whole_out = vec![0; whole.max_output_block()];
+        let wn = whole
+            .process_block(src.len(), &[&src], &mut whole_out)
+            .unwrap();
+        let mut chunked =
+            Executor::prepare_with_resampling(&nodes, 1, 1, ResampleMode::PolyphaseFir).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; chunked.max_output_block()];
+        for _ in 0..src.len() {
+            let n = chunked.process_block(1, &[&src], &mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(got.len(), wn);
+        assert_eq!(got, &whole_out[..wn]);
+        assert_eq!(chunked.compiled().total_latency_base, 16);
+    }
+
+    fn direct_dcblock(r: i32, xs: &[i32]) -> Vec<i32> {
+        let one = i128::from(ONE);
+        let half = 1i128 << 29;
+        let r128 = i128::from(r);
+        let mut x1 = 0i128;
+        let mut y1 = 0i128;
+        xs.iter()
+            .map(|&x| {
+                let acc = (i128::from(x) - x1) * one + r128 * y1;
+                let y = ((acc + half) >> 30).clamp(-one, one);
+                x1 = i128::from(x);
+                y1 = y;
+                y as i32
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dcblock_node_validates_coefficient_and_shape() {
+        let src = ExecNode::source("s", base());
+
+        let no_inputs = ExecNode {
+            inputs: Vec::new(),
+            ..ExecNode::dcblock("p", base(), 0, ONE / 2)
+        };
+        assert_eq!(
+            compile_exec(&[src.clone(), no_inputs], 1),
+            Err(ExecError::BadArity { node: 1 })
+        );
+
+        let two_inputs = ExecNode {
+            inputs: vec![0, 0],
+            ..ExecNode::dcblock("p", base(), 0, ONE / 2)
+        };
+        assert_eq!(
+            compile_exec(&[src.clone(), two_inputs], 1),
+            Err(ExecError::BadArity { node: 1 })
+        );
+
+        for bad in [-1, ONE + 1, i32::MIN, i32::MAX] {
+            assert_eq!(
+                compile_exec(&[src.clone(), ExecNode::dcblock("p", base(), 0, bad)], 1),
+                Err(ExecError::DcBlockCoefOutOfRange { node: 1 })
+            );
+        }
+
+        for r in [0, 1, ONE / 2, ONE] {
+            let nodes = vec![src.clone(), ExecNode::dcblock("p", base(), 0, r)];
+            let compiled = compile_exec(&nodes, 1).unwrap();
+            assert_eq!(compiled.total_latency_base, 0);
+            assert_eq!(compiled.pad[1], vec![0]);
+        }
+    }
+
+    #[test]
+    fn dcblock_node_identity_difference_and_dc_response() {
+        // r = ONE：值域内恒等直通。
+        let xs: Vec<i32> = (0..41).map(|i| ((i * 73) % 2001) - 1000).collect();
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::dcblock("p", base(), 0, ONE),
+        ];
+        let mut ex = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(xs.len(), &[&xs], &mut out).unwrap();
+        assert_eq!(&out[..n], &xs[..]);
+        assert_eq!(direct_dcblock(ONE, &xs), xs);
+
+        // r = 0：饱和一阶差分；零初态下单位脉冲输出 [ONE, -ONE, 0, ...]。
+        let impulse = [ONE, 0, 0, 0, 0];
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::dcblock("p", base(), 0, 0),
+        ];
+        let mut ex = Executor::prepare(&nodes, 1, impulse.len()).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex
+            .process_block(impulse.len(), &[&impulse], &mut out)
+            .unwrap();
+        assert_eq!(&out[..n], &[ONE, -ONE, 0, 0, 0]);
+        assert_eq!(&out[..n], &direct_dcblock(0, &impulse)[..]);
+
+        // r = 0：常值输入零初态首样本直通，其后恒为 0（差分消去直流）。
+        let c = ONE / 2;
+        let constant = [c; 6];
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::dcblock("p", base(), 0, 0),
+        ];
+        let mut ex = Executor::prepare(&nodes, 1, constant.len()).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex
+            .process_block(constant.len(), &[&constant], &mut out)
+            .unwrap();
+        assert_eq!(&out[..n], &[c, 0, 0, 0, 0, 0]);
+
+        // r = ONE/2：常值 c = ONE/2 零初态输出 c, c/2, c/4, ...（指数衰减）。
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::dcblock("p", base(), 0, ONE / 2),
+        ];
+        let mut ex = Executor::prepare(&nodes, 1, 6).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(6, &[&constant], &mut out).unwrap();
+        assert_eq!(
+            &out[..n],
+            &[ONE / 2, ONE / 4, ONE / 8, ONE / 16, ONE / 32, ONE / 64]
+        );
+        assert_eq!(&out[..n], &direct_dcblock(ONE / 2, &constant)[..]);
+    }
+
+    #[test]
+    fn dcblock_node_matches_reference_and_stays_bounded() {
+        let mut seed = 0xdcb1_0c5bu64;
+        let mut lcg = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as u32
+        };
+        let sample_span = 2 * (ONE as u32) + 1;
+        for case in 0..16 {
+            let r = match case {
+                0 => 0,
+                1 => ONE,
+                2 => ONE / 2,
+                _ => (lcg() % (ONE as u32 + 1)) as i32,
+            };
+            let xs: Vec<i32> = (0..96)
+                .map(|_| (lcg() % sample_span) as i32 - ONE)
+                .collect();
+            let nodes = vec![
+                ExecNode::source("s", base()),
+                ExecNode::dcblock("p", base(), 0, r),
+            ];
+            let mut ex = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+            let mut out = vec![0; ex.max_output_block()];
+            let n = ex.process_block(xs.len(), &[&xs], &mut out).unwrap();
+            assert_eq!(&out[..n], &direct_dcblock(r, &xs)[..]);
+            assert!(out[..n].iter().all(|&v| (-ONE..=ONE).contains(&v)));
+        }
+    }
+
+    #[test]
+    fn dcblock_node_chunking_latency_and_polyphase_edge() {
+        let r = ONE / 3;
+        let xs: Vec<i32> = (0..73).map(|i| ((i * 41) % 1201) - 600).collect();
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::dcblock("p", base(), 0, r),
+        ];
+        let expect = direct_dcblock(r, &xs);
+        let mut whole = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+        let mut whole_out = vec![0; whole.max_output_block()];
+        let wn = whole
+            .process_block(xs.len(), &[&xs], &mut whole_out)
+            .unwrap();
+        assert_eq!(&whole_out[..wn], &expect[..]);
+
+        let mut ex = Executor::prepare(&nodes, 1, 5).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; ex.max_output_block()];
+        let sizes = [0usize, 1, 4, 0, 5, 2, 0, 3];
+        let mut pos = 0usize;
+        let mut idx = 0usize;
+        while pos < xs.len() {
+            let len = sizes[idx % sizes.len()].min(xs.len() - pos);
+            idx += 1;
+            let n = ex.process_block(len, &[&xs], &mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+            pos += len;
+        }
+        assert_eq!(got, expect);
+
+        // 声明的 latency 由节点延迟线实现（隔直高通本身零固有延迟）。
+        let delayed = vec![
+            ExecNode::source("s", base()),
+            ExecNode::dcblock("p", base(), 0, r).with_latency(2),
+        ];
+        let mut ex = Executor::prepare(&delayed, 1, 8).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(8, &[&xs], &mut out).unwrap();
+        assert_eq!(
+            &out[..n],
+            &[0, 0, expect[0], expect[1], expect[2], expect[3], expect[4], expect[5]]
+        );
+
+        // 多相 FIR 重采样边后接隔直高通：整块与逐块一致；边延迟 ceil(24 / 1.5) = 16。
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::dcblock("p", Rate::new(3, 2).unwrap(), 0, r),
         ];
         let src: Vec<i32> = (0..48).map(|i| ((i * 31) % 601) - 300).collect();
         let mut whole =
