@@ -166,6 +166,10 @@ pub enum Op {
     /// 单输入直流偏置（bias / DC offset）节点：零固有延迟、无状态；偏置值 `bias`
     /// 是 Q1.30 定点且在 `[-ONE, ONE]`，输出 `y[n] = sat(x[n] + bias)`。
     Bias(i32),
+    /// 零输入内部常量源（constant / DC source）节点：零固有延迟、无状态；常量值
+    /// `value` 是 Q1.30 定点且在 `[-ONE, ONE]`，每个节点样本输出 `value`。
+    /// 与 [`Op::Source`] 不同，它不占用外部 `sources` 缓冲槽位。
+    Const(i32),
 }
 
 /// 执行图节点定义。
@@ -412,6 +416,25 @@ impl ExecNode {
         }
     }
 
+    /// 创建一个零输入内部常量源（constant / DC source）节点（零固有延迟、无状态）。
+    ///
+    /// `value` 是 Q1.30 常量值，必须在 `[-ONE, ONE]`（越界在编译时返回
+    /// [`ExecError::ConstOutOfRange`]）。节点不接受输入（带输入返回
+    /// [`ExecError::BadArity`]），也不占用外部 `sources` 缓冲槽位：每个节点样本
+    /// 输出 `value`，声明的 `latency` 照常由节点延迟线实现（延迟期间输出 0）。
+    #[must_use]
+    pub fn constant(name: impl Into<String>, rate: Rate, value: i32) -> Self {
+        Self {
+            name: name.into(),
+            rate,
+            latency: 0,
+            inputs: Vec::new(),
+            op: Op::Const(value),
+            taps: Vec::new(),
+            biquad: None,
+        }
+    }
+
     /// 设置节点自身延迟（节点采样率下的样本数）。
     #[must_use]
     pub fn with_latency(mut self, latency: u32) -> Self {
@@ -436,7 +459,7 @@ pub enum ExecError {
     },
     /// `master` 下标越界。
     BadOutput(usize),
-    /// 节点算子与输入数量不匹配（Source 带输入、Gain/Fir/Biquad/OnePole/Slew/DcBlock/Clamp/Abs/Bias
+    /// 节点算子与输入数量不匹配（Source/Const 带输入、Gain/Fir/Biquad/OnePole/Slew/DcBlock/Clamp/Abs/Bias
     /// 非单输入、Mul 非双输入、Mix 空输入）。
     BadArity {
         /// 出错节点（原始下标）。
@@ -581,6 +604,11 @@ pub enum ExecError {
         /// 出错节点（原始下标）。
         node: usize,
     },
+    /// 常量源节点常量值不在 `[-ONE, ONE]`。
+    ConstOutOfRange {
+        /// 出错节点（原始下标）。
+        node: usize,
+    },
 }
 
 impl fmt::Display for ExecError {
@@ -659,6 +687,9 @@ impl fmt::Display for ExecError {
             }
             Self::BiasOutOfRange { node } => {
                 write!(f, "node {node} bias outside [-ONE, ONE]")
+            }
+            Self::ConstOutOfRange { node } => {
+                write!(f, "node {node} constant outside [-ONE, ONE]")
             }
         }
     }
@@ -781,6 +812,14 @@ pub fn compile_exec_with_resampling(
             Op::Source => {
                 if !node.inputs.is_empty() {
                     return Err(ExecError::BadArity { node: i });
+                }
+            }
+            Op::Const(value) => {
+                if !node.inputs.is_empty() {
+                    return Err(ExecError::BadArity { node: i });
+                }
+                if !(-ONE..=ONE).contains(&value) {
+                    return Err(ExecError::ConstOutOfRange { node: i });
                 }
             }
             Op::Gain(gain) => {
@@ -1649,6 +1688,16 @@ impl Executor {
                             start + u64::try_from(t).map_err(|_| ExecError::PositionOverflow)?;
                         let raw = if idx < src_len { src[idx as usize] } else { 0 };
                         *slot_out = delay.push(raw);
+                    }
+                    if len > 0 {
+                        pending[r] = Some(out_buf[len - 1]);
+                    }
+                }
+                Op::Const(value) => {
+                    let out_buf = &mut buffers[r][..len];
+                    let delay = &mut node_delay[r];
+                    for slot_out in out_buf.iter_mut() {
+                        *slot_out = delay.push(value);
                     }
                     if len > 0 {
                         pending[r] = Some(out_buf[len - 1]);
@@ -4159,5 +4208,139 @@ mod tests {
         assert_eq!(got.len(), wn);
         assert_eq!(got, &whole_out[..wn]);
         assert_eq!(chunked.compiled().total_latency_base, 16);
+    }
+
+    #[test]
+    fn const_node_validates_value_and_shape() {
+        let src = ExecNode::source("s", base());
+        let with_input = ExecNode {
+            inputs: vec![0],
+            ..ExecNode::constant("c", base(), 0)
+        };
+        assert_eq!(
+            compile_exec(&[src, with_input], 1),
+            Err(ExecError::BadArity { node: 1 })
+        );
+
+        for bad in [-ONE - 1, ONE + 1, i32::MIN, i32::MAX] {
+            let nodes = vec![ExecNode::constant("c", base(), bad)];
+            assert_eq!(
+                compile_exec(&nodes, 0),
+                Err(ExecError::ConstOutOfRange { node: 0 }),
+                "value {bad}"
+            );
+        }
+
+        for value in [-ONE, 0, ONE / 3, ONE] {
+            let compiled = compile_exec(&[ExecNode::constant("c", base(), value)], 0).unwrap();
+            assert_eq!(compiled.total_latency_base, 0);
+            assert!(compiled.source_nodes.is_empty());
+            assert!(compiled.pad[0].is_empty());
+        }
+    }
+
+    #[test]
+    fn const_node_emits_constant_without_sources() {
+        let sources: [&[i32]; 0] = [];
+        for value in [-ONE, 0, ONE / 3, ONE] {
+            let nodes = vec![ExecNode::constant("c", base(), value)];
+            let mut ex = Executor::prepare(&nodes, 0, 5).unwrap();
+            let mut got = Vec::new();
+            let mut buf = vec![0; ex.max_output_block()];
+            let sizes = [0usize, 3, 0, 5, 2];
+            let total = 10usize;
+            let mut pos = 0usize;
+            let mut idx = 0usize;
+            while pos < total {
+                let len = sizes[idx % sizes.len()].min(total - pos);
+                idx += 1;
+                let n = ex.process_block(len, &sources, &mut buf).unwrap();
+                got.extend_from_slice(&buf[..n]);
+                pos += len;
+            }
+            assert_eq!(got, vec![value; total], "value {value}");
+        }
+
+        // 内部常量与外部源一起进 Mix：等价于饱和加 bias，且源槽位只计 Source 节点。
+        let bias = ONE / 4;
+        let xs = [-ONE, -ONE / 2, -100, 0, 100, ONE / 2, ONE];
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::constant("c", base(), bias),
+            ExecNode::mix("m", base(), vec![0, 1]),
+        ];
+        let compiled = compile_exec(&nodes, 2).unwrap();
+        assert_eq!(compiled.source_nodes, vec![0]);
+        assert_eq!(compiled.total_latency_base, 0);
+        let mut ex = Executor::prepare(&nodes, 2, xs.len()).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(xs.len(), &[&xs], &mut out).unwrap();
+        assert_eq!(&out[..n], &direct_bias(bias, &xs)[..]);
+    }
+
+    #[test]
+    fn const_node_matches_reference_and_stays_bounded() {
+        let mut seed = 0xc0a5_11eeu64;
+        let mut lcg = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as u32
+        };
+        let span = 2 * (ONE as u32) + 1;
+        let sources: [&[i32]; 0] = [];
+        for _case in 0..16 {
+            let value = (lcg() % span) as i32 - ONE;
+            let len = 1 + (lcg() % 80) as usize;
+            let nodes = vec![ExecNode::constant("c", base(), value)];
+            let mut ex = Executor::prepare(&nodes, 0, len).unwrap();
+            let mut out = vec![0; ex.max_output_block()];
+            let n = ex.process_block(len, &sources, &mut out).unwrap();
+            assert_eq!(n, len);
+            assert_eq!(&out[..n], &vec![value; len][..]);
+            assert!(out[..n].iter().all(|&v| (-ONE..=ONE).contains(&v)));
+        }
+    }
+
+    #[test]
+    fn const_node_chunking_latency_and_polyphase_edge() {
+        let value = ONE / 2;
+        let nodes = vec![ExecNode::constant("c", base(), value).with_latency(2)];
+        let mut ex = Executor::prepare(&nodes, 0, 5).unwrap();
+        assert_eq!(ex.compiled().total_latency_base, 2);
+        let sources: [&[i32]; 0] = [];
+        let mut got = Vec::new();
+        let mut buf = vec![0; ex.max_output_block()];
+        let sizes = [0usize, 1, 4, 0, 5, 2];
+        let total = 8usize;
+        let mut pos = 0usize;
+        let mut idx = 0usize;
+        while pos < total {
+            let len = sizes[idx % sizes.len()].min(total - pos);
+            idx += 1;
+            let n = ex.process_block(len, &sources, &mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+            pos += len;
+        }
+        assert_eq!(got, vec![0, 0, value, value, value, value, value, value]);
+
+        // 常量源经多相 FIR 上采样边后接单位增益：整块与逐块一致，边延迟 16。
+        let nodes = vec![
+            ExecNode::constant("c", base(), value),
+            ExecNode::gain("g", Rate::new(3, 2).unwrap(), 0, ONE),
+        ];
+        let mut whole =
+            Executor::prepare_with_resampling(&nodes, 1, 48, ResampleMode::PolyphaseFir).unwrap();
+        let mut whole_out = vec![0; whole.max_output_block()];
+        let wn = whole.process_block(48, &sources, &mut whole_out).unwrap();
+        let mut chunked =
+            Executor::prepare_with_resampling(&nodes, 1, 1, ResampleMode::PolyphaseFir).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; chunked.max_output_block()];
+        for _ in 0..48 {
+            let n = chunked.process_block(1, &sources, &mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(got.len(), wn);
+        assert_eq!(got, &whole_out[..wn]);
+        assert_eq!(whole.compiled().total_latency_base, 16);
     }
 }
