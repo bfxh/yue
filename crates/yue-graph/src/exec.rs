@@ -163,6 +163,9 @@ pub enum Op {
     /// 单输入全波整流（abs / full-wave rectifier）节点：零固有延迟、无状态；
     /// 输出 `y[n] = |x[n]|`，恒为非负且在 `[0, ONE]` 内。
     Abs,
+    /// 单输入直流偏置（bias / DC offset）节点：零固有延迟、无状态；偏置值 `bias`
+    /// 是 Q1.30 定点且在 `[-ONE, ONE]`，输出 `y[n] = sat(x[n] + bias)`。
+    Bias(i32),
 }
 
 /// 执行图节点定义。
@@ -388,6 +391,27 @@ impl ExecNode {
         }
     }
 
+    /// 创建一个单输入直流偏置（bias / DC offset）节点（零固有延迟、无状态）。
+    ///
+    /// `bias` 是 Q1.30 偏置值，必须在 `[-ONE, ONE]`（越界在编译时返回
+    /// [`ExecError::BiasOutOfRange`]）。每个节点样本输出
+    /// `y[n] = sat(x[n] + bias)`：`x + bias > ONE` 取 `ONE`，`x + bias < -ONE`
+    /// 取 `-ONE`，否则直通（`x`、`bias ∈ [-ONE, ONE]`，和不超过 `2·ONE`，用
+    /// `i64` 计算后削波）。`bias = 0` 在值域内恒等，`bias = ONE` 把非负输入
+    /// 推满幅、把 `-ONE` 推到 `0`，`bias = -ONE` 对称；`y` 恒在 `[-ONE, ONE]`。
+    #[must_use]
+    pub fn bias(name: impl Into<String>, rate: Rate, input: usize, bias: i32) -> Self {
+        Self {
+            name: name.into(),
+            rate,
+            latency: 0,
+            inputs: vec![input],
+            op: Op::Bias(bias),
+            taps: Vec::new(),
+            biquad: None,
+        }
+    }
+
     /// 设置节点自身延迟（节点采样率下的样本数）。
     #[must_use]
     pub fn with_latency(mut self, latency: u32) -> Self {
@@ -412,7 +436,7 @@ pub enum ExecError {
     },
     /// `master` 下标越界。
     BadOutput(usize),
-    /// 节点算子与输入数量不匹配（Source 带输入、Gain/Fir/Biquad/OnePole/Slew/DcBlock/Clamp/Abs
+    /// 节点算子与输入数量不匹配（Source 带输入、Gain/Fir/Biquad/OnePole/Slew/DcBlock/Clamp/Abs/Bias
     /// 非单输入、Mul 非双输入、Mix 空输入）。
     BadArity {
         /// 出错节点（原始下标）。
@@ -552,6 +576,11 @@ pub enum ExecError {
         /// 出错节点（原始下标）。
         node: usize,
     },
+    /// 直流偏置节点偏置值不在 `[-ONE, ONE]`。
+    BiasOutOfRange {
+        /// 出错节点（原始下标）。
+        node: usize,
+    },
 }
 
 impl fmt::Display for ExecError {
@@ -627,6 +656,9 @@ impl fmt::Display for ExecError {
             }
             Self::ClampLimitOutOfRange { node } => {
                 write!(f, "node {node} clamp limit outside [0, ONE]")
+            }
+            Self::BiasOutOfRange { node } => {
+                write!(f, "node {node} bias outside [-ONE, ONE]")
             }
         }
     }
@@ -841,6 +873,14 @@ pub fn compile_exec_with_resampling(
             Op::Abs => {
                 if node.inputs.len() != 1 {
                     return Err(ExecError::BadArity { node: i });
+                }
+            }
+            Op::Bias(bias) => {
+                if node.inputs.len() != 1 {
+                    return Err(ExecError::BadArity { node: i });
+                }
+                if !(-ONE..=ONE).contains(&bias) {
+                    return Err(ExecError::BiasOutOfRange { node: i });
                 }
             }
         }
@@ -1179,6 +1219,23 @@ fn abs_step(x: i32) -> i32 {
         -x
     } else {
         x
+    }
+}
+
+/// `Op::Bias` 节点单个样本：`y = sat(x + bias)`。
+///
+/// `x`、`bias` 都在 `[-ONE, ONE]`，和落在 `[-2·ONE, 2·ONE]`（`2·ONE = 2^31`
+/// 超出 `i32`，故用 `i64` 计算），超出 `[-ONE, ONE]` 时饱和到边界。
+#[inline]
+fn bias_step(bias: i32, x: i32) -> i32 {
+    let sum = i64::from(x) + i64::from(bias);
+    let one = i64::from(ONE);
+    if sum > one {
+        ONE
+    } else if sum < -one {
+        -ONE
+    } else {
+        sum as i32
     }
 }
 
@@ -1606,7 +1663,8 @@ impl Executor {
                 | Op::Slew(_)
                 | Op::DcBlock(_)
                 | Op::Clamp(_)
-                | Op::Abs => {
+                | Op::Abs
+                | Op::Bias(_) => {
                     let (prev_buffers, rest) = buffers.split_at_mut(r);
                     let out_buf = &mut rest[0][..len];
                     let gain = match op {
@@ -1787,6 +1845,16 @@ impl Executor {
                             out_buf.iter_mut().zip(&edges[r][0].scratch[..len])
                         {
                             *slot_out = abs_step(sample);
+                        }
+                        let delay = &mut node_delay[r];
+                        for x in out_buf.iter_mut() {
+                            *x = delay.push(*x);
+                        }
+                    } else if let Op::Bias(bias) = op {
+                        for (slot_out, &sample) in
+                            out_buf.iter_mut().zip(&edges[r][0].scratch[..len])
+                        {
+                            *slot_out = bias_step(bias, sample);
                         }
                         let delay = &mut node_delay[r];
                         for x in out_buf.iter_mut() {
@@ -3902,6 +3970,175 @@ mod tests {
         let nodes = vec![
             ExecNode::source("s", base()),
             ExecNode::abs("a", Rate::new(3, 2).unwrap(), 0),
+        ];
+        let src: Vec<i32> = (0..48).map(|i| ((i * 31) % 601) - 300).collect();
+        let mut whole =
+            Executor::prepare_with_resampling(&nodes, 1, src.len(), ResampleMode::PolyphaseFir)
+                .unwrap();
+        let mut whole_out = vec![0; whole.max_output_block()];
+        let wn = whole
+            .process_block(src.len(), &[&src], &mut whole_out)
+            .unwrap();
+        let mut chunked =
+            Executor::prepare_with_resampling(&nodes, 1, 1, ResampleMode::PolyphaseFir).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; chunked.max_output_block()];
+        for _ in 0..src.len() {
+            let n = chunked.process_block(1, &[&src], &mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(got.len(), wn);
+        assert_eq!(got, &whole_out[..wn]);
+        assert_eq!(chunked.compiled().total_latency_base, 16);
+    }
+
+    fn direct_bias(bias: i32, xs: &[i32]) -> Vec<i32> {
+        let one = i64::from(ONE);
+        xs.iter()
+            .map(|&x| (i64::from(x) + i64::from(bias)).clamp(-one, one) as i32)
+            .collect()
+    }
+
+    #[test]
+    fn bias_node_validates_bias_and_shape() {
+        let src = ExecNode::source("s", base());
+
+        let no_inputs = ExecNode {
+            inputs: Vec::new(),
+            ..ExecNode::bias("b", base(), 0, 0)
+        };
+        assert_eq!(
+            compile_exec(&[src.clone(), no_inputs], 1),
+            Err(ExecError::BadArity { node: 1 })
+        );
+
+        let two_inputs = ExecNode {
+            inputs: vec![0, 0],
+            ..ExecNode::bias("b", base(), 0, 0)
+        };
+        assert_eq!(
+            compile_exec(&[src.clone(), two_inputs], 1),
+            Err(ExecError::BadArity { node: 1 })
+        );
+
+        for bad in [-ONE - 1, ONE + 1, i32::MIN, i32::MAX] {
+            let nodes = vec![src.clone(), ExecNode::bias("b", base(), 0, bad)];
+            assert_eq!(
+                compile_exec(&nodes, 1),
+                Err(ExecError::BiasOutOfRange { node: 1 }),
+                "bias {bad}"
+            );
+        }
+
+        for bias in [-ONE, 0, ONE / 2, ONE] {
+            let nodes = vec![src.clone(), ExecNode::bias("b", base(), 0, bias)];
+            let compiled = compile_exec(&nodes, 1).unwrap();
+            assert_eq!(compiled.total_latency_base, 0);
+            assert_eq!(compiled.pad[1], vec![0]);
+        }
+    }
+
+    #[test]
+    fn bias_node_semantics_and_saturation() {
+        let probe = [-ONE, -ONE / 2, 0, ONE / 2, ONE];
+        let run_probe = |bias: i32, xs: &[i32]| -> Vec<i32> {
+            let nodes = vec![
+                ExecNode::source("s", base()),
+                ExecNode::bias("b", base(), 0, bias),
+            ];
+            let mut ex = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+            let mut out = vec![0; ex.max_output_block()];
+            let n = ex.process_block(xs.len(), &[xs], &mut out).unwrap();
+            out[..n].to_vec()
+        };
+
+        assert_eq!(run_probe(0, &probe), probe);
+        assert_eq!(
+            run_probe(ONE / 4, &probe),
+            vec![-3 * (ONE / 4), -ONE / 4, ONE / 4, 3 * (ONE / 4), ONE]
+        );
+        assert_eq!(run_probe(ONE, &probe), vec![0, ONE / 2, ONE, ONE, ONE]);
+        assert_eq!(run_probe(-ONE, &probe), vec![-ONE, -ONE, -ONE, -ONE / 2, 0]);
+
+        // 关于输入单调不降；同时对偏置与输入取负等价于输出取负。
+        let xs: Vec<i32> = (-1000..=1000).step_by(50).collect();
+        let b = ONE / 3;
+        let ys = direct_bias(b, &xs);
+        assert!(ys.windows(2).all(|w| w[0] <= w[1]));
+        let neg_all = direct_bias(-b, &xs.iter().map(|&x| -x).collect::<Vec<_>>());
+        assert_eq!(neg_all, ys.iter().map(|&y| -y).collect::<Vec<_>>());
+        assert!(ys.iter().all(|&v| (-ONE..=ONE).contains(&v)));
+    }
+
+    #[test]
+    fn bias_node_matches_reference_and_stays_bounded() {
+        let mut seed = 0xb1a5_11eeu64;
+        let mut lcg = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as u32
+        };
+        let span = 2 * (ONE as u32) + 1;
+        for _case in 0..16 {
+            let bias = (lcg() % span) as i32 - ONE;
+            let xs: Vec<i32> = (0..96).map(|_| (lcg() % span) as i32 - ONE).collect();
+            let nodes = vec![
+                ExecNode::source("s", base()),
+                ExecNode::bias("b", base(), 0, bias),
+            ];
+            let mut ex = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+            let mut out = vec![0; ex.max_output_block()];
+            let n = ex.process_block(xs.len(), &[&xs], &mut out).unwrap();
+            assert_eq!(&out[..n], &direct_bias(bias, &xs)[..]);
+            assert!(out[..n].iter().all(|&v| (-ONE..=ONE).contains(&v)));
+        }
+    }
+
+    #[test]
+    fn bias_node_chunking_latency_and_polyphase_edge() {
+        let bias = ONE / 3;
+        let xs: Vec<i32> = (0..73).map(|i| ((i * 41) % 1201) - 600).collect();
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::bias("b", base(), 0, bias),
+        ];
+        let expect = direct_bias(bias, &xs);
+        let mut whole = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+        let mut whole_out = vec![0; whole.max_output_block()];
+        let wn = whole
+            .process_block(xs.len(), &[&xs], &mut whole_out)
+            .unwrap();
+        assert_eq!(&whole_out[..wn], &expect[..]);
+
+        let mut ex = Executor::prepare(&nodes, 1, 5).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; ex.max_output_block()];
+        let sizes = [0usize, 1, 4, 0, 5, 2, 0, 3];
+        let mut pos = 0usize;
+        let mut idx = 0usize;
+        while pos < xs.len() {
+            let len = sizes[idx % sizes.len()].min(xs.len() - pos);
+            idx += 1;
+            let n = ex.process_block(len, &[&xs], &mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+            pos += len;
+        }
+        assert_eq!(got, expect);
+
+        let delayed = vec![
+            ExecNode::source("s", base()),
+            ExecNode::bias("b", base(), 0, bias).with_latency(2),
+        ];
+        let mut ex = Executor::prepare(&delayed, 1, 8).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(8, &[&xs], &mut out).unwrap();
+        assert_eq!(
+            &out[..n],
+            &[0, 0, expect[0], expect[1], expect[2], expect[3], expect[4], expect[5]]
+        );
+
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::bias("b", Rate::new(3, 2).unwrap(), 0, bias),
         ];
         let src: Vec<i32> = (0..48).map(|i| ((i * 31) % 601) - 300).collect();
         let mut whole =
