@@ -170,6 +170,12 @@ pub enum Op {
     /// `value` 是 Q1.30 定点且在 `[-ONE, ONE]`，每个节点样本输出 `value`。
     /// 与 [`Op::Source`] 不同，它不占用外部 `sources` 缓冲槽位。
     Const(i32),
+    /// 双输入取小（min / lower selector）节点：零固有延迟、无状态；
+    /// 输出 `y[n] = min(a[n], b[n])`。
+    Min,
+    /// 双输入取大（max / upper selector）节点：零固有延迟、无状态；
+    /// 输出 `y[n] = max(a[n], b[n])`。
+    Max,
 }
 
 /// 执行图节点定义。
@@ -435,6 +441,42 @@ impl ExecNode {
         }
     }
 
+    /// 创建一个双输入取小（min）节点（零固有延迟、无状态）。
+    ///
+    /// 输入必须恰好两路（否则在编译时返回 [`ExecError::BadArity`]）。每个节点
+    /// 样本输出 `y[n] = min(a[n], b[n])`：交换两输入结果不变、幂等、结合、关于
+    /// 两输入各自单调不降；`min(x, ONE) = x`、`min(x, -ONE) = -ONE`（值域内）。
+    #[must_use]
+    pub fn min(name: impl Into<String>, rate: Rate, a: usize, b: usize) -> Self {
+        Self {
+            name: name.into(),
+            rate,
+            latency: 0,
+            inputs: vec![a, b],
+            op: Op::Min,
+            taps: Vec::new(),
+            biquad: None,
+        }
+    }
+
+    /// 创建一个双输入取大（max）节点（零固有延迟、无状态）。
+    ///
+    /// 输入必须恰好两路（否则在编译时返回 [`ExecError::BadArity`]）。每个节点
+    /// 样本输出 `y[n] = max(a[n], b[n])`：交换两输入结果不变、幂等、结合、关于
+    /// 两输入各自单调不降；`max(x, -ONE) = x`、`max(x, ONE) = ONE`（值域内）。
+    #[must_use]
+    pub fn max(name: impl Into<String>, rate: Rate, a: usize, b: usize) -> Self {
+        Self {
+            name: name.into(),
+            rate,
+            latency: 0,
+            inputs: vec![a, b],
+            op: Op::Max,
+            taps: Vec::new(),
+            biquad: None,
+        }
+    }
+
     /// 设置节点自身延迟（节点采样率下的样本数）。
     #[must_use]
     pub fn with_latency(mut self, latency: u32) -> Self {
@@ -460,7 +502,7 @@ pub enum ExecError {
     /// `master` 下标越界。
     BadOutput(usize),
     /// 节点算子与输入数量不匹配（Source/Const 带输入、Gain/Fir/Biquad/OnePole/Slew/DcBlock/Clamp/Abs/Bias
-    /// 非单输入、Mul 非双输入、Mix 空输入）。
+    /// 非单输入、Mul/Min/Max 非双输入、Mix 空输入）。
     BadArity {
         /// 出错节点（原始下标）。
         node: usize,
@@ -920,6 +962,11 @@ pub fn compile_exec_with_resampling(
                 }
                 if !(-ONE..=ONE).contains(&bias) {
                     return Err(ExecError::BiasOutOfRange { node: i });
+                }
+            }
+            Op::Min | Op::Max => {
+                if node.inputs.len() != 2 {
+                    return Err(ExecError::BadArity { node: i });
                 }
             }
         }
@@ -1713,7 +1760,9 @@ impl Executor {
                 | Op::DcBlock(_)
                 | Op::Clamp(_)
                 | Op::Abs
-                | Op::Bias(_) => {
+                | Op::Bias(_)
+                | Op::Min
+                | Op::Max => {
                     let (prev_buffers, rest) = buffers.split_at_mut(r);
                     let out_buf = &mut rest[0][..len];
                     let gain = match op {
@@ -1904,6 +1953,17 @@ impl Executor {
                             out_buf.iter_mut().zip(&edges[r][0].scratch[..len])
                         {
                             *slot_out = bias_step(bias, sample);
+                        }
+                        let delay = &mut node_delay[r];
+                        for x in out_buf.iter_mut() {
+                            *x = delay.push(*x);
+                        }
+                    } else if matches!(op, Op::Min | Op::Max) {
+                        let is_min = matches!(op, Op::Min);
+                        let a = &edges[r][0].scratch[..len];
+                        let b = &edges[r][1].scratch[..len];
+                        for ((slot_out, &x), &y) in out_buf.iter_mut().zip(a).zip(b) {
+                            *slot_out = if is_min { x.min(y) } else { x.max(y) };
                         }
                         let delay = &mut node_delay[r];
                         for x in out_buf.iter_mut() {
@@ -4342,5 +4402,198 @@ mod tests {
         assert_eq!(got.len(), wn);
         assert_eq!(got, &whole_out[..wn]);
         assert_eq!(whole.compiled().total_latency_base, 16);
+    }
+
+    fn minmax_node(is_min: bool, rate: Rate, a: usize, b: usize) -> ExecNode {
+        if is_min {
+            ExecNode::min("mm", rate, a, b)
+        } else {
+            ExecNode::max("mm", rate, a, b)
+        }
+    }
+
+    fn run_minmax_graph(nodes: &[ExecNode], master: usize, xs: &[i32], ys: &[i32]) -> Vec<i32> {
+        let mut ex = Executor::prepare(nodes, master, xs.len()).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(xs.len(), &[xs, ys], &mut out).unwrap();
+        out[..n].to_vec()
+    }
+
+    #[test]
+    fn minmax_node_validates_shape() {
+        for is_min in [true, false] {
+            let with_inputs = |inputs: Vec<usize>| ExecNode {
+                inputs,
+                ..minmax_node(is_min, base(), 0, 1)
+            };
+            for bad in [Vec::new(), vec![0], vec![0, 1, 0]] {
+                let nodes = vec![
+                    ExecNode::source("s0", base()),
+                    ExecNode::source("s1", base()),
+                    with_inputs(bad),
+                ];
+                assert_eq!(
+                    compile_exec(&nodes, 2),
+                    Err(ExecError::BadArity { node: 2 })
+                );
+            }
+            let nodes = vec![
+                ExecNode::source("s0", base()),
+                ExecNode::source("s1", base()),
+                minmax_node(is_min, base(), 0, 1),
+            ];
+            let compiled = compile_exec(&nodes, 2).unwrap();
+            assert_eq!(compiled.total_latency_base, 0);
+            assert_eq!(compiled.pad[2], vec![0, 0]);
+        }
+    }
+
+    #[test]
+    fn minmax_node_semantics_and_lattice() {
+        let xs = [-ONE, -ONE / 2, 0, ONE / 2, ONE, -ONE, 300];
+        let ys = [ONE, -ONE / 3, 0, ONE, -ONE / 2, -ONE, -300];
+        for is_min in [true, false] {
+            let nodes = vec![
+                ExecNode::source("s0", base()),
+                ExecNode::source("s1", base()),
+                minmax_node(is_min, base(), 0, 1),
+            ];
+            let got = run_minmax_graph(&nodes, 2, &xs, &ys);
+            let expect: Vec<i32> = if is_min {
+                xs.iter().zip(&ys).map(|(&a, &b)| a.min(b)).collect()
+            } else {
+                xs.iter().zip(&ys).map(|(&a, &b)| a.max(b)).collect()
+            };
+            assert_eq!(got, expect);
+            // 交换两输入结果不变；与自身运算幂等。
+            let swapped = run_minmax_graph(&nodes, 2, &ys, &xs);
+            assert_eq!(swapped, got);
+            let same = run_minmax_graph(&nodes, 2, &xs, &xs);
+            assert_eq!(same, xs.to_vec());
+            assert!(got.iter().all(|&v| (-ONE..=ONE).contains(&v)));
+        }
+
+        // 吸收律：min(a, max(a, b)) = a，max(a, min(a, b)) = a。
+        let absorb_min = vec![
+            ExecNode::source("s0", base()),
+            ExecNode::source("s1", base()),
+            ExecNode::max("mx", base(), 0, 1),
+            ExecNode::min("mn", base(), 2, 0),
+        ];
+        assert_eq!(run_minmax_graph(&absorb_min, 3, &xs, &ys), xs.to_vec());
+        let absorb_max = vec![
+            ExecNode::source("s0", base()),
+            ExecNode::source("s1", base()),
+            ExecNode::min("mn", base(), 0, 1),
+            ExecNode::max("mx", base(), 2, 0),
+        ];
+        assert_eq!(run_minmax_graph(&absorb_max, 3, &xs, &ys), xs.to_vec());
+    }
+
+    #[test]
+    fn minmax_node_matches_reference_and_stays_bounded() {
+        let mut seed = 0x4d1a_11eeu64;
+        let mut lcg = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as u32
+        };
+        let span = 2 * (ONE as u32) + 1;
+        for _case in 0..16 {
+            let xs: Vec<i32> = (0..96).map(|_| (lcg() % span) as i32 - ONE).collect();
+            let ys: Vec<i32> = (0..96).map(|_| (lcg() % span) as i32 - ONE).collect();
+            for is_min in [true, false] {
+                let nodes = vec![
+                    ExecNode::source("s0", base()),
+                    ExecNode::source("s1", base()),
+                    minmax_node(is_min, base(), 0, 1),
+                ];
+                let got = run_minmax_graph(&nodes, 2, &xs, &ys);
+                let expect: Vec<i32> = if is_min {
+                    xs.iter().zip(&ys).map(|(&a, &b)| a.min(b)).collect()
+                } else {
+                    xs.iter().zip(&ys).map(|(&a, &b)| a.max(b)).collect()
+                };
+                assert_eq!(got, expect);
+                assert!(got.iter().all(|&v| (-ONE..=ONE).contains(&v)));
+            }
+        }
+    }
+
+    #[test]
+    fn minmax_node_chunking_latency_and_polyphase_edge() {
+        let xs: Vec<i32> = (0..73).map(|i| ((i * 41) % 1201) - 600).collect();
+        let ys: Vec<i32> = (0..73).map(|i| ((i * 97) % 1201) - 600).collect();
+        for is_min in [true, false] {
+            let base_nodes = vec![
+                ExecNode::source("s0", base()),
+                ExecNode::source("s1", base()),
+                minmax_node(is_min, base(), 0, 1),
+            ];
+            let expect: Vec<i32> = if is_min {
+                xs.iter().zip(&ys).map(|(&a, &b)| a.min(b)).collect()
+            } else {
+                xs.iter().zip(&ys).map(|(&a, &b)| a.max(b)).collect()
+            };
+            let mut whole = Executor::prepare(&base_nodes, 2, xs.len()).unwrap();
+            let mut whole_out = vec![0; whole.max_output_block()];
+            let wn = whole
+                .process_block(xs.len(), &[&xs, &ys], &mut whole_out)
+                .unwrap();
+            assert_eq!(&whole_out[..wn], &expect[..]);
+
+            // with_latency 延迟线 + 跨空块分块。
+            let mut del = minmax_node(is_min, base(), 0, 1);
+            del = del.with_latency(2);
+            let nodes = vec![
+                ExecNode::source("s0", base()),
+                ExecNode::source("s1", base()),
+                del,
+            ];
+            let mut ex = Executor::prepare(&nodes, 2, 5).unwrap();
+            let mut got = Vec::new();
+            let mut buf = vec![0; ex.max_output_block()];
+            let sizes = [0usize, 1, 4, 0, 5, 2];
+            let mut pos = 0usize;
+            let mut idx = 0usize;
+            while pos < 8 {
+                let len = sizes[idx % sizes.len()].min(8 - pos);
+                idx += 1;
+                let n = ex.process_block(len, &[&xs, &ys], &mut buf).unwrap();
+                got.extend_from_slice(&buf[..n]);
+                pos += len;
+            }
+            assert_eq!(
+                got,
+                vec![0, 0, expect[0], expect[1], expect[2], expect[3], expect[4], expect[5]]
+            );
+
+            // 两路 48 kHz 源经多相 FIR 边到 72 kHz 后接 Min/Max：整块与逐块一致，边延迟 16。
+            let nodes = vec![
+                ExecNode::source("s0", base()),
+                ExecNode::source("s1", base()),
+                minmax_node(is_min, Rate::new(3, 2).unwrap(), 0, 1),
+            ];
+            let src0: Vec<i32> = (0..48).map(|i| ((i * 31) % 601) - 300).collect();
+            let src1: Vec<i32> = (0..48).map(|i| ((i * 59) % 701) - 350).collect();
+            let mut whole =
+                Executor::prepare_with_resampling(&nodes, 2, 48, ResampleMode::PolyphaseFir)
+                    .unwrap();
+            let mut whole_out = vec![0; whole.max_output_block()];
+            let wn = whole
+                .process_block(48, &[&src0, &src1], &mut whole_out)
+                .unwrap();
+            let mut chunked =
+                Executor::prepare_with_resampling(&nodes, 2, 1, ResampleMode::PolyphaseFir)
+                    .unwrap();
+            let mut got = Vec::new();
+            let mut buf = vec![0; chunked.max_output_block()];
+            for _ in 0..48 {
+                let n = chunked.process_block(1, &[&src0, &src1], &mut buf).unwrap();
+                got.extend_from_slice(&buf[..n]);
+            }
+            assert_eq!(got.len(), wn);
+            assert_eq!(got, &whole_out[..wn]);
+            assert_eq!(chunked.compiled().total_latency_base, 16);
+        }
     }
 }
