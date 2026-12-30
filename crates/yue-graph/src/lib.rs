@@ -12,7 +12,7 @@ pub mod exec;
 
 pub use exec::{
     compile_exec, compile_exec_with_resampling, BiquadCoeffs, ExecCompiled, ExecError, ExecNode,
-    Executor, Op, Rate, ResampleMode, BIQUAD_COEF_MAX, MAX_BASE_BLOCK, MAX_FIR_TAPS,
+    Executor, Op, Rate, ResampleMode, BIQUAD_COEF_MAX, MAX_BASE_BLOCK, MAX_FIR_TAPS, MAX_SLEW_STEP,
     MAX_WORK_SAMPLES,
 };
 

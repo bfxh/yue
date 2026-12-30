@@ -14,6 +14,7 @@ import Yue.GraphFir
 import Yue.GraphBiquad
 import Yue.GraphOnePole
 import Yue.GraphMul
+import Yue.GraphSlew
 import Yue.Resample
 import Yue.ResampleFir
 import Yue.Auth

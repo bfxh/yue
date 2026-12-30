@@ -2,7 +2,7 @@
 use libfuzzer_sys::fuzz_target;
 use yue_graph::{
     compile_exec, compile_exec_with_resampling, BiquadCoeffs, ExecError, ExecNode, Executor, Op,
-    Rate, ResampleMode, BIQUAD_COEF_MAX,
+    Rate, ResampleMode, BIQUAD_COEF_MAX, MAX_SLEW_STEP,
 };
 
 fn rate_from(bits: u8) -> Rate {
@@ -21,7 +21,7 @@ fuzz_target!(|data: &[u8]| {
         let base = 1 + i * 4;
         let b = |k: usize| data.get(base + k).copied().unwrap_or(0);
         let rate = rate_from(b(0));
-        let kind = if i == 0 { 0 } else { b(1) % 7 };
+        let kind = if i == 0 { 0 } else { b(1) % 8 };
         let mut node = match kind {
             0 => ExecNode::source(format!("n{i}"), rate),
             1 => {
@@ -69,6 +69,17 @@ fuzz_target!(|data: &[u8]| {
                 let a = b(2) as usize % i;
                 let c = b(3) as usize % i;
                 ExecNode::mul(format!("n{i}"), rate, a, c)
+            }
+            7 => {
+                let input = b(2) as usize % i;
+                let step = match b(3) % 4 {
+                    0 => 0,
+                    1 => MAX_SLEW_STEP,
+                    2 => i64::from(b(3)) << 22,
+                    _ => ((i64::from(b(3)) << 24) | (i64::from(b(2)) << 12))
+                        % (MAX_SLEW_STEP + 1),
+                };
+                ExecNode::slew(format!("n{i}"), rate, input, step)
             }
             _ => {
                 let input = b(2) as usize % i;

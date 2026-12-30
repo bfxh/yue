@@ -28,6 +28,8 @@ pub const MAX_WORK_SAMPLES: usize = 16_777_216;
 pub const MAX_FIR_TAPS: usize = 257;
 /// 双二阶节点系数的最大绝对值：`2 * ONE = 2^31`（等价于 Q1.30 的 ±2.0）。
 pub const BIQUAD_COEF_MAX: i64 = 2 * (ONE as i64);
+/// 压摆率限制节点的最大每步变化量：`2 * ONE = 2^31`（样本值域 `[-ONE, ONE]` 下的最大差值）。
+pub const MAX_SLEW_STEP: i64 = 2 * (ONE as i64);
 
 /// 双二阶（biquad）节点系数：Q1.30 定点，与样本共用同一 `ONE = 2^30` 标度。
 ///
@@ -145,6 +147,10 @@ pub enum Op {
     /// 双输入 Q31 乘法（VCA / 环形调制）节点：输入必须恰好 2 路，零固有延迟，
     /// `y[n] = sat((a[n] * b[n] + HALF) >> 30)`，输出恒在 `[-ONE, ONE]`。
     Mul,
+    /// 单输入压摆率限制（slew limiter / rate limiter）节点：零固有延迟，每步输出相对
+    /// 上一输出最多变化 `step`（Q1.30 差值，`[0, MAX_SLEW_STEP]`）：
+    /// 输出朝输入移动 `step`，差距不超过 `step` 时直接取输入。
+    Slew(i64),
 }
 
 /// 执行图节点定义。
@@ -290,6 +296,27 @@ impl ExecNode {
         }
     }
 
+    /// 创建一个单输入压摆率限制（slew limiter）节点（零固有延迟）。
+    ///
+    /// `step` 是每个节点样本允许的最大变化量（Q1.30 差值，必须在
+    /// `[0, MAX_SLEW_STEP]`，`MAX_SLEW_STEP = 2·ONE`；越界在编译时返回
+    /// [`ExecError::SlewStepOutOfRange`]）。设上一输出为 `y`、输入为 `x`：
+    /// `x - y > step` 时 `y' = y + step`，`x - y < -step` 时 `y' = y - step`，
+    /// 否则 `y' = x`；结果削波到 `[-ONE, ONE]`。`step = 0` 保持上一输出（初值 0），
+    /// `step = 2·ONE` 在值域内是恒等直通。
+    #[must_use]
+    pub fn slew(name: impl Into<String>, rate: Rate, input: usize, step: i64) -> Self {
+        Self {
+            name: name.into(),
+            rate,
+            latency: 0,
+            inputs: vec![input],
+            op: Op::Slew(step),
+            taps: Vec::new(),
+            biquad: None,
+        }
+    }
+
     /// 设置节点自身延迟（节点采样率下的样本数）。
     #[must_use]
     pub fn with_latency(mut self, latency: u32) -> Self {
@@ -314,7 +341,7 @@ pub enum ExecError {
     },
     /// `master` 下标越界。
     BadOutput(usize),
-    /// 节点算子与输入数量不匹配（Source 带输入、Gain/Fir/Biquad/OnePole 非单输入、
+    /// 节点算子与输入数量不匹配（Source 带输入、Gain/Fir/Biquad/OnePole/Slew 非单输入、
     /// Mul 非双输入、Mix 空输入）。
     BadArity {
         /// 出错节点（原始下标）。
@@ -439,6 +466,11 @@ pub enum ExecError {
         /// 出错节点（原始下标）。
         node: usize,
     },
+    /// 压摆率限制节点步长不在 `[0, MAX_SLEW_STEP]`。
+    SlewStepOutOfRange {
+        /// 出错节点（原始下标）。
+        node: usize,
+    },
 }
 
 impl fmt::Display for ExecError {
@@ -505,6 +537,9 @@ impl fmt::Display for ExecError {
             }
             Self::OnePoleCoefOutOfRange { node } => {
                 write!(f, "node {node} one-pole coefficient outside [0, ONE]")
+            }
+            Self::SlewStepOutOfRange { node } => {
+                write!(f, "node {node} slew step outside [0, MAX_SLEW_STEP]")
             }
         }
     }
@@ -690,6 +725,14 @@ pub fn compile_exec_with_resampling(
             Op::Mul => {
                 if node.inputs.len() != 2 {
                     return Err(ExecError::BadArity { node: i });
+                }
+            }
+            Op::Slew(step) => {
+                if node.inputs.len() != 1 {
+                    return Err(ExecError::BadArity { node: i });
+                }
+                if !(0..=MAX_SLEW_STEP).contains(&step) {
+                    return Err(ExecError::SlewStepOutOfRange { node: i });
                 }
             }
         }
@@ -957,6 +1000,29 @@ fn mul_step(a: i32, b: i32) -> i32 {
     sat_shift_q30(i128::from(a) * i128::from(b))
 }
 
+/// `Op::Slew` 节点单个样本：把输出朝输入移动至多 `step`（`step ∈ [0, MAX_SLEW_STEP]`）。
+///
+/// 设上一输出为 `y`、输入为 `x`：`x - y > step` 时 `y + step`，`x - y < -step` 时
+/// `y - step`，否则直接取 `x`；最后削波到 `[-ONE, ONE]`（在 `x`/`y` 值域内且 `step ≥ 0`
+/// 时分支结果本就在 `y` 与 `x` 之间，削波不改变值）。中间量用 `i64`：`x - y` 最大
+/// 可达 `2·ONE = 2^31`，超出 `i32` 范围。
+#[inline]
+fn slew_step(step: i64, state: &mut i32, x: i32) -> i32 {
+    let y = i64::from(*state);
+    let xi = i64::from(x);
+    let delta = xi - y;
+    let next = if delta > step {
+        y + step
+    } else if delta < -step {
+        y - step
+    } else {
+        xi
+    };
+    let out = next.clamp(-i64::from(ONE), i64::from(ONE)) as i32;
+    *state = out;
+    out
+}
+
 /// 预分配好的多速率图执行器。
 pub struct Executor {
     compiled: ExecCompiled,
@@ -967,6 +1033,7 @@ pub struct Executor {
     biquad_coeffs: Vec<Option<BiquadCoeffs>>,
     biquad_state: Vec<BiquadState>,
     onepole_state: Vec<i32>,
+    slew_state: Vec<i32>,
     orig: Vec<usize>,
     rank_of_node: Vec<usize>,
     inputs_rank: Vec<Vec<usize>>,
@@ -1103,6 +1170,7 @@ impl Executor {
             order.iter().map(|&i| nodes[i].biquad).collect();
         let biquad_state = vec![BiquadState::default(); n];
         let onepole_state = vec![0i32; n];
+        let slew_state = vec![0i32; n];
         let mut buffers = Vec::with_capacity(n);
         for (rank, &r) in rates.iter().enumerate() {
             let cap = max_block_len(r, max_base_block).ok_or(ExecError::InvalidBlockSize)?;
@@ -1195,6 +1263,7 @@ impl Executor {
             biquad_coeffs,
             biquad_state,
             onepole_state,
+            slew_state,
             orig,
             rank_of_node,
             inputs_rank,
@@ -1329,6 +1398,7 @@ impl Executor {
             biquad_coeffs,
             biquad_state,
             onepole_state,
+            slew_state,
             orig,
             inputs_rank,
             source_slot,
@@ -1364,7 +1434,13 @@ impl Executor {
                         pending[r] = Some(out_buf[len - 1]);
                     }
                 }
-                Op::Gain(_) | Op::Mix | Op::Fir | Op::Biquad | Op::OnePole(_) | Op::Mul => {
+                Op::Gain(_)
+                | Op::Mix
+                | Op::Fir
+                | Op::Biquad
+                | Op::OnePole(_)
+                | Op::Mul
+                | Op::Slew(_) => {
                     let (prev_buffers, rest) = buffers.split_at_mut(r);
                     let out_buf = &mut rest[0][..len];
                     let gain = match op {
@@ -1503,6 +1579,17 @@ impl Executor {
                         let b = &edges[r][1].scratch[..len];
                         for ((slot_out, &sa), &sb) in out_buf.iter_mut().zip(a).zip(b) {
                             *slot_out = mul_step(sa, sb);
+                        }
+                        let delay = &mut node_delay[r];
+                        for x in out_buf.iter_mut() {
+                            *x = delay.push(*x);
+                        }
+                    } else if let Op::Slew(step) = op {
+                        let state = &mut slew_state[r];
+                        for (slot_out, &sample) in
+                            out_buf.iter_mut().zip(&edges[r][0].scratch[..len])
+                        {
+                            *slot_out = slew_step(step, state, sample);
                         }
                         let delay = &mut node_delay[r];
                         for x in out_buf.iter_mut() {
@@ -2889,6 +2976,202 @@ mod tests {
             let n = chunked
                 .process_block(1, &[&src_a, &src_b], &mut buf)
                 .unwrap();
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(got.len(), wn);
+        assert_eq!(got, &whole_out[..wn]);
+        assert_eq!(chunked.compiled().total_latency_base, 16);
+    }
+
+    fn direct_slew(step: i64, xs: &[i32]) -> Vec<i32> {
+        let mut y = 0i64;
+        xs.iter()
+            .map(|&x| {
+                let xi = i64::from(x);
+                let delta = xi - y;
+                y = if delta > step {
+                    y + step
+                } else if delta < -step {
+                    y - step
+                } else {
+                    xi
+                };
+                y = y.clamp(-i64::from(ONE), i64::from(ONE));
+                y as i32
+            })
+            .collect()
+    }
+
+    #[test]
+    fn slew_node_validates_step_and_shape() {
+        let src = ExecNode::source("s", base());
+        for bad_inputs in [Vec::new(), vec![0, 0]] {
+            let node = ExecNode {
+                inputs: bad_inputs,
+                ..ExecNode::slew("r", base(), 0, 1)
+            };
+            assert_eq!(
+                compile_exec(&[src.clone(), node], 1),
+                Err(ExecError::BadArity { node: 1 })
+            );
+        }
+        for bad in [-1, MAX_SLEW_STEP + 1, i64::MIN, i64::MAX] {
+            assert_eq!(
+                compile_exec(&[src.clone(), ExecNode::slew("r", base(), 0, bad)], 1),
+                Err(ExecError::SlewStepOutOfRange { node: 1 })
+            );
+        }
+        for step in [0, 1, i64::from(ONE), MAX_SLEW_STEP] {
+            let nodes = vec![src.clone(), ExecNode::slew("r", base(), 0, step)];
+            let compiled = compile_exec(&nodes, 1).unwrap();
+            assert_eq!(compiled.total_latency_base, 0);
+            assert_eq!(compiled.pad[1], vec![0]);
+        }
+    }
+
+    #[test]
+    fn slew_node_hold_identity_and_ramp_response() {
+        let xs: Vec<i32> = (0..41).map(|i| ((i * 73) % 2001) - 1000).collect();
+
+        // step = 0：保持上一输出；零初态下对任意输入保持静音。
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::slew("r", base(), 0, 0),
+        ];
+        let mut ex = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(xs.len(), &[&xs], &mut out).unwrap();
+        assert!(out[..n].iter().all(|&v| v == 0));
+        assert_eq!(direct_slew(0, &xs), vec![0; xs.len()]);
+
+        // step = MAX_SLEW_STEP：值域内恒等直通。
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::slew("r", base(), 0, MAX_SLEW_STEP),
+        ];
+        let mut ex = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(xs.len(), &[&xs], &mut out).unwrap();
+        assert_eq!(&out[..n], &xs[..]);
+        assert_eq!(direct_slew(MAX_SLEW_STEP, &xs), xs);
+
+        // 固定目标 ONE、step = ONE/4：每步上升 ONE/4，4 步到达并保持。
+        let step = i64::from(ONE / 4);
+        let ramp = [ONE; 6];
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::slew("r", base(), 0, step),
+        ];
+        let mut ex = Executor::prepare(&nodes, 1, ramp.len()).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(ramp.len(), &[&ramp], &mut out).unwrap();
+        assert_eq!(&out[..n], &[ONE / 4, ONE / 2, ONE - ONE / 4, ONE, ONE, ONE]);
+        assert_eq!(&out[..n], &direct_slew(step, &ramp)[..]);
+    }
+
+    #[test]
+    fn slew_node_matches_reference_and_stays_bounded() {
+        let mut seed = 0x51e0_7a1bu64;
+        let mut lcg = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as u32
+        };
+        let span = 2 * (ONE as u32) + 1;
+        let max_step = MAX_SLEW_STEP as u64;
+        for case in 0..16 {
+            let step = match case {
+                0 => 0,
+                1 => 1,
+                2 => i64::from(ONE / 3),
+                3 => MAX_SLEW_STEP,
+                _ => {
+                    let wide = (u64::from(lcg()) << 32) | u64::from(lcg());
+                    (wide % (max_step + 1)) as i64
+                }
+            };
+            let xs: Vec<i32> = (0..96).map(|_| (lcg() % span) as i32 - ONE).collect();
+            let expect = direct_slew(step, &xs);
+            let nodes = vec![
+                ExecNode::source("s", base()),
+                ExecNode::slew("r", base(), 0, step),
+            ];
+            let mut ex = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+            let mut out = vec![0; ex.max_output_block()];
+            let n = ex.process_block(xs.len(), &[&xs], &mut out).unwrap();
+            assert_eq!(&out[..n], &expect[..], "slew case {case}");
+            assert!(out[..n].iter().all(|&v| (-ONE..=ONE).contains(&v)));
+            let mut prev = 0i64;
+            for &v in &out[..n] {
+                let diff = (i64::from(v) - prev).abs();
+                assert!(diff <= step, "slew step bound case {case}: {diff} > {step}");
+                prev = i64::from(v);
+            }
+        }
+    }
+
+    #[test]
+    fn slew_node_chunking_latency_and_polyphase_edge() {
+        let step = i64::from(ONE / 3);
+        let xs: Vec<i32> = (0..73).map(|i| ((i * 41) % 1201) - 600).collect();
+        let expect = direct_slew(step, &xs);
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::slew("r", base(), 0, step),
+        ];
+        let mut whole = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+        let mut whole_out = vec![0; whole.max_output_block()];
+        let wn = whole
+            .process_block(xs.len(), &[&xs], &mut whole_out)
+            .unwrap();
+        assert_eq!(&whole_out[..wn], &expect[..]);
+
+        let mut ex = Executor::prepare(&nodes, 1, 5).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; ex.max_output_block()];
+        let sizes = [0usize, 1, 4, 0, 5, 2, 0, 3];
+        let mut pos = 0usize;
+        let mut idx = 0usize;
+        while pos < xs.len() {
+            let len = sizes[idx % sizes.len()].min(xs.len() - pos);
+            idx += 1;
+            let n = ex.process_block(len, &[&xs], &mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+            pos += len;
+        }
+        assert_eq!(got, expect);
+
+        // 声明的 latency 由节点延迟线实现（压摆率限制本身零固有延迟）。
+        let delayed = vec![
+            ExecNode::source("s", base()),
+            ExecNode::slew("r", base(), 0, step).with_latency(2),
+        ];
+        let mut ex = Executor::prepare(&delayed, 1, 8).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(8, &[&xs], &mut out).unwrap();
+        assert_eq!(
+            &out[..n],
+            &[0, 0, expect[0], expect[1], expect[2], expect[3], expect[4], expect[5]]
+        );
+
+        // 多相 FIR 重采样边后接压摆率限制：整块与逐块一致；边延迟 16 基准样本。
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::slew("r", Rate::new(3, 2).unwrap(), 0, step),
+        ];
+        let src: Vec<i32> = (0..48).map(|i| ((i * 31) % 601) - 300).collect();
+        let mut whole =
+            Executor::prepare_with_resampling(&nodes, 1, src.len(), ResampleMode::PolyphaseFir)
+                .unwrap();
+        let mut whole_out = vec![0; whole.max_output_block()];
+        let wn = whole
+            .process_block(src.len(), &[&src], &mut whole_out)
+            .unwrap();
+        let mut chunked =
+            Executor::prepare_with_resampling(&nodes, 1, 1, ResampleMode::PolyphaseFir).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; chunked.max_output_block()];
+        for _ in 0..src.len() {
+            let n = chunked.process_block(1, &[&src], &mut buf).unwrap();
             got.extend_from_slice(&buf[..n]);
         }
         assert_eq!(got.len(), wn);
