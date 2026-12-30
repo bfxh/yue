@@ -139,6 +139,9 @@ pub enum Op {
     /// 单输入双二阶 IIR 节点（转置直接 II 型，零固有延迟，饱和算术）；系数存放在
     /// [`ExecNode::biquad`]，Q1.30 定点且在 `[-2·ONE, 2·ONE]`。
     Biquad,
+    /// 单输入单极点低通（指数平滑）节点（一阶 IIR，零固有延迟，饱和算术）；
+    /// 平滑系数是 Q1.30 定点且在 `[0, ONE]`，`ONE` 为直通、`0` 为保持。
+    OnePole(i32),
 }
 
 /// 执行图节点定义。
@@ -243,6 +246,25 @@ impl ExecNode {
             op: Op::Biquad,
             taps: Vec::new(),
             biquad: Some(coeffs),
+        }
+    }
+
+    /// 创建一个单输入单极点低通（指数平滑）节点（零固有延迟）。
+    ///
+    /// 平滑系数 `k` 为 Q1.30 定点 `[0, ONE]`：`ONE` 是恒等直通，`0` 保持上一输出
+    /// （初值 0）。差分方程为
+    /// `y[n] = sat((k*x[n] + (ONE - k)*y[n-1] + HALF) >> 30)`，每步输出饱和到
+    /// `[-ONE, ONE]`。越界系数在编译时返回 [`ExecError::OnePoleCoefOutOfRange`]。
+    #[must_use]
+    pub fn onepole(name: impl Into<String>, rate: Rate, input: usize, k: i32) -> Self {
+        Self {
+            name: name.into(),
+            rate,
+            latency: 0,
+            inputs: vec![input],
+            op: Op::OnePole(k),
+            taps: Vec::new(),
+            biquad: None,
         }
     }
 
@@ -389,6 +411,11 @@ pub enum ExecError {
         /// 出错节点（原始下标）。
         node: usize,
     },
+    /// 单极点节点系数不在 `[0, ONE]`。
+    OnePoleCoefOutOfRange {
+        /// 出错节点（原始下标）。
+        node: usize,
+    },
 }
 
 impl fmt::Display for ExecError {
@@ -452,6 +479,9 @@ impl fmt::Display for ExecError {
             }
             Self::InvalidBiquad { node } => {
                 write!(f, "node {node} has invalid biquad configuration")
+            }
+            Self::OnePoleCoefOutOfRange { node } => {
+                write!(f, "node {node} one-pole coefficient outside [0, ONE]")
             }
         }
     }
@@ -624,6 +654,14 @@ pub fn compile_exec_with_resampling(
                 };
                 if !coeffs.in_range() {
                     return Err(ExecError::BiquadCoefOutOfRange { node: i });
+                }
+            }
+            Op::OnePole(k) => {
+                if node.inputs.len() != 1 {
+                    return Err(ExecError::BadArity { node: i });
+                }
+                if !(0..=ONE).contains(&k) {
+                    return Err(ExecError::OnePoleCoefOutOfRange { node: i });
                 }
             }
         }
@@ -869,6 +907,19 @@ fn biquad_step(c: &BiquadCoeffs, s: &mut BiquadState, x: i32) -> i32 {
     y
 }
 
+/// 单极点节点单个样本：`y = sat((k*x + (ONE - k)*y_prev + HALF) >> 30)`。
+///
+/// `k` 在 `[0, ONE]`，`x` 与 `y_prev` 在 `[-ONE, ONE]`。两个权重非负且和为 `ONE`，
+/// 累加器绝对值不超过 `ONE²`（加 `HALF` 后仍远小于 `i64` 上界），结果恒在
+/// `[-ONE, ONE]`。`k = ONE` 时 `y = x`（直通）；`k = 0` 时 `y = y_prev`（保持）。
+#[inline]
+fn onepole_step(k: i32, state: &mut i32, x: i32) -> i32 {
+    let acc = i128::from(k) * i128::from(x) + i128::from(ONE - k) * i128::from(*state);
+    let y = sat_shift_q30(acc);
+    *state = y;
+    y
+}
+
 /// 预分配好的多速率图执行器。
 pub struct Executor {
     compiled: ExecCompiled,
@@ -878,6 +929,7 @@ pub struct Executor {
     fir_state: Vec<FirNodeState>,
     biquad_coeffs: Vec<Option<BiquadCoeffs>>,
     biquad_state: Vec<BiquadState>,
+    onepole_state: Vec<i32>,
     orig: Vec<usize>,
     rank_of_node: Vec<usize>,
     inputs_rank: Vec<Vec<usize>>,
@@ -1013,6 +1065,7 @@ impl Executor {
         let biquad_coeffs: Vec<Option<BiquadCoeffs>> =
             order.iter().map(|&i| nodes[i].biquad).collect();
         let biquad_state = vec![BiquadState::default(); n];
+        let onepole_state = vec![0i32; n];
         let mut buffers = Vec::with_capacity(n);
         for (rank, &r) in rates.iter().enumerate() {
             let cap = max_block_len(r, max_base_block).ok_or(ExecError::InvalidBlockSize)?;
@@ -1104,6 +1157,7 @@ impl Executor {
             fir_state,
             biquad_coeffs,
             biquad_state,
+            onepole_state,
             orig,
             rank_of_node,
             inputs_rank,
@@ -1237,6 +1291,7 @@ impl Executor {
             fir_state,
             biquad_coeffs,
             biquad_state,
+            onepole_state,
             orig,
             inputs_rank,
             source_slot,
@@ -1272,7 +1327,7 @@ impl Executor {
                         pending[r] = Some(out_buf[len - 1]);
                     }
                 }
-                Op::Gain(_) | Op::Mix | Op::Fir | Op::Biquad => {
+                Op::Gain(_) | Op::Mix | Op::Fir | Op::Biquad | Op::OnePole(_) => {
                     let (prev_buffers, rest) = buffers.split_at_mut(r);
                     let out_buf = &mut rest[0][..len];
                     let gain = match op {
@@ -1390,6 +1445,17 @@ impl Executor {
                             out_buf.iter_mut().zip(&edges[r][0].scratch[..len])
                         {
                             *slot_out = biquad_step(&coeffs, state, sample);
+                        }
+                        let delay = &mut node_delay[r];
+                        for x in out_buf.iter_mut() {
+                            *x = delay.push(*x);
+                        }
+                    } else if let Op::OnePole(k) = op {
+                        let state = &mut onepole_state[r];
+                        for (slot_out, &sample) in
+                            out_buf.iter_mut().zip(&edges[r][0].scratch[..len])
+                        {
+                            *slot_out = onepole_step(k, state, sample);
                         }
                         let delay = &mut node_delay[r];
                         for x in out_buf.iter_mut() {
@@ -2365,6 +2431,210 @@ mod tests {
         let nodes = vec![
             ExecNode::source("s", base()),
             ExecNode::biquad("b", Rate::new(3, 2).unwrap(), 0, c),
+        ];
+        let src: Vec<i32> = (0..48).map(|i| ((i * 31) % 601) - 300).collect();
+        let mut whole =
+            Executor::prepare_with_resampling(&nodes, 1, src.len(), ResampleMode::PolyphaseFir)
+                .unwrap();
+        let mut whole_out = vec![0; whole.max_output_block()];
+        let wn = whole
+            .process_block(src.len(), &[&src], &mut whole_out)
+            .unwrap();
+        let mut chunked =
+            Executor::prepare_with_resampling(&nodes, 1, 1, ResampleMode::PolyphaseFir).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; chunked.max_output_block()];
+        for _ in 0..src.len() {
+            let n = chunked.process_block(1, &[&src], &mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(got.len(), wn);
+        assert_eq!(got, &whole_out[..wn]);
+        assert_eq!(chunked.compiled().total_latency_base, 16);
+    }
+
+    fn direct_onepole(k: i32, xs: &[i32]) -> Vec<i32> {
+        let one = i128::from(ONE);
+        let half = 1i128 << 29;
+        let k128 = i128::from(k);
+        let mut y = 0i128;
+        xs.iter()
+            .map(|&x| {
+                y = ((k128 * i128::from(x) + (one - k128) * y + half) >> 30).clamp(-one, one);
+                y as i32
+            })
+            .collect()
+    }
+
+    #[test]
+    fn onepole_node_validates_coefficient_and_shape() {
+        let src = ExecNode::source("s", base());
+
+        let no_inputs = ExecNode {
+            inputs: Vec::new(),
+            ..ExecNode::onepole("p", base(), 0, ONE / 2)
+        };
+        assert_eq!(
+            compile_exec(&[src.clone(), no_inputs], 1),
+            Err(ExecError::BadArity { node: 1 })
+        );
+
+        for bad in [-1, ONE + 1, i32::MIN, i32::MAX] {
+            assert_eq!(
+                compile_exec(&[src.clone(), ExecNode::onepole("p", base(), 0, bad)], 1),
+                Err(ExecError::OnePoleCoefOutOfRange { node: 1 })
+            );
+        }
+
+        for k in [0, 1, ONE / 2, ONE] {
+            let nodes = vec![src.clone(), ExecNode::onepole("p", base(), 0, k)];
+            let compiled = compile_exec(&nodes, 1).unwrap();
+            assert_eq!(compiled.total_latency_base, 0);
+            assert_eq!(compiled.pad[1], vec![0]);
+        }
+    }
+
+    #[test]
+    fn onepole_node_identity_hold_and_impulse_response() {
+        // k = ONE：值域内恒等直通。
+        let xs: Vec<i32> = (0..41).map(|i| ((i * 73) % 2001) - 1000).collect();
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::onepole("p", base(), 0, ONE),
+        ];
+        let mut ex = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(xs.len(), &[&xs], &mut out).unwrap();
+        assert_eq!(&out[..n], &xs[..]);
+        assert_eq!(direct_onepole(ONE, &xs), xs);
+
+        // k = 0：保持上一输出；零初态下对任意输入保持静音。
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::onepole("p", base(), 0, 0),
+        ];
+        let mut ex = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(xs.len(), &[&xs], &mut out).unwrap();
+        assert!(out[..n].iter().all(|&v| v == 0));
+        assert_eq!(direct_onepole(0, &xs), vec![0; xs.len()]);
+
+        // k = ONE/2：单位脉冲响应为 1/2, 1/4, 1/8, ...（指数衰减）。
+        let impulse = [ONE, 0, 0, 0, 0, 0];
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::onepole("p", base(), 0, ONE / 2),
+        ];
+        let mut ex = Executor::prepare(&nodes, 1, impulse.len()).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex
+            .process_block(impulse.len(), &[&impulse], &mut out)
+            .unwrap();
+        assert_eq!(
+            &out[..n],
+            &[ONE / 2, ONE / 4, ONE / 8, ONE / 16, ONE / 32, ONE / 64]
+        );
+        assert_eq!(&out[..n], &direct_onepole(ONE / 2, &impulse)[..]);
+    }
+
+    #[test]
+    fn onepole_node_matches_reference_and_stays_bounded() {
+        let mut seed = 0x0e1e_7a1bu64;
+        let mut lcg = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as u32
+        };
+        let sample_span = 2 * (ONE as u32) + 1;
+        for case in 0..16 {
+            let k = match case {
+                0 => 0,
+                1 => ONE,
+                2 => ONE / 2,
+                _ => (lcg() % (ONE as u32 + 1)) as i32,
+            };
+            let xs: Vec<i32> = (0..96)
+                .map(|_| (lcg() % sample_span) as i32 - ONE)
+                .collect();
+            let nodes = vec![
+                ExecNode::source("s", base()),
+                ExecNode::onepole("p", base(), 0, k),
+            ];
+            let mut ex = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+            let mut out = vec![0; ex.max_output_block()];
+            let n = ex.process_block(xs.len(), &[&xs], &mut out).unwrap();
+            assert_eq!(&out[..n], &direct_onepole(k, &xs)[..]);
+            assert!(out[..n].iter().all(|&v| (-ONE..=ONE).contains(&v)));
+        }
+
+        // 常值输入从相同初值的状态出发是不动点：先喂到稳定后再喂同值，输出不变。
+        let k = ONE / 3;
+        let c = ONE / 4;
+        let xs = vec![c; 64];
+        let expect = direct_onepole(k, &xs);
+        let mut ex = Executor::prepare(
+            &[
+                ExecNode::source("s", base()),
+                ExecNode::onepole("p", base(), 0, k),
+            ],
+            1,
+            xs.len(),
+        )
+        .unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(xs.len(), &[&xs], &mut out).unwrap();
+        assert_eq!(&out[..n], &expect[..]);
+        // 收敛到常值附近：末样本与常值之差不大于 1。
+        assert!((out[n - 1] - c).abs() <= 1);
+    }
+
+    #[test]
+    fn onepole_node_chunking_latency_and_polyphase_edge() {
+        let k = ONE / 3;
+        let xs: Vec<i32> = (0..73).map(|i| ((i * 41) % 1201) - 600).collect();
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::onepole("p", base(), 0, k),
+        ];
+        let expect = direct_onepole(k, &xs);
+        let mut whole = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+        let mut whole_out = vec![0; whole.max_output_block()];
+        let wn = whole
+            .process_block(xs.len(), &[&xs], &mut whole_out)
+            .unwrap();
+        assert_eq!(&whole_out[..wn], &expect[..]);
+
+        let mut ex = Executor::prepare(&nodes, 1, 5).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; ex.max_output_block()];
+        let sizes = [0usize, 1, 4, 0, 5, 2, 0, 3];
+        let mut pos = 0usize;
+        let mut idx = 0usize;
+        while pos < xs.len() {
+            let len = sizes[idx % sizes.len()].min(xs.len() - pos);
+            idx += 1;
+            let n = ex.process_block(len, &[&xs], &mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+            pos += len;
+        }
+        assert_eq!(got, expect);
+
+        // 声明的 latency 由节点延迟线实现（单极点本身零固有延迟）。
+        let delayed = vec![
+            ExecNode::source("s", base()),
+            ExecNode::onepole("p", base(), 0, k).with_latency(2),
+        ];
+        let mut ex = Executor::prepare(&delayed, 1, 8).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(8, &[&xs], &mut out).unwrap();
+        assert_eq!(
+            &out[..n],
+            &[0, 0, expect[0], expect[1], expect[2], expect[3], expect[4], expect[5]]
+        );
+
+        // 多相 FIR 重采样边后接单极点：整块与逐块一致；边延迟 ceil(24 / 1.5) = 16。
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::onepole("p", Rate::new(3, 2).unwrap(), 0, k),
         ];
         let src: Vec<i32> = (0..48).map(|i| ((i * 31) % 601) - 300).collect();
         let mut whole =
