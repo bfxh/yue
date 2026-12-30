@@ -21,6 +21,7 @@ import Yue.GraphAbs
 import Yue.GraphBias
 import Yue.GraphConst
 import Yue.GraphMinMax
+import Yue.GraphSquare
 import Yue.Resample
 import Yue.ResampleFir
 import Yue.Auth

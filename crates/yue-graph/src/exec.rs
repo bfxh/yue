@@ -176,6 +176,9 @@ pub enum Op {
     /// 双输入取大（max / upper selector）节点：零固有延迟、无状态；
     /// 输出 `y[n] = max(a[n], b[n])`。
     Max,
+    /// 单输入平方（square）节点：零固有延迟、无状态；
+    /// 输出 `y[n] = sat((x[n] * x[n] + HALF) >> 30)`，恒为非负且在 `[0, ONE]` 内。
+    Square,
 }
 
 /// 执行图节点定义。
@@ -477,6 +480,24 @@ impl ExecNode {
         }
     }
 
+    /// 创建一个单输入平方（square）节点（零固有延迟、无状态）。
+    ///
+    /// 输入必须恰好一路（否则在编译时返回 [`ExecError::BadArity`]）。每个节点
+    /// 样本输出 `y[n] = sat((x[n] * x[n] + HALF) >> 30)`：`x = ±ONE` 取 `ONE`、
+    /// `x = 0` 取 `0`；输出恒非负且在 `[0, ONE]` 内，关于 0 对称。
+    #[must_use]
+    pub fn square(name: impl Into<String>, rate: Rate, input: usize) -> Self {
+        Self {
+            name: name.into(),
+            rate,
+            latency: 0,
+            inputs: vec![input],
+            op: Op::Square,
+            taps: Vec::new(),
+            biquad: None,
+        }
+    }
+
     /// 设置节点自身延迟（节点采样率下的样本数）。
     #[must_use]
     pub fn with_latency(mut self, latency: u32) -> Self {
@@ -501,7 +522,7 @@ pub enum ExecError {
     },
     /// `master` 下标越界。
     BadOutput(usize),
-    /// 节点算子与输入数量不匹配（Source/Const 带输入、Gain/Fir/Biquad/OnePole/Slew/DcBlock/Clamp/Abs/Bias
+    /// 节点算子与输入数量不匹配（Source/Const 带输入、Gain/Fir/Biquad/OnePole/Slew/DcBlock/Clamp/Abs/Bias/Square
     /// 非单输入、Mul/Min/Max 非双输入、Mix 空输入）。
     BadArity {
         /// 出错节点（原始下标）。
@@ -969,6 +990,11 @@ pub fn compile_exec_with_resampling(
                     return Err(ExecError::BadArity { node: i });
                 }
             }
+            Op::Square => {
+                if node.inputs.len() != 1 {
+                    return Err(ExecError::BadArity { node: i });
+                }
+            }
         }
     }
 
@@ -1232,6 +1258,15 @@ fn onepole_step(k: i32, state: &mut i32, x: i32) -> i32 {
 #[inline]
 fn mul_step(a: i32, b: i32) -> i32 {
     sat_shift_q30(i128::from(a) * i128::from(b))
+}
+
+/// `Op::Square` 节点单个样本：`y = sat((x * x + HALF) >> 30)`。
+///
+/// `x` 在 `[-ONE, ONE]` 时平方不超过 `ONE²`，四舍五入右移 30 后输出恒在
+/// `[0, ONE]`，关于 0 对称。
+#[inline]
+fn square_step(x: i32) -> i32 {
+    sat_shift_q30(i128::from(x) * i128::from(x))
 }
 
 /// `Op::Slew` 节点单个样本：把输出朝输入移动至多 `step`（`step ∈ [0, MAX_SLEW_STEP]`）。
@@ -1762,7 +1797,8 @@ impl Executor {
                 | Op::Abs
                 | Op::Bias(_)
                 | Op::Min
-                | Op::Max => {
+                | Op::Max
+                | Op::Square => {
                     let (prev_buffers, rest) = buffers.split_at_mut(r);
                     let out_buf = &mut rest[0][..len];
                     let gain = match op {
@@ -1964,6 +2000,16 @@ impl Executor {
                         let b = &edges[r][1].scratch[..len];
                         for ((slot_out, &x), &y) in out_buf.iter_mut().zip(a).zip(b) {
                             *slot_out = if is_min { x.min(y) } else { x.max(y) };
+                        }
+                        let delay = &mut node_delay[r];
+                        for x in out_buf.iter_mut() {
+                            *x = delay.push(*x);
+                        }
+                    } else if matches!(op, Op::Square) {
+                        for (slot_out, &sample) in
+                            out_buf.iter_mut().zip(&edges[r][0].scratch[..len])
+                        {
+                            *slot_out = square_step(sample);
                         }
                         let delay = &mut node_delay[r];
                         for x in out_buf.iter_mut() {
@@ -4595,5 +4641,154 @@ mod tests {
             assert_eq!(got, &whole_out[..wn]);
             assert_eq!(chunked.compiled().total_latency_base, 16);
         }
+    }
+
+    fn direct_square(xs: &[i32]) -> Vec<i32> {
+        xs.iter()
+            .map(|&x| {
+                let v = i128::from(x) * i128::from(x);
+                ((v + i128::from(ONE / 2)) >> 30).clamp(-i128::from(ONE), i128::from(ONE)) as i32
+            })
+            .collect()
+    }
+
+    #[test]
+    fn square_node_validates_shape() {
+        let src = ExecNode::source("s", base());
+        for bad in [Vec::new(), vec![0, 0]] {
+            let nodes = vec![
+                src.clone(),
+                ExecNode {
+                    inputs: bad,
+                    ..ExecNode::square("q", base(), 0)
+                },
+            ];
+            assert_eq!(
+                compile_exec(&nodes, 1),
+                Err(ExecError::BadArity { node: 1 })
+            );
+        }
+        let nodes = vec![src, ExecNode::square("q", base(), 0)];
+        let compiled = compile_exec(&nodes, 1).unwrap();
+        assert_eq!(compiled.total_latency_base, 0);
+        assert_eq!(compiled.pad[1], vec![0]);
+    }
+
+    #[test]
+    fn square_node_semantics_and_symmetry() {
+        let half = ONE / 2;
+        let probe = [-ONE, -ONE / 2, -half, -1, 0, 1, half, ONE / 2, ONE];
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::square("q", base(), 0),
+        ];
+        let mut ex = Executor::prepare(&nodes, 1, probe.len()).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(probe.len(), &[&probe], &mut out).unwrap();
+        let got = &out[..n];
+        assert_eq!(got, &direct_square(&probe)[..]);
+        assert_eq!(got[0], ONE);
+        assert_eq!(got[1], ONE / 4);
+        assert_eq!(got[4], 0);
+        assert_eq!(got[8], ONE);
+        assert!(got.iter().all(|&v| (0..=ONE).contains(&v)));
+
+        // 关于 0 对称；非负区间单调不降；与独立平方再取绝对值一致。
+        let xs: Vec<i32> = (-1000..=1000).step_by(25).collect();
+        let ys = direct_square(&xs);
+        let neg: Vec<i32> = xs.iter().map(|&x| -x).collect();
+        assert_eq!(direct_square(&neg), ys);
+        let nonneg: Vec<i32> = (0..=1000).step_by(25).collect();
+        let ys_nn = direct_square(&nonneg);
+        assert!(ys_nn.windows(2).all(|w| w[0] <= w[1]));
+    }
+
+    #[test]
+    fn square_node_matches_reference_and_stays_bounded() {
+        let mut seed = 0x5a17_11eeu64;
+        let mut lcg = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as u32
+        };
+        let span = 2 * (ONE as u32) + 1;
+        for _case in 0..16 {
+            let xs: Vec<i32> = (0..96).map(|_| (lcg() % span) as i32 - ONE).collect();
+            let nodes = vec![
+                ExecNode::source("s", base()),
+                ExecNode::square("q", base(), 0),
+            ];
+            let mut ex = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+            let mut out = vec![0; ex.max_output_block()];
+            let n = ex.process_block(xs.len(), &[&xs], &mut out).unwrap();
+            assert_eq!(&out[..n], &direct_square(&xs)[..]);
+            assert!(out[..n].iter().all(|&v| (0..=ONE).contains(&v)));
+        }
+    }
+
+    #[test]
+    fn square_node_chunking_latency_and_polyphase_edge() {
+        let xs: Vec<i32> = (0..73).map(|i| ((i * 37) % 1201) - 600).collect();
+        let expect = direct_square(&xs);
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::square("q", base(), 0),
+        ];
+        let mut whole = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+        let mut whole_out = vec![0; whole.max_output_block()];
+        let wn = whole
+            .process_block(xs.len(), &[&xs], &mut whole_out)
+            .unwrap();
+        assert_eq!(&whole_out[..wn], &expect[..]);
+
+        let mut ex = Executor::prepare(&nodes, 1, 5).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; ex.max_output_block()];
+        let sizes = [0usize, 1, 4, 0, 5, 2, 0, 3];
+        let mut pos = 0usize;
+        let mut idx = 0usize;
+        while pos < xs.len() {
+            let len = sizes[idx % sizes.len()].min(xs.len() - pos);
+            idx += 1;
+            let n = ex.process_block(len, &[&xs], &mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+            pos += len;
+        }
+        assert_eq!(got, expect);
+
+        let delayed = vec![
+            ExecNode::source("s", base()),
+            ExecNode::square("q", base(), 0).with_latency(2),
+        ];
+        let mut ex = Executor::prepare(&delayed, 1, 8).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(8, &[&xs], &mut out).unwrap();
+        assert_eq!(
+            &out[..n],
+            &[0, 0, expect[0], expect[1], expect[2], expect[3], expect[4], expect[5]]
+        );
+
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::square("q", Rate::new(3, 2).unwrap(), 0),
+        ];
+        let src: Vec<i32> = (0..48).map(|i| ((i * 31) % 601) - 300).collect();
+        let mut whole =
+            Executor::prepare_with_resampling(&nodes, 1, src.len(), ResampleMode::PolyphaseFir)
+                .unwrap();
+        let mut whole_out = vec![0; whole.max_output_block()];
+        let wn = whole
+            .process_block(src.len(), &[&src], &mut whole_out)
+            .unwrap();
+        let mut chunked =
+            Executor::prepare_with_resampling(&nodes, 1, 1, ResampleMode::PolyphaseFir).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; chunked.max_output_block()];
+        for _ in 0..src.len() {
+            let n = chunked.process_block(1, &[&src], &mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(got.len(), wn);
+        assert_eq!(got, &whole_out[..wn]);
+        assert_eq!(chunked.compiled().total_latency_base, 16);
     }
 }

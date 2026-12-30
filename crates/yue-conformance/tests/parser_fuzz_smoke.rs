@@ -272,7 +272,7 @@ fn exercise_graph(data: &[u8]) {
         let b = |k: usize| data.get(base + k).copied().unwrap_or(0);
         let rate = Rate::new(u32::from(b(0) % 7) + 1, u32::from((b(0) / 7) % 7) + 1)
             .expect("nonzero rate");
-        let mut node = match if i == 0 { 0 } else { b(1) % 15 } {
+        let mut node = match if i == 0 { 0 } else { b(1) % 16 } {
             0 => ExecNode::source(format!("n{i}"), rate),
             1 => {
                 let input = b(2) as usize % i;
@@ -379,6 +379,10 @@ fn exercise_graph(data: &[u8]) {
                 let a = b(2) as usize % i;
                 let c = (a + 1 + usize::from(b(3)) % i) % i;
                 ExecNode::max(format!("n{i}"), rate, a, c)
+            }
+            15 => {
+                let input = b(2) as usize % i;
+                ExecNode::square(format!("n{i}"), rate, input)
             }
             _ => {
                 let input = b(2) as usize % i;
@@ -637,7 +641,7 @@ fn committed_fuzz_seed_corpus_is_exercised() {
             }
         }
     }
-    assert!(total >= 68, "expected committed seed files, got {total}");
+    assert!(total >= 70, "expected committed seed files, got {total}");
     assert!(rle_seen >= 5, "expected RLE seeds, got {rle_seen}");
 }
 
