@@ -1433,7 +1433,7 @@ theorem dropFirstRetained_exists (vs : List Voice) (h : 0 < retainedCount vs) :
   | nil => simp [retainedCount] at h
   | cons v vs ih =>
       by_cases hv : v.state = .active
-      · simp only [retainedCount, hv, ite_true, Nat.zero_add] at h
+      · simp only [retainedCount, hv, Nat.zero_add] at h
         obtain ⟨rest, hr⟩ := ih h
         simp only [dropFirstRetained, hv, ite_true, hr]
         exact ⟨v :: rest, rfl⟩
