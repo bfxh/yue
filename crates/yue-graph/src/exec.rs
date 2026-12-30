@@ -156,6 +156,10 @@ pub enum Op {
     /// 反馈系数 `r` 是 Q1.30 定点且在 `[0, ONE]`，`ONE` 在值域内是恒等直通、
     /// `0` 是一阶差分（零初态下首样本直通，其后 `sat(x[n] - x[n-1])`）。
     DcBlock(i32),
+    /// 单输入硬限幅（clamp / hard clip）节点：零固有延迟、无状态；限幅值 `limit`
+    /// 是 Q1.30 定点且在 `[0, ONE]`，输出 `y[n] = clamp(x[n], -limit, limit)`，
+    /// 因此 `limit = ONE` 在值域内是恒等直通、`limit = 0` 恒为静音。
+    Clamp(i32),
 }
 
 /// 执行图节点定义。
@@ -343,6 +347,26 @@ impl ExecNode {
         }
     }
 
+    /// 创建一个单输入硬限幅（clamp / hard clip）节点（零固有延迟、无状态）。
+    ///
+    /// `limit` 是 Q1.30 限幅值，必须在 `[0, ONE]`（越界在编译时返回
+    /// [`ExecError::ClampLimitOutOfRange`]）。每个节点样本输出
+    /// `y[n] = clamp(x[n], -limit, limit)`：`x > limit` 取 `limit`，`x < -limit`
+    /// 取 `-limit`，否则直通。`limit = ONE` 在值域内是恒等直通，`limit = 0`
+    /// 恒为静音；输出恒在 `[-limit, limit]`（也就在 `[-ONE, ONE]`）。
+    #[must_use]
+    pub fn clamp(name: impl Into<String>, rate: Rate, input: usize, limit: i32) -> Self {
+        Self {
+            name: name.into(),
+            rate,
+            latency: 0,
+            inputs: vec![input],
+            op: Op::Clamp(limit),
+            taps: Vec::new(),
+            biquad: None,
+        }
+    }
+
     /// 设置节点自身延迟（节点采样率下的样本数）。
     #[must_use]
     pub fn with_latency(mut self, latency: u32) -> Self {
@@ -367,7 +391,7 @@ pub enum ExecError {
     },
     /// `master` 下标越界。
     BadOutput(usize),
-    /// 节点算子与输入数量不匹配（Source 带输入、Gain/Fir/Biquad/OnePole/Slew/DcBlock
+    /// 节点算子与输入数量不匹配（Source 带输入、Gain/Fir/Biquad/OnePole/Slew/DcBlock/Clamp
     /// 非单输入、Mul 非双输入、Mix 空输入）。
     BadArity {
         /// 出错节点（原始下标）。
@@ -502,6 +526,11 @@ pub enum ExecError {
         /// 出错节点（原始下标）。
         node: usize,
     },
+    /// 硬限幅节点限幅值不在 `[0, ONE]`。
+    ClampLimitOutOfRange {
+        /// 出错节点（原始下标）。
+        node: usize,
+    },
 }
 
 impl fmt::Display for ExecError {
@@ -574,6 +603,9 @@ impl fmt::Display for ExecError {
             }
             Self::DcBlockCoefOutOfRange { node } => {
                 write!(f, "node {node} dc-block coefficient outside [0, ONE]")
+            }
+            Self::ClampLimitOutOfRange { node } => {
+                write!(f, "node {node} clamp limit outside [0, ONE]")
             }
         }
     }
@@ -775,6 +807,14 @@ pub fn compile_exec_with_resampling(
                 }
                 if !(0..=ONE).contains(&r) {
                     return Err(ExecError::DcBlockCoefOutOfRange { node: i });
+                }
+            }
+            Op::Clamp(limit) => {
+                if node.inputs.len() != 1 {
+                    return Err(ExecError::BadArity { node: i });
+                }
+                if !(0..=ONE).contains(&limit) {
+                    return Err(ExecError::ClampLimitOutOfRange { node: i });
                 }
             }
         }
@@ -1086,6 +1126,21 @@ fn dcblock_step(r: i32, state: &mut DcBlockState, x: i32) -> i32 {
     state.x1 = x;
     state.y1 = y;
     y
+}
+
+/// `Op::Clamp` 节点单个样本：`clamp(x, -limit, limit)`（`limit ∈ [0, ONE]`）。
+///
+/// `x > limit` 取 `limit`，`x < -limit` 取 `-limit`，否则直通；输出恒在
+/// `[-limit, limit]`。由于 `limit ≥ 0`，`-limit` 不会在 `i32` 上溢出。
+#[inline]
+fn clamp_step(limit: i32, x: i32) -> i32 {
+    if x > limit {
+        limit
+    } else if x < -limit {
+        -limit
+    } else {
+        x
+    }
 }
 
 /// 预分配好的多速率图执行器。
@@ -1510,7 +1565,8 @@ impl Executor {
                 | Op::OnePole(_)
                 | Op::Mul
                 | Op::Slew(_)
-                | Op::DcBlock(_) => {
+                | Op::DcBlock(_)
+                | Op::Clamp(_) => {
                     let (prev_buffers, rest) = buffers.split_at_mut(r);
                     let out_buf = &mut rest[0][..len];
                     let gain = match op {
@@ -1671,6 +1727,16 @@ impl Executor {
                             out_buf.iter_mut().zip(&edges[r][0].scratch[..len])
                         {
                             *slot_out = dcblock_step(r_coef, state, sample);
+                        }
+                        let delay = &mut node_delay[r];
+                        for x in out_buf.iter_mut() {
+                            *x = delay.push(*x);
+                        }
+                    } else if let Op::Clamp(limit) = op {
+                        for (slot_out, &sample) in
+                            out_buf.iter_mut().zip(&edges[r][0].scratch[..len])
+                        {
+                            *slot_out = clamp_step(limit, sample);
                         }
                         let delay = &mut node_delay[r];
                         for x in out_buf.iter_mut() {
@@ -3449,6 +3515,205 @@ mod tests {
         let nodes = vec![
             ExecNode::source("s", base()),
             ExecNode::dcblock("p", Rate::new(3, 2).unwrap(), 0, r),
+        ];
+        let src: Vec<i32> = (0..48).map(|i| ((i * 31) % 601) - 300).collect();
+        let mut whole =
+            Executor::prepare_with_resampling(&nodes, 1, src.len(), ResampleMode::PolyphaseFir)
+                .unwrap();
+        let mut whole_out = vec![0; whole.max_output_block()];
+        let wn = whole
+            .process_block(src.len(), &[&src], &mut whole_out)
+            .unwrap();
+        let mut chunked =
+            Executor::prepare_with_resampling(&nodes, 1, 1, ResampleMode::PolyphaseFir).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; chunked.max_output_block()];
+        for _ in 0..src.len() {
+            let n = chunked.process_block(1, &[&src], &mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(got.len(), wn);
+        assert_eq!(got, &whole_out[..wn]);
+        assert_eq!(chunked.compiled().total_latency_base, 16);
+    }
+
+    fn direct_clamp(limit: i32, xs: &[i32]) -> Vec<i32> {
+        xs.iter()
+            .map(|&x| {
+                if x > limit {
+                    limit
+                } else if x < -limit {
+                    -limit
+                } else {
+                    x
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn clamp_node_validates_limit_and_shape() {
+        let src = ExecNode::source("s", base());
+
+        let no_inputs = ExecNode {
+            inputs: Vec::new(),
+            ..ExecNode::clamp("c", base(), 0, ONE / 2)
+        };
+        assert_eq!(
+            compile_exec(&[src.clone(), no_inputs], 1),
+            Err(ExecError::BadArity { node: 1 })
+        );
+
+        let two_inputs = ExecNode {
+            inputs: vec![0, 0],
+            ..ExecNode::clamp("c", base(), 0, ONE / 2)
+        };
+        assert_eq!(
+            compile_exec(&[src.clone(), two_inputs], 1),
+            Err(ExecError::BadArity { node: 1 })
+        );
+
+        for bad in [-1, ONE + 1, i32::MIN, i32::MAX] {
+            assert_eq!(
+                compile_exec(&[src.clone(), ExecNode::clamp("c", base(), 0, bad)], 1),
+                Err(ExecError::ClampLimitOutOfRange { node: 1 })
+            );
+        }
+
+        for limit in [0, 1, ONE / 2, ONE] {
+            let nodes = vec![src.clone(), ExecNode::clamp("c", base(), 0, limit)];
+            let compiled = compile_exec(&nodes, 1).unwrap();
+            assert_eq!(compiled.total_latency_base, 0);
+            assert_eq!(compiled.pad[1], vec![0]);
+        }
+    }
+
+    #[test]
+    fn clamp_node_identity_silence_and_symmetry() {
+        let xs: Vec<i32> = (0..41).map(|i| ((i * 73) % 2001) - 1000).collect();
+
+        // limit = ONE：值域内恒等直通。
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::clamp("c", base(), 0, ONE),
+        ];
+        let mut ex = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(xs.len(), &[&xs], &mut out).unwrap();
+        assert_eq!(&out[..n], &xs[..]);
+        assert_eq!(direct_clamp(ONE, &xs), xs);
+
+        // limit = 0：任意输入恒为静音。
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::clamp("c", base(), 0, 0),
+        ];
+        let mut ex = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(xs.len(), &[&xs], &mut out).unwrap();
+        assert!(out[..n].iter().all(|&v| v == 0));
+        assert_eq!(direct_clamp(0, &xs), vec![0; xs.len()]);
+
+        // limit = ONE/2：超出部分削到 ±limit，内部直通。
+        let half = ONE / 2;
+        let probe = [ONE, ONE - 1, half, half + 1, 0, -half - 1, -half, -ONE];
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::clamp("c", base(), 0, half),
+        ];
+        let mut ex = Executor::prepare(&nodes, 1, probe.len()).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(probe.len(), &[&probe], &mut out).unwrap();
+        assert_eq!(&out[..n], &[half, half, half, half, 0, -half, -half, -half]);
+        assert_eq!(&out[..n], &direct_clamp(half, &probe)[..]);
+
+        // 对称性 clamp(-x) = -clamp(x) 与幂等性 clamp(clamp(x)) = clamp(x)。
+        let neg: Vec<i32> = xs.iter().map(|&x| -x).collect();
+        let clamped = direct_clamp(ONE / 3, &xs);
+        let clamped_neg = direct_clamp(ONE / 3, &neg);
+        assert!(clamped_neg.iter().zip(&clamped).all(|(&a, &b)| a == -b));
+        assert_eq!(direct_clamp(ONE / 3, &clamped), clamped);
+    }
+
+    #[test]
+    fn clamp_node_matches_reference_and_stays_bounded() {
+        let mut seed = 0xc1a0_5eedu64;
+        let mut lcg = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as u32
+        };
+        let sample_span = 2 * (ONE as u32) + 1;
+        for case in 0..16 {
+            let limit = match case {
+                0 => 0,
+                1 => ONE,
+                2 => ONE / 2,
+                _ => (lcg() % (ONE as u32 + 1)) as i32,
+            };
+            let xs: Vec<i32> = (0..96)
+                .map(|_| (lcg() % sample_span) as i32 - ONE)
+                .collect();
+            let nodes = vec![
+                ExecNode::source("s", base()),
+                ExecNode::clamp("c", base(), 0, limit),
+            ];
+            let mut ex = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+            let mut out = vec![0; ex.max_output_block()];
+            let n = ex.process_block(xs.len(), &[&xs], &mut out).unwrap();
+            assert_eq!(&out[..n], &direct_clamp(limit, &xs)[..]);
+            assert!(out[..n].iter().all(|&v| (-limit..=limit).contains(&v)));
+            assert!(out[..n].iter().all(|&v| (-ONE..=ONE).contains(&v)));
+        }
+    }
+
+    #[test]
+    fn clamp_node_chunking_latency_and_polyphase_edge() {
+        let limit = ONE / 3;
+        let xs: Vec<i32> = (0..73).map(|i| ((i * 41) % 1201) - 600).collect();
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::clamp("c", base(), 0, limit),
+        ];
+        let expect = direct_clamp(limit, &xs);
+        let mut whole = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+        let mut whole_out = vec![0; whole.max_output_block()];
+        let wn = whole
+            .process_block(xs.len(), &[&xs], &mut whole_out)
+            .unwrap();
+        assert_eq!(&whole_out[..wn], &expect[..]);
+
+        let mut ex = Executor::prepare(&nodes, 1, 5).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; ex.max_output_block()];
+        let sizes = [0usize, 1, 4, 0, 5, 2, 0, 3];
+        let mut pos = 0usize;
+        let mut idx = 0usize;
+        while pos < xs.len() {
+            let len = sizes[idx % sizes.len()].min(xs.len() - pos);
+            idx += 1;
+            let n = ex.process_block(len, &[&xs], &mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+            pos += len;
+        }
+        assert_eq!(got, expect);
+
+        // 声明的 latency 由节点延迟线实现（硬限幅本身零固有延迟）。
+        let delayed = vec![
+            ExecNode::source("s", base()),
+            ExecNode::clamp("c", base(), 0, limit).with_latency(2),
+        ];
+        let mut ex = Executor::prepare(&delayed, 1, 8).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(8, &[&xs], &mut out).unwrap();
+        assert_eq!(
+            &out[..n],
+            &[0, 0, expect[0], expect[1], expect[2], expect[3], expect[4], expect[5]]
+        );
+
+        // 多相 FIR 重采样边后接硬限幅：整块与逐块一致；边延迟 ceil(24 / 1.5) = 16。
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::clamp("c", Rate::new(3, 2).unwrap(), 0, limit),
         ];
         let src: Vec<i32> = (0..48).map(|i| ((i * 31) % 601) - 300).collect();
         let mut whole =
