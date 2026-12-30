@@ -160,6 +160,9 @@ pub enum Op {
     /// 是 Q1.30 定点且在 `[0, ONE]`，输出 `y[n] = clamp(x[n], -limit, limit)`，
     /// 因此 `limit = ONE` 在值域内是恒等直通、`limit = 0` 恒为静音。
     Clamp(i32),
+    /// 单输入全波整流（abs / full-wave rectifier）节点：零固有延迟、无状态；
+    /// 输出 `y[n] = |x[n]|`，恒为非负且在 `[0, ONE]` 内。
+    Abs,
 }
 
 /// 执行图节点定义。
@@ -367,6 +370,24 @@ impl ExecNode {
         }
     }
 
+    /// 创建一个单输入全波整流（abs）节点（零固有延迟、无状态）。
+    ///
+    /// 每个节点样本输出 `y[n] = |x[n]|`：`x < 0` 取 `-x`，否则直通。输入在
+    /// `[-ONE, ONE]` 时输出恒在 `[0, ONE]`（`-x` 不会在 `i32` 上溢出，因为
+    /// `x != i32::MIN`）。`|x|` 关于 0 对称且幂等。
+    #[must_use]
+    pub fn abs(name: impl Into<String>, rate: Rate, input: usize) -> Self {
+        Self {
+            name: name.into(),
+            rate,
+            latency: 0,
+            inputs: vec![input],
+            op: Op::Abs,
+            taps: Vec::new(),
+            biquad: None,
+        }
+    }
+
     /// 设置节点自身延迟（节点采样率下的样本数）。
     #[must_use]
     pub fn with_latency(mut self, latency: u32) -> Self {
@@ -391,7 +412,7 @@ pub enum ExecError {
     },
     /// `master` 下标越界。
     BadOutput(usize),
-    /// 节点算子与输入数量不匹配（Source 带输入、Gain/Fir/Biquad/OnePole/Slew/DcBlock/Clamp
+    /// 节点算子与输入数量不匹配（Source 带输入、Gain/Fir/Biquad/OnePole/Slew/DcBlock/Clamp/Abs
     /// 非单输入、Mul 非双输入、Mix 空输入）。
     BadArity {
         /// 出错节点（原始下标）。
@@ -817,6 +838,11 @@ pub fn compile_exec_with_resampling(
                     return Err(ExecError::ClampLimitOutOfRange { node: i });
                 }
             }
+            Op::Abs => {
+                if node.inputs.len() != 1 {
+                    return Err(ExecError::BadArity { node: i });
+                }
+            }
         }
     }
 
@@ -1138,6 +1164,19 @@ fn clamp_step(limit: i32, x: i32) -> i32 {
         limit
     } else if x < -limit {
         -limit
+    } else {
+        x
+    }
+}
+
+/// `Op::Abs` 节点单个样本：`y = |x|`。
+///
+/// 执行器保证输入样本在 `[-ONE, ONE]`（`ONE = 2^30`，不等于 `i32::MIN`），
+/// 因此 `-x` 不会在 `i32` 上溢出；输出恒在 `[0, ONE]`。
+#[inline]
+fn abs_step(x: i32) -> i32 {
+    if x < 0 {
+        -x
     } else {
         x
     }
@@ -1566,7 +1605,8 @@ impl Executor {
                 | Op::Mul
                 | Op::Slew(_)
                 | Op::DcBlock(_)
-                | Op::Clamp(_) => {
+                | Op::Clamp(_)
+                | Op::Abs => {
                     let (prev_buffers, rest) = buffers.split_at_mut(r);
                     let out_buf = &mut rest[0][..len];
                     let gain = match op {
@@ -1737,6 +1777,16 @@ impl Executor {
                             out_buf.iter_mut().zip(&edges[r][0].scratch[..len])
                         {
                             *slot_out = clamp_step(limit, sample);
+                        }
+                        let delay = &mut node_delay[r];
+                        for x in out_buf.iter_mut() {
+                            *x = delay.push(*x);
+                        }
+                    } else if matches!(op, Op::Abs) {
+                        for (slot_out, &sample) in
+                            out_buf.iter_mut().zip(&edges[r][0].scratch[..len])
+                        {
+                            *slot_out = abs_step(sample);
                         }
                         let delay = &mut node_delay[r];
                         for x in out_buf.iter_mut() {
@@ -3714,6 +3764,144 @@ mod tests {
         let nodes = vec![
             ExecNode::source("s", base()),
             ExecNode::clamp("c", Rate::new(3, 2).unwrap(), 0, limit),
+        ];
+        let src: Vec<i32> = (0..48).map(|i| ((i * 31) % 601) - 300).collect();
+        let mut whole =
+            Executor::prepare_with_resampling(&nodes, 1, src.len(), ResampleMode::PolyphaseFir)
+                .unwrap();
+        let mut whole_out = vec![0; whole.max_output_block()];
+        let wn = whole
+            .process_block(src.len(), &[&src], &mut whole_out)
+            .unwrap();
+        let mut chunked =
+            Executor::prepare_with_resampling(&nodes, 1, 1, ResampleMode::PolyphaseFir).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; chunked.max_output_block()];
+        for _ in 0..src.len() {
+            let n = chunked.process_block(1, &[&src], &mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(got.len(), wn);
+        assert_eq!(got, &whole_out[..wn]);
+        assert_eq!(chunked.compiled().total_latency_base, 16);
+    }
+
+    fn direct_abs(xs: &[i32]) -> Vec<i32> {
+        xs.iter().map(|&x| if x < 0 { -x } else { x }).collect()
+    }
+
+    #[test]
+    fn abs_node_validates_shape() {
+        let src = ExecNode::source("s", base());
+
+        let no_inputs = ExecNode {
+            inputs: Vec::new(),
+            ..ExecNode::abs("a", base(), 0)
+        };
+        assert_eq!(
+            compile_exec(&[src.clone(), no_inputs], 1),
+            Err(ExecError::BadArity { node: 1 })
+        );
+
+        let two_inputs = ExecNode {
+            inputs: vec![0, 0],
+            ..ExecNode::abs("a", base(), 0)
+        };
+        assert_eq!(
+            compile_exec(&[src.clone(), two_inputs], 1),
+            Err(ExecError::BadArity { node: 1 })
+        );
+
+        let nodes = vec![src, ExecNode::abs("a", base(), 0)];
+        let compiled = compile_exec(&nodes, 1).unwrap();
+        assert_eq!(compiled.total_latency_base, 0);
+        assert_eq!(compiled.pad[1], vec![0]);
+    }
+
+    #[test]
+    fn abs_node_semantics_and_symmetry() {
+        let probe = [-ONE, -ONE / 2, -1, 0, 1, ONE / 2, ONE];
+        let nodes = vec![ExecNode::source("s", base()), ExecNode::abs("a", base(), 0)];
+        let mut ex = Executor::prepare(&nodes, 1, probe.len()).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(probe.len(), &[&probe], &mut out).unwrap();
+        assert_eq!(&out[..n], &[ONE, ONE / 2, 1, 0, 1, ONE / 2, ONE]);
+        assert_eq!(&out[..n], &direct_abs(&probe)[..]);
+
+        // 对称性 | -x | = |x|、幂等性与输出非负。
+        let xs: Vec<i32> = (0..41).map(|i| ((i * 73) % 2001) - 1000).collect();
+        let neg: Vec<i32> = xs.iter().map(|&x| -x).collect();
+        let abs_xs = direct_abs(&xs);
+        assert_eq!(direct_abs(&neg), abs_xs);
+        assert_eq!(direct_abs(&abs_xs), abs_xs);
+        assert!(abs_xs.iter().all(|&v| (0..=ONE).contains(&v)));
+    }
+
+    #[test]
+    fn abs_node_matches_reference_and_stays_bounded() {
+        let mut seed = 0xab5a_11eeu64;
+        let mut lcg = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as u32
+        };
+        let sample_span = 2 * (ONE as u32) + 1;
+        for _case in 0..16 {
+            let xs: Vec<i32> = (0..96)
+                .map(|_| (lcg() % sample_span) as i32 - ONE)
+                .collect();
+            let nodes = vec![ExecNode::source("s", base()), ExecNode::abs("a", base(), 0)];
+            let mut ex = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+            let mut out = vec![0; ex.max_output_block()];
+            let n = ex.process_block(xs.len(), &[&xs], &mut out).unwrap();
+            assert_eq!(&out[..n], &direct_abs(&xs)[..]);
+            assert!(out[..n].iter().all(|&v| (0..=ONE).contains(&v)));
+        }
+    }
+
+    #[test]
+    fn abs_node_chunking_latency_and_polyphase_edge() {
+        let xs: Vec<i32> = (0..73).map(|i| ((i * 41) % 1201) - 600).collect();
+        let nodes = vec![ExecNode::source("s", base()), ExecNode::abs("a", base(), 0)];
+        let expect = direct_abs(&xs);
+        let mut whole = Executor::prepare(&nodes, 1, xs.len()).unwrap();
+        let mut whole_out = vec![0; whole.max_output_block()];
+        let wn = whole
+            .process_block(xs.len(), &[&xs], &mut whole_out)
+            .unwrap();
+        assert_eq!(&whole_out[..wn], &expect[..]);
+
+        let mut ex = Executor::prepare(&nodes, 1, 5).unwrap();
+        let mut got = Vec::new();
+        let mut buf = vec![0; ex.max_output_block()];
+        let sizes = [0usize, 1, 4, 0, 5, 2, 0, 3];
+        let mut pos = 0usize;
+        let mut idx = 0usize;
+        while pos < xs.len() {
+            let len = sizes[idx % sizes.len()].min(xs.len() - pos);
+            idx += 1;
+            let n = ex.process_block(len, &[&xs], &mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+            pos += len;
+        }
+        assert_eq!(got, expect);
+
+        // 声明的 latency 由节点延迟线实现（全波整流本身零固有延迟）。
+        let delayed = vec![
+            ExecNode::source("s", base()),
+            ExecNode::abs("a", base(), 0).with_latency(2),
+        ];
+        let mut ex = Executor::prepare(&delayed, 1, 8).unwrap();
+        let mut out = vec![0; ex.max_output_block()];
+        let n = ex.process_block(8, &[&xs], &mut out).unwrap();
+        assert_eq!(
+            &out[..n],
+            &[0, 0, expect[0], expect[1], expect[2], expect[3], expect[4], expect[5]]
+        );
+
+        // 多相 FIR 重采样边后接全波整流：整块与逐块一致；边延迟 ceil(24 / 1.5) = 16。
+        let nodes = vec![
+            ExecNode::source("s", base()),
+            ExecNode::abs("a", Rate::new(3, 2).unwrap(), 0),
         ];
         let src: Vec<i32> = (0..48).map(|i| ((i * 31) % 601) - 300).collect();
         let mut whole =

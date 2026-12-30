@@ -17,6 +17,7 @@ import Yue.GraphMul
 import Yue.GraphSlew
 import Yue.GraphDcBlock
 import Yue.GraphClamp
+import Yue.GraphAbs
 import Yue.Resample
 import Yue.ResampleFir
 import Yue.Auth

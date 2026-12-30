@@ -21,7 +21,7 @@ fuzz_target!(|data: &[u8]| {
         let base = 1 + i * 4;
         let b = |k: usize| data.get(base + k).copied().unwrap_or(0);
         let rate = rate_from(b(0));
-        let kind = if i == 0 { 0 } else { b(1) % 10 };
+        let kind = if i == 0 { 0 } else { b(1) % 11 };
         let mut node = match kind {
             0 => ExecNode::source(format!("n{i}"), rate),
             1 => {
@@ -100,6 +100,10 @@ fuzz_target!(|data: &[u8]| {
                     _ => (i32::from(b(3)) << 22).min(1 << 30),
                 };
                 ExecNode::clamp(format!("n{i}"), rate, input, limit)
+            }
+            10 => {
+                let input = b(2) as usize % i;
+                ExecNode::abs(format!("n{i}"), rate, input)
             }
             _ => {
                 let input = b(2) as usize % i;
