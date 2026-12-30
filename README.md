@@ -163,7 +163,7 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 
 当前是 **M1 内容库（本地 CAS + 清单签名 + 远端对象存储）+ M2 图执行器（含多相 FIR 边重采样接入）+ M3 帧编码接口层（PCM16 参考帧容器 + 有损后端适配层与 IMA ADPCM 后端 + 外部工厂骨架）+ M4 PHYS-AUDIO C1 离线桥（`yue` 侧）**。
 
-- [x] 17 个 crate，360 个 `#[test]`（全仓 361 passed；25 个集成/一致性测试文件与 24 个 CLI 端到端用例；`--all-features` 编译 `external-backend` 测试）
+- [x] 17 个 crate，362 个 `#[test]`（全仓 363 passed；25 个集成/一致性测试文件与 24 个 CLI 端到端用例；`--all-features` 编译 `external-backend` 测试）
 - [x] 除 `yue-abi` 仅放行 C 导出 `no_mangle` 属性（`deny(unsafe_code)`，无 unsafe 块/函数）外，全仓 `forbid(unsafe_code)`；`missing_docs`、workspace 统一 lint
 - [x] Lean 4 证明工程可编译，681 个定理（新增 `OnePole` 节点整数流式模型 `Yue.GraphOnePole`、`Biquad` 节点整数流式模型 `Yue.GraphBiquad`、`Fir` 节点整数流式模型 `Yue.GraphFir`、IMA 数值安全 `Yue.AdpcmState`、图拓扑/最长延迟 `Yue.GraphTopo`、多相 FIR 数值界与调度 `Yue.ResampleFir`、显式 IEEE CRC32 模型 `Yue.Crc32`、帧解码/编码/conceal 状态机无副作用 `Yue.FrameState`、`FrameConfig::validate` 边界 `Yue.FrameConfig`、任意 `beat`/`tick` 时间模型 `Yue.Time`，以及 YLA1 有损解码错误优先级 `Yue.LossyDecode`、YFR1 帧容器校验 `Yue.FrameWire`、C1 ABI 解码优先级 `Yue.AbiDecode`、HTTP 响应头 `Yue.Http`、C ABI 错误码 `Yue.Abi`、Voice 淘汰顺序/id 回绕、mix 长度上限、PHYS 行/事件上限模型）
 - [x] `yue-bank` 本地 CAS：内容寻址对象布局、原子写入、读回校验、清单核对、`yue store` 命令
@@ -176,8 +176,9 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 - [x] M2 FIR 接入：`ResampleMode::PolyphaseFir` 经 `compile_exec_with_resampling` / `Executor::prepare_with_resampling` 接入异速率边，前瞻延迟计入 PDC，源块增量驱动流式重采样器，热路径零分配（默认 ZOH 兼容保留）
 - [x] CI：格式、clippy、测试、文档、证明、仓库治理、C ABI 冒烟、Release 基准冒烟/制品、cargo-fuzz 构建/带语料短时运行与 nightly ASan 冒烟
 - [x] 性能基准：`yue-bench` 零依赖基准覆盖图执行器热路径、FIR 重采样、FFT 卷积、混音、SHA-256、RLE、语音池，CI 输出 JSON 制品并检查宽松回归上限（见 `docs/results/BENCH.md`）
+- [x] M2 回调节拍基准：新增 `yue-cli --bin yue-callback-bench`，把 `yue-graph` 执行器当作 48 kHz、64 帧（≈1.333 ms 块周期）音频回调，共 5 轮 × 7,500 次 `process_block`（37,500 次）统计每块耗时 P50/P90/P99/最大值与截止期错失数；被测图含 48 kHz/44.1 kHz 两路源（后者经 147/160 多相 FIR 边）、`OnePole`/`Gain`/`Biquad`/`Fir` 与 4 路 `Mix`，本机参考 p50 ≈ 7.8 µs、p99 ≈ 15.2 µs、错失 0（软件节拍，非真实音频设备/实时内核测量，也不是证明）；`scripts/check_callback_bench.py` 校验 JSON 字段/百分位单调/宽松上限并随 CI 制品上传。规范与边界见 `docs/results/BENCH.md` 与 `docs/results/NEGATIVE.md`
 - [x] M2 单极点节点：`yue-graph` 新增 `Op::OnePole(i32)` 与 `ExecNode::onepole`，Q1.30 平滑系数 `k` 必须在 `[0, ONE]`（越界返回 `OnePoleCoefOutOfRange`），差分方程 `y[n] = sat((k*x[n] + (ONE - k)*y[n-1] + HALF) >> 30)`，每步输出削波到 `[-ONE, ONE]`；`k = ONE` 为恒等直通、`k = 0` 保持上一输出（零初态保持静音），零固有延迟（`with_latency` 照常用节点延迟线实现），热路径零堆分配、每节点 1 个 `i32` 状态。新增 4 个 `yue-graph` 单测（校验/错误变体、恒等/保持/脉冲响应、16 组随机系数对拍与有界性、跨空块分块/延迟线/多相 FIR 边后接 OnePole）、`yue-conformance` 30 组含 `OnePole` 的随机混合多速率 DAG（ZOH/PolyphaseFir）分块一致性测试，并扩展 graph fuzz、确定性 graph 冒烟与 `onepole_smooth` 语料种子（10 组共 60 个）。新增 Lean `proofs/Yue/GraphOnePole.lean` 24 条定理（`onePoleStep`/`onePolePush`/`onePoleRun` 的凸组合累加器 `ONE²` 界、加 `HALF` 的 `i64` 安全、削波输出/状态 `i32` 与 `[-ONE, ONE]` 界、`k = ONE` 恒等、`k = 0` 保持、`x = y` 不动点、零输入静音、常值流不动点与分块拼接，主证明工程共 33 个模块、681 条定理）；同步 `docs/specs/GRAPH.md`、`docs/proofs/THEOREMS.md`、`docs/results/NEGATIVE.md`、`proofs/README.md` 与 `README.md`。
-- [ ] M2 后续：更多图算子/调度、真实回调基准，以及评估是否把 FIR 设为默认边模式
+- [ ] M2 后续：更多图算子/调度、真实音频设备回调基准（需硬件，软件节拍基准已由 `yue-callback-bench` 覆盖），以及评估是否把 FIR 设为默认边模式
 - [x] M3 接口层：`yue-codec::frame` 提供 `FrameEncoder`/`FrameDecoder`、Opus 类采样率/帧时长配置（`FrameConfig::opus_class`）与纯 std PCM16 参考帧容器 `YFR1`（26 字节头、32 位序号回绕、CRC32、严格错误预检、静音丢包补偿；规范见 `docs/specs/FRAME.md`）
 - [x] M3 适配层：`yue-codec::adapter` 提供 `LossyBackend` 后端 trait、`LossyEncoder`/`LossyDecoder` 适配（`YLA1` 26 字节头、32 位序号、CRC32、错误阶段映射、失败无副作用）与内置 IMA ADPCM 4-bit 整数后端；4 组独立 Python 参考实现生成的 golden 码流逐字节对拍（规范见 `docs/specs/ADAPTER.md`）
 - [x] M3 适配层细化：`yue-codec::lossy_wire` 把 `YLA1` 头部拆成公开偏移常量与纯函数（编码/读取/逐字段校验/长度/CRC），补字节级性质测试；`external-backend` feature 提供外部 `LossyBackend` 工厂骨架 `ExternalFormat`/`ExternalBackendFactory`/`open_encoder`/`open_decoder` 与示例 doctest；新增 `opus` 模块的 `OpusConfig` 与 fail-closed `OpusSkeletonFactory`（未链接真实 Opus 时稳定返回 `OPUS_ERR_NOT_LINKED`，仍不引入第三方运行时）

@@ -45,10 +45,16 @@ jobs:
         run: cargo run --release -p yue-cli --bin yue-bench > bench.json
       - name: Check benchmark
         run: python3 scripts/check_bench.py bench.json
+      - name: Run callback benchmark
+        run: cargo run --release -p yue-cli --bin yue-callback-bench > callback-bench.json
+      - name: Check callback benchmark
+        run: python3 scripts/check_callback_bench.py callback-bench.json
       - uses: actions/upload-artifact@v4
         with:
           name: yue-bench
-          path: bench.json
+          path: |
+            bench.json
+            callback-bench.json
 
   fuzz-build:
     name: cargo-fuzz build
