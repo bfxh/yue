@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "乐（yue）命令行：hash / info / render / doctor / store"
+default-run = "yue"
 
 [lints]
 workspace = true
