@@ -10,3 +10,4 @@ public import Fir.RatioQuantize
 public import Fir.RatioSlope
 public import Fir.RatioSearch
 public import Fir.RatioThreshold
+public import Fir.RatioMaximize

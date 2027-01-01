@@ -17,7 +17,7 @@ python verify.py
 python bank_source.py --check
 ```
 
-也可用 `lake exe cache get` 下载全部缓存。`audit.py` 读取本目录 Lean 源，检查禁用占位、显式公理等，再由 Lean 对每个公开定理打印传递公理依赖。当前 301 条，只有 `propext`、`Classical.choice`、`Quot.sound`。这不是 Rust 或 Mathlib 的逐文件形式审计。
+也可用 `lake exe cache get` 下载全部缓存。`audit.py` 读取本目录 Lean 源，检查禁用占位、显式公理等，再由 Lean 对每个公开定理打印传递公理依赖。当前 306 条，只有 `propext`、`Classical.choice`、`Quot.sound`。这不是 Rust 或 Mathlib 的逐文件形式审计。
 
 | 阶段 | 独立构建 | 独立数值对拍 | 主要结论 |
 | --- | --- | --- | --- |
@@ -40,6 +40,7 @@ python bank_source.py --check
 | 斜率误差界整数模型 | `lake build Fir.RatioSlope` | 研究工程 Lean 证明 | `error_bound_num` / `minimum_slope` 的整数模型、`minimumSlope` 与误差分子存在性等价、`errorBoundNum_sound` 实数关系与免斜率假设的端到端通带证书 |
 | 斜率阈值二分搜索 | `lake build Fir.RatioSearch` | 研究工程 Lean 证明 | `searchMin` 带燃料二分搜索、`slopeOKB` 单调性与 `required_slope` 最小阈值，以及由搜索结果给出的端到端通带证书 |
 | 纹波/阻带阈值二分 | `lake build Fir.RatioThreshold` | 研究工程 Lean 证明 | `RippleOK` / `StopOK` 的布尔判定与单调性、`required_ripple_den` / `required_stop_den` 带燃料二分的最小阈值，以及由模型输出给出的整表通带/阻带端到端证书 |
+| 可行参数最大化搜索 | `lake build Fir.RatioMaximize` | 研究工程 Lean 证明 | `maximize_feasible` 的指数探针、下降探针与区间二分模型，返回可行域最大参数与 `none` 分支的完整刻画 |
 
 ## 一条可核验的输出结论
 
