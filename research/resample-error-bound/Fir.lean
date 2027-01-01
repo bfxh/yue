@@ -18,3 +18,4 @@ public import Fir.RatioCertify
 public import Fir.RatioRows
 public import Fir.RatioDriver
 public import Fir.RatioEstimate
+public import Fir.RatioPrune
