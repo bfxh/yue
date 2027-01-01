@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **48 个模块、1043 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **49 个模块、1053 个定理**。
 
 ## 逐条清单
 
@@ -715,7 +715,22 @@ x >  ONE →  ONE
 | `no_slope_prune_false_blocks` | 无斜率必要条件的相位谓词 `Q r q` 在合并阈值上为假时，排除所有更大 `r`/`q` 的相位证书参数 |
 | `symmetric_phase_prune_sound` / `symmetric_row_phase_prune_sound` | 对称行端到端正确性：合并阈值与阻带阈值上的无斜率相位谓词为假，则不存在同时满足纹波、复误差与阻带请求的证书参数 |
 
-该模块把 `crates/yue-resample/src/cert.rs::phases_can_meet_spec` 的阈值剪枝抽象成整数阈值与向下封闭证书谓词模型；对称行定理对应 Rust 在 `up == 1 && symmetric_row` 分支把复误差请求并入纹波阈值 `r_req = r_req.max(required_ripple_den(limit))` 且不设置斜率必要条件的逻辑；研究工程 `Fir.Prune` 已对 `Fir.Certificate` 中的 `powerOK`/`passOKG`/`stopOKG` 逐条给出具体单调性、向下封闭与布尔分解引理；Rust `phases_can_meet_spec` 到 Lean 的逐位整数实现精化（阈值二分搜索、`quantize_*` 舍入、`BigInt` 相位谓词及对称性检查本身）仍未形式化。
+该模块把 `crates/yue-resample/src/cert.rs::phases_can_meet_spec` 的阈值剪枝抽象成整数阈值与向下封闭证书谓词模型；对称行定理对应 Rust 在 `up == 1 && symmetric_row` 分支把复误差请求并入纹波阈值 `r_req = r_req.max(required_ripple_den(limit))` 且不设置斜率必要条件的逻辑；`required_ripple_den`/`required_stop_den` 的二分循环本身由 `Yue/CertSearch.lean` 建模。研究工程 `Fir.Prune` 已对 `Fir.Certificate` 中的 `powerOK`/`passOKG`/`stopOKG` 逐条给出具体单调性、向下封闭与布尔分解引理；Rust `phases_can_meet_spec` 到 Lean 的完整逐位整数实现精化（`quantize_*` 舍入、`BigInt` 相位谓词、`required_slope` 误差界与对称性检查本身）仍未形式化。
+
+### `Yue/CertSearch.lean`（10 条）
+
+模型：`searchMinAux ok fuel lo hi` 用结构燃料递归复刻 `required_ripple_den`/`required_stop_den` 的二分循环——若 `lo < hi`，取 `mid = lo + (hi - lo) / 2`，`ok mid` 为真则 `hi := mid`，否则 `lo := mid + 1`；燃料耗尽返回 `lo`。`searchMin ok lo hi = searchMinAux ok (hi - lo) lo hi` 以区间长度作初始燃料。`rippleOKB r Ln Ld`/`stopOKB q Ln Ld` 是 `decide (1*Ld ≤ Ln*(2*r-1))`/`decide (1*Ld ≤ Ln*q)` 的布尔判定版本。
+
+| 定理 | 内容 |
+| --- | --- |
+| `searchMinAux_spec` | 若 `ok` 向上单调、`lo ≤ hi`、`hi - lo ≤ fuel`、`ok hi = true` 且 `lo` 以下全为假，则返回值满足 `ok` 且其下所有自然数均不满足 |
+| `searchMin_leastOK` | 无燃料版本返回 `LeastOK (fun n => ok n = true)` |
+| `rippleOKB_eq_true` / `stopOKB_eq_true` | 布尔判定与 `RippleOK`/`StopOK` 命题等价 |
+| `rippleOKB_zero_false` / `rippleOKB_mono` | 正分母下 `0` 不满足纹波界；纹波布尔谓词向上单调 |
+| `stopOKB_zero_false` / `stopOKB_mono` | 正分母下 `0` 不满足阻带界；阻带布尔谓词向上单调 |
+| `searchMin_ripple_leastOK` / `searchMin_stop_leastOK` | 在 `hi ≥ 1`、`hi` 处满足对应界且分母为正时，二分搜索结果是 `RippleOK`/`StopOK` 的 `LeastOK` 阈值 |
+
+该模块补上阈值搜索算法这一环，但不建模 Rust `f64` 容差到精确有理数的转换、`required_ripple_den`/`required_stop_den` 的 `MAX_GAIN_DEN` 具体取值与 `None`（`hi` 失败）分支，也不建模 `required_slope` 的误差界分子与 `minimum_slope` 下界。
 
 ### `Yue/Time.lean`（26 条）
 
@@ -1320,7 +1335,7 @@ x >  ONE →  ONE
 | `Voice.activeCount` / `pickVictim` / `start` / `stop` / `revive` / `dropFirstState` / `dropOldestRetained` / `activeIds` / `writeActiveAux` / `activeIdsInto`（`Nat`、`List Voice`、`List Nat`） | `yue_voice::Pool::{start, stop, revive, evict_oldest_retained, active_ids, active_ids_into}`（`u32`/`u8`/`u64`、`Vec`、`&mut [u32]`） | 只建模容量上限、严格更低优先级抢占、最小键 victim、虚拟化、`stop`/`revive` 状态机语义、id 唯一/新鲜不变量、淘汰保留语音时的 `Stopped` 优先于 `Virtual` 顺序模型，以及 `active_ids_into` 的纯函数前缀写入/尾部保持/容量不足错误语义；未建模 `Vec` 分配/容量、整数宽度与 `next_id` 回绕、原地可变切片/别名、panic 边界或 Rust 实现精化 | **无** |
 | `Wire.leBytesAux` / `beBytesAux` / `fromLE` / `fromBE` / `takeN` / `dropN` / `decodeFieldsLE` / `decodeFieldsBE` / `abiV1Widths` / `fieldOffsets` / `parseWireHeader` / `validateHeader` / `checkPacketLen` / `validatePacket`（`Nat`、`List Nat`、`List (Nat × Nat)`、`Except WireError ...`） | `yue_codec::lossy_wire::{encode_prefix, encode_header, read_header, check_packet_len, ...}`；`yue_conformance/tests/wire_fields.rs` 与 `phys_abi.rs` 的独立字节模型；`yue_phys::{ABI_OFFSET_*, ABI_FIELD_WIDTHS, decode_abi_impulse_v1}` | 只建模小端/大端数值往返、字符串接编解码、字段流精确长度判定（长度等于宽度和才成功）、`YLA1` 字段宽度 22/26、前缀/头部累计偏移、26 字节头部解析、`YLA1` 校验短路顺序与八种错误变体（含长度溢出/截断/尾随与 CRC 相等判定），以及 C1 64 字节布局的宽度/累计偏移/保留零判定；未建模 Rust `to_le_bytes` / `from_le_bytes` 逐位精化、切片边界与错误返回、`f32` 位模式与有限性、CRC32 多项式数值与检错性质、Rust `parse_packet` 的无副作用精化、`FrameError`/`PhysError` 实际构造、外部后端工厂或 `yue-phys` JSON 解析器/比较器 | **无** |
 
-因此，README 里只说"1043 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"1053 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。
