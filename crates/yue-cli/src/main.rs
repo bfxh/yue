@@ -26,7 +26,7 @@ fn usage() -> ExitCode {
          yue info <file.wav>\n  \
          yue render <out.wav> [--rate N] [--freq HZ] [--secs S] [--amp A]\n  \
          yue resample <in.wav> <out.wav> --rate N [--quality draft|standard|high|ultra] [--half-len N]\n  \
-         yue design --up N --down N --pass CYC --ripple R [--complex R] [--stop CYC --stop-gain G] [--grid N]\n  \
+         yue design --up N --down N --pass CYC --ripple R [--complex R] [--stop CYC --stop-gain G] [--grid N] [--require-verified]\n  \
          yue doctor\n  \
          yue store put <root> <file>\n  \
          yue store get <root> <hash> <out>\n  \
@@ -533,7 +533,7 @@ fn cmd_resample(input: &str, output: &str, args: &[String]) -> ExitCode {
 
 const DESIGN_DEFAULT_GRID: usize = 128;
 
-fn parse_design_args(args: &[String]) -> Result<DesignSpec, String> {
+fn parse_design_args(args: &[String]) -> Result<(DesignSpec, bool), String> {
     let mut up = None;
     let mut down = None;
     let mut pass = None;
@@ -542,9 +542,18 @@ fn parse_design_args(args: &[String]) -> Result<DesignSpec, String> {
     let mut stop = None;
     let mut stop_gain = None;
     let mut grid = None;
+    let mut require_verified = false;
     let mut i = 0;
     while i < args.len() {
         let name = args[i].as_str();
+        if name == "--require-verified" {
+            if require_verified {
+                return Err("duplicate --require-verified".to_string());
+            }
+            require_verified = true;
+            i += 1;
+            continue;
+        }
         if !matches!(
             name,
             "--up"
@@ -629,21 +638,29 @@ fn parse_design_args(args: &[String]) -> Result<DesignSpec, String> {
         (None, None) => None,
         _ => return Err("use --stop and --stop-gain together".to_string()),
     };
-    Ok(DesignSpec {
-        up: up.ok_or_else(|| "missing --up".to_string())?,
-        down: down.ok_or_else(|| "missing --down".to_string())?,
-        passband_cycles_per_sample: pass.ok_or_else(|| "missing --pass".to_string())?,
-        max_passband_ripple: ripple.ok_or_else(|| "missing --ripple".to_string())?,
-        max_passband_complex_error: complex,
-        stopband,
-        grid_points: grid.unwrap_or(DESIGN_DEFAULT_GRID),
-    })
+    Ok((
+        DesignSpec {
+            up: up.ok_or_else(|| "missing --up".to_string())?,
+            down: down.ok_or_else(|| "missing --down".to_string())?,
+            passband_cycles_per_sample: pass.ok_or_else(|| "missing --pass".to_string())?,
+            max_passband_ripple: ripple.ok_or_else(|| "missing --ripple".to_string())?,
+            max_passband_complex_error: complex,
+            stopband,
+            grid_points: grid.unwrap_or(DESIGN_DEFAULT_GRID),
+        },
+        require_verified,
+    ))
 }
 
 fn cmd_design(args: &[String]) -> ExitCode {
     let result = (|| -> Result<String, String> {
-        let spec = parse_design_args(args)?;
-        let choice = spec.design().map_err(|e| e.to_string())?;
+        let (spec, require_verified) = parse_design_args(args)?;
+        let choice = if require_verified {
+            spec.design_verified()
+        } else {
+            spec.design()
+        }
+        .map_err(|e| e.to_string())?;
         let audit = choice.audit;
         let certificate = audit.certificate.map_or("none", |cert| cert.name);
         let stop_gain = audit

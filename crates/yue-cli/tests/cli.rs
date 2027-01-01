@@ -1156,3 +1156,67 @@ fn design_cli_reports_audited_when_continuous_certificate_fails() {
     );
     assert!(!printed.contains("verified:"), "{printed}");
 }
+
+#[test]
+fn design_cli_require_verified_only_accepts_full_band_certificate() {
+    let out = run(&[
+        "design",
+        "--up",
+        "1",
+        "--down",
+        "2",
+        "--pass",
+        "0.18",
+        "--ripple",
+        "0.001",
+        "--complex",
+        "0.02",
+        "--stop",
+        "0.35",
+        "--stop-gain",
+        "0.001",
+        "--grid",
+        "65",
+        "--require-verified",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let printed = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        printed.contains("design up=1 down=2 quality=standard half_len=32"),
+        "{printed}"
+    );
+    assert!(printed.contains("status=verified"), "{printed}");
+    assert!(
+        printed.contains("verified: continuous 1/2 passband 0..369/2048 cycles/sample"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("guarded stopband 1433/4096..1/2 cycles/sample"),
+        "{printed}"
+    );
+
+    // 同样的频带但容差过紧：没有覆盖完整请求的证书，命令应失败而不是标为 verified。
+    let tight = run(&[
+        "design",
+        "--up",
+        "1",
+        "--down",
+        "2",
+        "--pass",
+        "0.18",
+        "--ripple",
+        "1e-9",
+        "--complex",
+        "1e-9",
+        "--grid",
+        "65",
+        "--require-verified",
+    ]);
+    assert_eq!(tight.status.code(), Some(1), "{tight:?}");
+    let stderr = String::from_utf8(tight.stderr).unwrap();
+    assert!(
+        stderr.contains("continuous certificate covering the full requested limits"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}

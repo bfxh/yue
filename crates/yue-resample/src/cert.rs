@@ -9,7 +9,7 @@
 
 use yue_core::ONE;
 
-use crate::{CertifiedStopband, Rational};
+use crate::{CertifiedStopband, DesignSpec, Rational};
 
 /// 证书频带量化分母（2^12）。通带向下、阻带向上取整到该网格。
 const BAND_SCALE: u64 = 4096;
@@ -71,6 +71,34 @@ impl ContinuousCertificate {
     pub fn stopband_high_hz(&self, input_sample_rate: u32) -> Option<f64> {
         self.stopband
             .map(|band| band.high_cycles_per_sample.scaled(input_sample_rate))
+    }
+
+    /// 判断该证书是否覆盖并满足 `spec` 的完整请求。
+    ///
+    /// 检查项：证书通带上界按精确有理比较 `>=` 请求通带上界；纹波、可选复误差
+    /// 以及（若请求阻带）阻带下界与幅度界按精确有理比较满足请求容差与频带。
+    /// 比较按 IEEE-754 二进制值展开，不引入新的浮点舍入。这里不重新检查
+    /// `up`/`down`/`half_len`，调用方需确保证书与设计匹配。
+    #[must_use]
+    pub fn covers_spec(&self, spec: &DesignSpec) -> bool {
+        let passband_covers = self
+            .passband_high_cycles_per_sample
+            .ge_f64(spec.passband_cycles_per_sample);
+        let ripple_ok = self.passband_ripple_bound.le_f64(spec.max_passband_ripple);
+        let complex_ok = spec
+            .max_passband_complex_error
+            .is_none_or(|limit| self.passband_complex_error_bound.le_f64(limit));
+        let stopband_ok = match (self.stopband, spec.stopband) {
+            (None, None) => true,
+            (Some(certified), Some(requested)) => {
+                certified
+                    .low_cycles_per_sample
+                    .le_f64(requested.cycles_per_sample)
+                    && certified.amplitude_bound.le_f64(requested.max_gain)
+            }
+            _ => false,
+        };
+        passband_covers && ripple_ok && complex_ok && stopband_ok
     }
 }
 
@@ -716,6 +744,36 @@ fn quantize_pass(passband: f64) -> Option<u64> {
     (n < BAND_SCALE / 2).then_some(n)
 }
 
+fn quantize_pass_ceil(passband: f64) -> Option<u64> {
+    if !passband.is_finite() || passband <= 0.0 || passband > 0.5 {
+        return None;
+    }
+    let scaled = (passband * BAND_SCALE as f64).ceil();
+    if !scaled.is_finite() || scaled < 1.0 {
+        return None;
+    }
+    let mut n = scaled as u64;
+    while n < BAND_SCALE / 2 && f64::from(n as u32) / (BAND_SCALE as f64) < passband {
+        n += 1;
+    }
+    (n > 0 && n < BAND_SCALE / 2).then_some(n)
+}
+
+fn quantize_stop_floor(stopband: f64) -> Option<u64> {
+    if !stopband.is_finite() || stopband <= 0.0 || stopband > 0.5 {
+        return None;
+    }
+    let scaled = (stopband * BAND_SCALE as f64).floor();
+    if !scaled.is_finite() || scaled < 1.0 {
+        return None;
+    }
+    let mut n = scaled as u64;
+    while n > 0 && f64::from(n as u32) / (BAND_SCALE as f64) > stopband {
+        n -= 1;
+    }
+    (n > 0 && n < BAND_SCALE / 2).then_some(n)
+}
+
 fn quantize_stop(stopband: f64) -> Option<u64> {
     if !stopband.is_finite() || stopband <= 0.0 || stopband > 0.5 {
         return None;
@@ -728,7 +786,18 @@ fn quantize_stop(stopband: f64) -> Option<u64> {
     (n > 0 && n < BAND_SCALE / 2).then_some(n)
 }
 
+/// 频带覆盖方向：`RequestedSubset` 生成请求频带内的量化子区间（历史语义）；
+/// `RequestCovering` 生成包含完整请求频带的超集区间，用于对请求规格给出
+/// 不缩小频带的证明。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CoverMode {
+    RequestedSubset,
+    RequestCovering,
+}
+
 /// 为给定系数表构造精确连续频带证书；任何一步不能证明时返回 `None`。
+///
+/// 通带向下、阻带向上量化到 `1/4096`，证书覆盖的是请求频带的子集。
 pub(crate) fn certify(
     up: u32,
     down: u32,
@@ -737,20 +806,66 @@ pub(crate) fn certify(
     passband_cycles_per_sample: f64,
     stopband_cycles_per_sample: Option<f64>,
 ) -> Option<ContinuousCertificate> {
+    certify_with_mode(
+        up,
+        down,
+        half,
+        coeffs,
+        passband_cycles_per_sample,
+        stopband_cycles_per_sample,
+        CoverMode::RequestedSubset,
+    )
+}
+
+/// 为给定系数表构造覆盖完整请求频带的精确连续频带证书。
+///
+/// 与 [`certify`] 相反，通带向上、阻带向下量化到 `1/4096`：成功时返回的
+/// 证书覆盖 `[0, passband_cycles_per_sample]` 与
+/// `[stopband_cycles_per_sample, 1/2]`（即频带是请求频带的超集），可用于
+/// 证明整个请求频带满足规格，而不仅是量化子区间。覆盖更大的区间使整数谓词
+/// 更难成立；任何一步不能证明时返回 `None`。
+pub(crate) fn certify_for_spec(
+    up: u32,
+    down: u32,
+    half: usize,
+    coeffs: &[i32],
+    passband_cycles_per_sample: f64,
+    stopband_cycles_per_sample: Option<f64>,
+) -> Option<ContinuousCertificate> {
+    certify_with_mode(
+        up,
+        down,
+        half,
+        coeffs,
+        passband_cycles_per_sample,
+        stopband_cycles_per_sample,
+        CoverMode::RequestCovering,
+    )
+}
+
+fn certify_with_mode(
+    up: u32,
+    down: u32,
+    half: usize,
+    coeffs: &[i32],
+    passband_cycles_per_sample: f64,
+    stopband_cycles_per_sample: Option<f64>,
+    mode: CoverMode,
+) -> Option<ContinuousCertificate> {
     if up == 0 || down == 0 || coeffs.len() != up as usize * (2 * half + 1) {
         return None;
     }
-    let pass_n = quantize_pass(passband_cycles_per_sample)?;
+    let pass_n = match mode {
+        CoverMode::RequestedSubset => quantize_pass(passband_cycles_per_sample)?,
+        CoverMode::RequestCovering => quantize_pass_ceil(passband_cycles_per_sample)?,
+    };
+    let pass_estimate_end = match mode {
+        CoverMode::RequestedSubset => passband_cycles_per_sample,
+        CoverMode::RequestCovering => f64::from(pass_n as u32) / BAND_SCALE as f64,
+    };
     let (pass_b, pass_r, pass_d) = pass_cover(pass_n)?;
-    let (max_ripple, max_deriv) = estimate_band(
-        up,
-        half,
-        coeffs,
-        0.0,
-        passband_cycles_per_sample,
-        1.0,
-        ESTIMATE_GRID,
-    );
+    let (max_ripple, max_deriv) =
+        estimate_band(up, half, coeffs, 0.0, pass_estimate_end, 1.0, ESTIMATE_GRID);
     if !max_ripple.is_finite() || !max_deriv.is_finite() {
         return None;
     }
@@ -831,10 +946,24 @@ pub(crate) fn certify(
     let passband_complex_error_bound = rational(err_num, ERROR_SCALE)?;
 
     let stopband = if let Some(stop_requested) = stopband_cycles_per_sample {
-        let stop_n = quantize_stop(stop_requested)?;
+        let stop_n = match mode {
+            CoverMode::RequestedSubset => quantize_stop(stop_requested)?,
+            CoverMode::RequestCovering => quantize_stop_floor(stop_requested)?,
+        };
         let (stop_b, stop_r, stop_d) = stop_cover(stop_n)?;
-        let (max_stop_gain, _) =
-            estimate_band(up, half, coeffs, stop_requested, 0.5, 0.0, ESTIMATE_GRID);
+        let stop_estimate_start = match mode {
+            CoverMode::RequestedSubset => stop_requested,
+            CoverMode::RequestCovering => f64::from(stop_n as u32) / BAND_SCALE as f64,
+        };
+        let (max_stop_gain, _) = estimate_band(
+            up,
+            half,
+            coeffs,
+            stop_estimate_start,
+            0.5,
+            0.0,
+            ESTIMATE_GRID,
+        );
         if !max_stop_gain.is_finite() {
             return None;
         }

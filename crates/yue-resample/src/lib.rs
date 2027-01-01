@@ -216,6 +216,51 @@ pub struct Rational {
 }
 
 impl Rational {
+    /// 与有限非负 `f64` 做精确比较（按 IEEE-754 二进制值展开，不经浮点舍入）。
+    pub(crate) fn cmp_nonneg_f64(self, value: f64) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        debug_assert!(value.is_finite() && value >= 0.0);
+        if value == 0.0 {
+            return self.numerator.cmp(&0);
+        }
+        let bits = value.to_bits();
+        let exp_bits = ((bits >> 52) & 0x7ff) as i32;
+        let fraction = bits & ((1u64 << 52) - 1);
+        let (mantissa, exponent) = if exp_bits == 0 {
+            (fraction, -1074i32)
+        } else {
+            (fraction | (1u64 << 52), exp_bits - 1075)
+        };
+        let lhs_num = u128::from(self.numerator);
+        let den = u128::from(self.denominator);
+        if exponent >= 0 {
+            let shift = exponent as u32;
+            let Some(product) = den.checked_mul(u128::from(mantissa)) else {
+                return Ordering::Less;
+            };
+            if shift >= 128 || (product != 0 && product.leading_zeros() < shift) {
+                return Ordering::Less;
+            }
+            lhs_num.cmp(&(product << shift))
+        } else {
+            let shift = (-exponent) as u32;
+            if shift >= 128 || (lhs_num != 0 && lhs_num.leading_zeros() < shift) {
+                return Ordering::Greater;
+            }
+            (lhs_num << shift).cmp(&den.saturating_mul(u128::from(mantissa)))
+        }
+    }
+
+    /// 精确判断 `self <= value`（`value` 为有限非负数）。
+    pub(crate) fn le_f64(self, value: f64) -> bool {
+        !matches!(self.cmp_nonneg_f64(value), std::cmp::Ordering::Greater)
+    }
+
+    /// 精确判断 `self >= value`（`value` 为有限非负数）。
+    pub(crate) fn ge_f64(self, value: f64) -> bool {
+        !matches!(self.cmp_nonneg_f64(value), std::cmp::Ordering::Less)
+    }
+
     /// 转为浮点近似值。
     #[must_use]
     pub fn value(self) -> f64 {
@@ -264,6 +309,8 @@ pub enum DesignError {
     InvalidTolerance,
     /// 所有标准质量档位都未达到指定验收指标。
     NoDesign,
+    /// 没有任何标准质量档位的精确连续证书能证明完整请求规格。
+    NoCertifiedDesign,
 }
 
 impl From<ResampleError> for DesignError {
@@ -287,6 +334,9 @@ impl fmt::Display for DesignError {
                 f.write_str("target ripple, complex error and stopband gain must be non-negative finite numbers")
             }
             Self::NoDesign => f.write_str("no standard quality tier meets the requested limits"),
+            Self::NoCertifiedDesign => f.write_str(
+                "no standard quality tier has a continuous certificate covering the full requested limits",
+            ),
         }
     }
 }
@@ -464,6 +514,79 @@ impl DesignSpec {
             }
         }
         Err(DesignError::NoDesign)
+    }
+
+    /// 按精确连续证书挑选满足完整请求规格的最小标准档位。
+    ///
+    /// 与 [`Self::design`] 用有限网格数值测量挑选档位不同，本方法要求所选档位
+    /// 的整数系数表能生成覆盖**完整请求频带**的连续证书（通带向上、阻带向下
+    /// 量化到 `1/4096`，因此证书频带是请求频带的超集），并且证书中的纹波界、
+    /// 复误差界与阻带幅度界按精确有理比较均不超过请求容差。成功返回的选择中
+    /// `continuous_certificate` 必为 `Some` 且已满足 [`ContinuousCertificate::covers_spec`]；
+    /// 否则返回 [`DesignError::NoCertifiedDesign`]。
+    ///
+    /// # Errors
+    ///
+    /// 参数非法时返回对应 [`DesignError`]；没有任何档位能给出覆盖请求规格的
+    /// 连续证书时返回 [`DesignError::NoCertifiedDesign`]。
+    pub fn design_verified(&self) -> Result<DesignChoice, DesignError> {
+        validate_passband(self.passband_cycles_per_sample)?;
+        validate_grid(self.grid_points)?;
+        validate_tolerance(self.max_passband_ripple)?;
+        if let Some(complex) = self.max_passband_complex_error {
+            validate_tolerance(complex)?;
+        }
+        if let Some(stopband) = self.stopband {
+            validate_stopband(self.passband_cycles_per_sample, stopband.cycles_per_sample)?;
+            validate_tolerance(stopband.max_gain)?;
+        }
+        let _ = Resampler::plan_default(self.up, self.down)?;
+        let mut candidates: Vec<(usize, ResampleQuality)> = Vec::new();
+        for quality in ResampleQuality::ALL {
+            let (_, _, half) = match Resampler::plan_quality(self.up, self.down, quality) {
+                Ok(plan) => plan,
+                Err(ResampleError::CoefficientsTooLarge { .. }) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            if !candidates.iter().any(|&(h, _)| h == half) {
+                candidates.push((half, quality));
+            }
+        }
+        candidates.sort_by_key(|&(half, _)| half);
+        for (_, quality) in candidates {
+            let resampler = match Resampler::with_quality(self.up, self.down, quality) {
+                Ok(resampler) => resampler,
+                Err(ResampleError::CoefficientsTooLarge { .. }) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let Some(certificate) = cert::certify_for_spec(
+                resampler.up,
+                resampler.down,
+                resampler.half,
+                &resampler.coeffs,
+                self.passband_cycles_per_sample,
+                self.stopband.map(|stop| stop.cycles_per_sample),
+            ) else {
+                continue;
+            };
+            if !certificate.covers_spec(self) {
+                continue;
+            }
+            let mut audit = resampler.audit(
+                self.passband_cycles_per_sample,
+                self.stopband.map(|stop| stop.cycles_per_sample),
+                self.grid_points,
+            )?;
+            audit.continuous_certificate = Some(certificate);
+            let work_samples = Resampler::quality_work_samples(self.up, self.down, quality)?;
+            return Ok(DesignChoice {
+                quality,
+                audit,
+                work_samples,
+                continuous_certificate: Some(certificate),
+            });
+        }
+        Err(DesignError::NoCertifiedDesign)
     }
 }
 
@@ -1965,6 +2088,65 @@ mod tests {
         assert_eq!(choice.audit.half_len, 16);
         assert!(choice.audit.certificate.is_some());
         assert_eq!(choice.audit.stopband_max_gain, None);
+    }
+
+    #[test]
+    fn design_verified_requires_full_band_coverage_and_bounds() {
+        let spec = DesignSpec {
+            up: 1,
+            down: 2,
+            passband_cycles_per_sample: 0.18,
+            max_passband_ripple: 0.001,
+            max_passband_complex_error: Some(0.02),
+            stopband: Some(StopbandSpec {
+                cycles_per_sample: 0.35,
+                max_gain: 0.001,
+            }),
+            grid_points: 65,
+        };
+        let choice = spec.design_verified().unwrap();
+        assert_eq!(choice.quality, ResampleQuality::Standard);
+        let certificate = choice.continuous_certificate.unwrap();
+        assert_eq!(choice.audit.continuous_certificate, Some(certificate));
+        assert!(certificate.covers_spec(&spec));
+        assert!(certificate.passband_high_cycles_per_sample.value() >= 0.18);
+        assert!(certificate
+            .stopband
+            .is_some_and(|band| band.low_cycles_per_sample.value() <= 0.35));
+
+        // 频带刚好超过证书上界时不能声称覆盖请求。
+        let past_band = DesignSpec {
+            passband_cycles_per_sample: certificate.passband_high_cycles_per_sample.value() + 1e-6,
+            ..spec
+        };
+        assert!(!certificate.covers_spec(&past_band));
+
+        // 容差过紧或频率贴近 Nyquist 时没有覆盖完整请求的证书。
+        let tight = DesignSpec {
+            max_passband_ripple: 1e-9,
+            max_passband_complex_error: Some(1e-9),
+            ..spec
+        };
+        assert_eq!(tight.design_verified(), Err(DesignError::NoCertifiedDesign));
+        let edge = DesignSpec {
+            passband_cycles_per_sample: 0.4999,
+            max_passband_ripple: 100.0,
+            max_passband_complex_error: Some(100.0),
+            stopband: None,
+            grid_points: 8,
+            ..spec
+        };
+        assert_eq!(edge.design_verified(), Err(DesignError::NoCertifiedDesign));
+
+        // 非法参数沿用与 design() 相同的校验优先级。
+        assert_eq!(
+            DesignSpec {
+                grid_points: 1,
+                ..spec
+            }
+            .design_verified(),
+            Err(DesignError::InvalidGrid)
+        );
     }
 
     #[test]
