@@ -287,7 +287,9 @@
 - 频带量化为 `S=4096` 整数格：通带 `n=floor(passband*S)`（`n<2048`），阻带 `m=ceil(stopband*S)`（`m<2048`）。
   证书只覆盖量化后的子/超集频带，因而对请求频带安全。通带/阻带覆盖分别取最接近 `cos` 界的
   有理参数 `r/d`（通带 `d≤128`、阻带 `d≤2048`），用 `d cos x = b + r cos θ` 把输入角频率映入
-  `θ∈ℝ`；失败最多减半 `ripple`/`slope` 重试 12 次。
+  `θ∈ℝ`。对每个相位预算出 `PreparedPower` 后，`ripple`/`slope`/`q` 的整数谓词各自在向下封闭的
+  可行域内求最大可行值：以数值估计为探针指数扩展夹住阈值，再用精确整数谓词二分收敛
+  （`maximize_feasible`），从而取得当前表在整数谓词下可证的最紧证书界。
 - 行判据使用精确任意精度整数（不依赖 `i128`）镜像 Lean `Fir.Certificate`：
   `pass_ok_g` 检查行长度/和、`power_ok` 通带目标 `h²`（容差 `ripple`）与加权导数目标 `(uh)²`
   （容差 `slope²`）；`stop_ok_g` 检查目标 0 与容差 `q²`。任一行不通过则不颁发证书。
@@ -310,14 +312,22 @@
   `max_passband_complex_error`、`max_stopband_gain`，各自由 `Rational::upper_f64` 向上取整为可精确
   通过比较的最小 `f64`）。`DesignSpec::min_verified_half_len()` 返回 `CustomDesignChoice
   { half_len, audit, work_samples, continuous_certificate }`，逐个构造 `1..=MAX_HALF_LEN` 实例调用
-  `verify_spec`，返回首个通过者（全局最小，无单调性假设）。证书生成使用 `i128` 自相关/能量快速路径、
-  跨重试的 `PreparedPower` 缓存以及直接小肢乘法与融合 `sweep`；结果语义由 1/2、160/147 等严格证书回归
-  测试锁定。`Rational` 与 `f64` 的比较按 IEEE-754
-  二进制值展开，不引入浮点舍入。频带量化方向与交叉相乘规格覆盖另由主证明工程
-  `proofs/Yue/CertCover.lean`（23 条，`Yue.CertCover`）建模：`gridCeil`/`gridFloor`
-  的上下界、最小/最大性、半采样率端点与单调性，以及 `covers` 五项检查的分解与弱化传递。
-- 证书界：通带纹波 `≤ 1/(2*ripple-1)`、复误差 `≤ err`（`err<1`，由 `π≤7/2` 与 `slope` 得出）、
-  导数 `≤ 1/slope`；阻带幅度 `≤ 1/q`。`Fir.Certificate` 证明对应通用行/全相位/整表定理
+  `verify_spec`，返回首个通过者（全局最小，无单调性假设）。扫描前先由
+  `cert::phases_can_meet_spec` 从请求容差精确求出所需的 `ripple`/`slope`/`q` 最小整数阈值，逐相位
+  检查对应精确整数谓词；任一相位在该阈值不通过即可判定此 `half_len` 不可能满足请求并立即跳过
+  （相位级失败剪枝，仅做否定剪枝，不假设 `half_len` 间单调性；通过剪枝者仍走完整证书与
+  `check_spec`）。证书生成使用 `i128` 自相关/能量快速路径、`PreparedPower` 相位缓存以及直接小肢乘法
+  与融合 `sweep`；结果语义由 1/2、160/147 等严格证书回归测试与 `phases_can_meet_spec` 一致性测试锁定。
+  `Rational` 与 `f64` 的比较按 IEEE-754 二进制值展开，不引入浮点舍入。频带量化方向与交叉相乘规格覆盖
+  另由主证明工程 `proofs/Yue/CertCover.lean`（23 条，`Yue.CertCover`）建模：`gridCeil`/`gridFloor`
+  的上下界、最小/最大性、半采样率端点与单调性，以及 `covers` 五项检查的分解与弱化传递；
+  `Rational::upper_f64` 的位解码/`nextUp`/最小覆盖选择由 `proofs/Yue/F64Upper.lean`（26 条，
+  `Yue.F64Upper`）建模，硬件 `f64` 除法舍入仍未形式化。
+- 证书界：通带纹波 `≤ 1/(2*ripple-1)`、复误差 `≤ ceil((2π f / slope) * 1e9) / 1e9`
+  （`err<1`，使用更紧有理上界 `2π < 710/113` 即 `π < 355/113`，由 `slope` 控制）、
+  导数 `≤ 1/slope`；阻带幅度 `≤ 1/q`。`ripple`/`slope`/`q` 取可行域最大整数以最小化保守余量。
+  `Fir.Certificate` 证明对应通用行/全相位/整表定理
   （`pass_power_general`、`row_pass_general`、`row_stop_general`、`certificate_pass_rows`、
   `certificate_stop_rows`）、余弦覆盖包含引理和四条使用 `π<63/20` 的余弦上下界；Rust 测试对
-  147/160、160/147、1/2、3/2 四组生成证书并与数值审计交叉核对。Rust 到 Lean 的逐位精化仍未形式化。
+  147/160、160/147、1/2、3/2 四组生成证书并与数值审计交叉核对。`Fir.Certificate` 的 `π<63/20`
+  引理用于余弦覆盖界，与证书误差界使用的 `2π<710/113` 是不同常量；Rust 到 Lean 的逐位精化仍未形式化。

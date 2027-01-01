@@ -17,8 +17,12 @@ const BAND_SCALE: u64 = 4096;
 const MAX_PASS_COVER_DEN: u64 = 128;
 /// 阻带覆盖参数允许的最大分母。
 const MAX_STOP_COVER_DEN: u64 = 2048;
-/// 复误差界的有理分母。
-const ERROR_SCALE: u64 = 1_000_000;
+/// 复误差界的有理分母（1e9，仍可约分到 u32 范围）。
+const ERROR_SCALE: u64 = 1_000_000_000;
+/// `2π` 的保守有理上界分子（`π < 355/113`）。
+const TWO_PI_NUM: u128 = 710;
+/// `2π` 的保守有理上界分母。
+const TWO_PI_DEN: u128 = 113;
 /// 纹波与阻带幅度分母的搜索上限。
 const MAX_GAIN_DEN: u64 = 1_000_000_000;
 /// 证书参数估计的浮点网格点数。
@@ -795,9 +799,10 @@ fn estimate_band(
 }
 
 fn error_bound_num(pass_n: u64, slope: u64) -> Option<u32> {
-    // 2π f <= 7 f（π <= 7/2），err = ceil(7 f / slope * 1e6)/1e6。
-    let numerator = 7 * u128::from(pass_n) * u128::from(ERROR_SCALE);
-    let denominator = u128::from(BAND_SCALE) * u128::from(slope);
+    // `2π f ≤ (710/113) f`（由 `π < 355/113` 得出），
+    // `err = ceil((2π f / slope) * 1e9) / 1e9`。
+    let numerator = TWO_PI_NUM * u128::from(pass_n) * u128::from(ERROR_SCALE);
+    let denominator = TWO_PI_DEN * u128::from(BAND_SCALE) * u128::from(slope);
     let err = numerator.div_ceil(denominator);
     if err == 0 || err >= u128::from(ERROR_SCALE) {
         None
@@ -807,12 +812,13 @@ fn error_bound_num(pass_n: u64, slope: u64) -> Option<u32> {
 }
 
 fn minimum_slope(pass_n: u64) -> Option<u64> {
-    // 需要 2π f < slope 且 ceil(7 f / slope * 1e6) < 1e6。
+    // 需要 2π f < slope 且 ceil((2π f / slope) * 1e9) < 1e9。
     let s = u128::from(BAND_SCALE);
     let n = u128::from(pass_n);
-    let from_err = (7 * n * u128::from(ERROR_SCALE) + s * u128::from(ERROR_SCALE - 1) - 1)
-        / (s * u128::from(ERROR_SCALE - 1));
-    let from_pi = (7 * n) / s + 1;
+    let scale = u128::from(ERROR_SCALE);
+    let denom = TWO_PI_DEN * s * (scale - 1);
+    let from_err = (TWO_PI_NUM * n * scale).div_ceil(denom);
+    let from_pi = (TWO_PI_NUM * n) / (TWO_PI_DEN * s) + 1;
     let slope = from_err.max(from_pi).max(1);
     u64::try_from(slope).ok().filter(|&x| x <= MAX_GAIN_DEN)
 }
@@ -928,6 +934,253 @@ pub(crate) fn certify_for_spec(
     )
 }
 
+/// 在单调可行域 `{x | ok(x)}`（向下封闭：越小越容易）中寻找最大的可行 `x`。
+///
+/// 先以 `initial` 为探针向两侧指数扩展夹住阈值，再二分收敛到最大可行值。
+/// 要求 `lo >= 1` 且调用方保证可行域向下封闭。
+fn maximize_feasible<F>(lo: u64, initial: u64, mut ok: F) -> Option<u64>
+where
+    F: FnMut(u64) -> bool,
+{
+    let lo = lo.max(1);
+    let initial = initial.clamp(lo, MAX_GAIN_DEN);
+    if !ok(lo) {
+        return None;
+    }
+    let mut good;
+    let mut bad;
+    if ok(initial) {
+        good = initial;
+        let mut probe = initial;
+        loop {
+            if probe == MAX_GAIN_DEN {
+                return Some(good);
+            }
+            let next = probe.saturating_mul(2).min(MAX_GAIN_DEN);
+            if next == probe {
+                return Some(good);
+            }
+            if ok(next) {
+                good = next;
+                probe = next;
+            } else {
+                bad = next;
+                break;
+            }
+        }
+    } else {
+        bad = initial;
+        let mut probe = initial;
+        loop {
+            let next = (probe / 2).max(lo);
+            if next == probe {
+                return None;
+            }
+            if ok(next) {
+                good = next;
+                break;
+            }
+            bad = next;
+            probe = next;
+        }
+    }
+    while bad - good > 1 {
+        let mid = good + (bad - good) / 2;
+        if ok(mid) {
+            good = mid;
+        } else {
+            bad = mid;
+        }
+    }
+    Some(good)
+}
+
+/// 给定请求容差，求使证书对应界不超过请求容差所需的最小整数参数。
+///
+/// 三个函数都做精确有理/`f64` 比较（不经浮点近似），返回 `None` 表示即使取
+/// 最大允许参数也无法达到请求容差。
+fn required_ripple_den(limit: f64) -> Option<u64> {
+    if !limit.is_finite() || limit < 0.0 {
+        return None;
+    }
+    let mut lo = 1u64;
+    let mut hi = MAX_GAIN_DEN;
+    let ok = |r: u64| {
+        let bound = Rational {
+            numerator: 1,
+            denominator: (2 * r - 1) as u32,
+        };
+        bound.le_f64(limit)
+    };
+    if !ok(hi) {
+        return None;
+    }
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if ok(mid) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    Some(lo)
+}
+
+fn required_slope(pass_n: u64, limit: f64) -> Option<u64> {
+    if !limit.is_finite() || limit < 0.0 {
+        return None;
+    }
+    let slope_min = minimum_slope(pass_n)?;
+    let ok = |s: u64| {
+        error_bound_num(pass_n, s).is_some_and(|num| {
+            Rational {
+                numerator: num,
+                denominator: ERROR_SCALE as u32,
+            }
+            .le_f64(limit)
+        })
+    };
+    if !ok(MAX_GAIN_DEN) {
+        return None;
+    }
+    let mut lo = slope_min;
+    let mut hi = MAX_GAIN_DEN;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if ok(mid) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    Some(lo)
+}
+
+fn required_stop_den(limit: f64) -> Option<u64> {
+    if !limit.is_finite() || limit < 0.0 {
+        return None;
+    }
+    let ok = |q: u64| {
+        Rational {
+            numerator: 1,
+            denominator: q as u32,
+        }
+        .le_f64(limit)
+    };
+    if !ok(MAX_GAIN_DEN) {
+        return None;
+    }
+    let mut lo = 1u64;
+    let mut hi = MAX_GAIN_DEN;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if ok(mid) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    Some(lo)
+}
+
+/// 相位级必要条件剪枝：在请求容差对应的最宽松（最小）整数参数上逐相位检查
+/// 精确整数谓词，任一相位不通过即判定该 `half_len` 不可能给出覆盖请求的证书。
+///
+/// 谓词对 `ripple`/`slope`/`q` 单调（参数越大越难），因此若在请求界要求的
+/// 最小参数上都不成立，则不存在同时满足整数谓词与请求容差的证书。本函数只做
+/// 否定剪枝；返回 `true` 时调用方仍须生成完整证书并用 `check_spec` 核对。
+/// 不对 `half_len` 之间做任何单调性假设。
+pub(crate) fn phases_can_meet_spec(
+    up: u32,
+    half: usize,
+    coeffs: &[i32],
+    spec: &DesignSpec,
+) -> bool {
+    if up == 0
+        || half == 0
+        || up > crate::MAX_PHASES
+        || half > crate::MAX_HALF_LEN
+        || coeffs.len() != up as usize * (2 * half + 1)
+    {
+        return false;
+    }
+    let Some(pass_n) = quantize_pass_ceil(spec.passband_cycles_per_sample) else {
+        return false;
+    };
+    let Some((pass_b, pass_r, pass_d)) = pass_cover(pass_n) else {
+        return false;
+    };
+    let Some(r_req) = required_ripple_den(spec.max_passband_ripple) else {
+        return false;
+    };
+    let s_req = match spec.max_passband_complex_error {
+        Some(limit) => match required_slope(pass_n, limit) {
+            Some(value) => Some(value),
+            None => return false,
+        },
+        None => None,
+    };
+    let stop_req = match spec.stopband {
+        Some(stop) => {
+            let Some(stop_n) = quantize_stop_floor(stop.cycles_per_sample) else {
+                return false;
+            };
+            let Some((stop_b, stop_r, stop_d)) = stop_cover(stop_n) else {
+                return false;
+            };
+            let Some(q_req) = required_stop_den(stop.max_gain) else {
+                return false;
+            };
+            Some((stop_b, stop_r, stop_d, q_req))
+        }
+        None => None,
+    };
+    let taps = 2 * half + 1;
+    let h = BigInt::from_i64(i64::from(ONE));
+    let h2 = h.mul(&h);
+    let zero = BigInt::zero();
+    let u_h = h.mul_i64(i64::from(up));
+    let derivative_tolerance = u_h.mul(&u_h);
+    let r_big = BigInt::from_u64(r_req);
+    let s_den = s_req.map(|s| {
+        let b = BigInt::from_u64(s);
+        b.mul(&b)
+    });
+    let expected_dc = i64::from(ONE);
+    for phase in 0..up as usize {
+        let base = phase * taps;
+        let row = &coeffs[base..base + taps];
+        let sum: i64 = row.iter().map(|&value| i64::from(value)).sum();
+        if sum != expected_dc {
+            return false;
+        }
+        let Some(prepared) =
+            prepare_pass_phase(up, half, phase as u32, row, pass_b, pass_r, pass_d)
+        else {
+            return false;
+        };
+        if !prepared.ripple.ok(&h2, &h2, &r_big) {
+            return false;
+        }
+        if let Some(den) = &s_den {
+            if !prepared.slope.ok(&zero, &derivative_tolerance, den) {
+                return false;
+            }
+        }
+        if let Some((stop_b, stop_r, stop_d, q_req)) = stop_req {
+            let Some(stop_prepared) = prepare_stop_phase(row, stop_b, stop_r, stop_d) else {
+                return false;
+            };
+            let q_big = BigInt::from_u64(q_req);
+            let q_den = q_big.mul(&q_big);
+            if !stop_prepared.ok(&zero, &h2, &q_den) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn certify_with_mode(
     up: u32,
     down: u32,
@@ -989,69 +1242,37 @@ fn certify_with_mode(
     let zero = BigInt::zero();
     let u_h = h.mul_i64(i64::from(up));
     let derivative_tolerance = u_h.mul(&u_h);
-    let mut pass_phases: Vec<Option<PassPhase>> = (0..up as usize).map(|_| None).collect();
-    let mut ripple = initial_ripple;
-    let mut pass_bounds: Option<(u64, u64)> = None;
-    'outer: for _ in 0..12 {
-        if ripple == 0 {
-            break;
-        }
-        let ripple_big = BigInt::from_u64(ripple);
-        let mut slope = initial_slope;
-        let mut slope_attempts = 0usize;
-        loop {
-            let slope_big = BigInt::from_u64(slope);
-            let derivative_den = slope_big.mul(&slope_big);
-            let mut ok = true;
-            for (phase, slot) in pass_phases.iter_mut().enumerate() {
-                if slot.is_none() {
-                    let base = phase * taps;
-                    let prepared = prepare_pass_phase(
-                        up,
-                        half,
-                        phase as u32,
-                        &coeffs[base..base + taps],
-                        pass_b,
-                        pass_r,
-                        pass_d,
-                    )?;
-                    *slot = Some(prepared);
-                }
-                let prepared = slot.as_ref()?;
-                if !prepared.ripple.ok(&h2, &h2, &ripple_big) {
-                    ripple /= 2;
-                    if ripple == 0 {
-                        return None;
-                    }
-                    continue 'outer;
-                }
-                if !prepared
-                    .slope
-                    .ok(&zero, &derivative_tolerance, &derivative_den)
-                {
-                    if slope <= slope_min {
-                        return None;
-                    }
-                    let next = (slope / 2).max(slope_min);
-                    if next == slope {
-                        return None;
-                    }
-                    slope = next;
-                    slope_attempts += 1;
-                    if slope_attempts > 12 {
-                        return None;
-                    }
-                    ok = false;
-                    break;
-                }
-            }
-            if ok {
-                pass_bounds = Some((ripple, slope));
-                break 'outer;
-            }
-        }
+    let mut pass_phases = Vec::with_capacity(up as usize);
+    for phase in 0..up as usize {
+        let base = phase * taps;
+        pass_phases.push(prepare_pass_phase(
+            up,
+            half,
+            phase as u32,
+            &coeffs[base..base + taps],
+            pass_b,
+            pass_r,
+            pass_d,
+        )?);
     }
-    let (ripple, slope) = pass_bounds?;
+    // 谓词对容差参数单调：参数越小越容易通过，而参数越大给出的证书界越紧。
+    // 因此用精确整数谓词在可行域上二分求最大可行参数，而不是从启发式估计
+    // 开始逐次减半，避免停在远小于最大可行值的保守参数上。
+    let ripple = maximize_feasible(1, initial_ripple, |candidate| {
+        let big = BigInt::from_u64(candidate);
+        pass_phases
+            .iter()
+            .all(|prepared| prepared.ripple.ok(&h2, &h2, &big))
+    })?;
+    let slope = maximize_feasible(slope_min, initial_slope, |candidate| {
+        let big = BigInt::from_u64(candidate);
+        let denominator = big.mul(&big);
+        pass_phases.iter().all(|prepared| {
+            prepared
+                .slope
+                .ok(&zero, &derivative_tolerance, &denominator)
+        })
+    })?;
     let passband_high = rational(pass_n, BAND_SCALE)?;
     let passband_ripple_bound = rational(1, ripple.checked_mul(2)?.checked_sub(1)?)?;
     let passband_derivative_bound = rational(1, slope)?;
@@ -1095,26 +1316,13 @@ fn certify_with_mode(
                 stop_d,
             )?);
         }
-        let mut q = initial_q;
-        let mut q_attempts = 0usize;
-        loop {
-            let q_big = BigInt::from_u64(q);
-            let den = q_big.mul(&q_big);
-            if stop_phases
+        let q = maximize_feasible(1, initial_q, |candidate| {
+            let big = BigInt::from_u64(candidate);
+            let denominator = big.mul(&big);
+            stop_phases
                 .iter()
-                .all(|prepared| prepared.ok(&zero, &h2, &den))
-            {
-                break;
-            }
-            if q <= 1 {
-                return None;
-            }
-            q /= 2;
-            q_attempts += 1;
-            if q_attempts > 12 {
-                return None;
-            }
-        }
+                .all(|prepared| prepared.ok(&zero, &h2, &denominator))
+        })?;
         Some(CertifiedStopband {
             low_cycles_per_sample: rational(stop_n, BAND_SCALE)?,
             high_cycles_per_sample: Rational {
@@ -1176,6 +1384,53 @@ impl std::fmt::Display for BigInt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tighter_error_bound_uses_sharp_pi_and_scaled_denominator() {
+        // 2π < 710/113，ERROR_SCALE=1e9：2048/4 网格上的界为 785398231/1e9。
+        assert_eq!(error_bound_num(2048, 4), Some(785_398_231));
+        assert_eq!(error_bound_num(369, 59), Some(9_593_881));
+        // 旧 7 常量近似会给复误差界约 10% 的额外保守量。
+        let old = (7u128 * 2048 * 1_000_000).div_ceil(4096 * 4);
+        assert!(old * 1000 > u128::from(error_bound_num(2048, 4).unwrap()));
+        assert_eq!(minimum_slope(369), Some(1));
+        assert_eq!(minimum_slope(2048), Some(4));
+        assert!(minimum_slope(2048).is_some());
+        // 误差界达到 1e9 时返回 None；最小 slope 必须保证 err < 1e9。
+        assert_eq!(error_bound_num(2048, 1), None);
+        let slope = minimum_slope(2048).unwrap();
+        assert!(error_bound_num(2048, slope).is_some());
+        assert!(error_bound_num(2048, slope - 1).is_none());
+    }
+
+    #[test]
+    fn maximize_feasible_finds_largest_accepted_monotone_parameter() {
+        // ok(x) = x <= 37 向下封闭；从不同初始探针都应找到 37。
+        for initial in [1u64, 10, 37, 38, 100, MAX_GAIN_DEN] {
+            let found = maximize_feasible(1, initial, |x| x <= 37).unwrap();
+            assert_eq!(found, 37, "initial={initial}");
+        }
+        assert_eq!(maximize_feasible(1, 50, |x| x <= 1), Some(1));
+        assert_eq!(maximize_feasible(5, 50, |x| x <= 100), Some(100));
+        assert_eq!(maximize_feasible(1, 50, |_| false), None);
+        assert_eq!(maximize_feasible(10, 500, |x| x <= 12), Some(12));
+    }
+
+    #[test]
+    fn required_denominators_match_exact_bound_comparisons() {
+        // 纹波界 1/(2r-1) <= 0.001 的最小 r 为 501（1/1001 <= 0.001）。
+        assert_eq!(required_ripple_den(0.001), Some(501));
+        assert_eq!(required_ripple_den(1.0), Some(1));
+        assert_eq!(required_ripple_den(0.0), None);
+        // 阻带界 1/q <= 0.001 的最小 q 为 1000。
+        assert_eq!(required_stop_den(0.001), Some(1000));
+        assert_eq!(required_stop_den(0.0), None);
+        // 复误差界对固定 pass_n 随 slope 单调下降，所需 slope 处通过、减一失败。
+        let s = required_slope(369, 0.02).unwrap();
+        assert!(error_bound_num(369, s).unwrap() as f64 / 1e9 <= 0.02);
+        assert!(error_bound_num(369, s - 1).unwrap() as f64 / 1e9 > 0.02);
+        assert_eq!(required_slope(369, 0.0), None);
+    }
 
     #[test]
     fn bigint_arithmetic_handles_signs_and_carries() {

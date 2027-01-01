@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **44 个模块、951 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **45 个模块、977 个定理**。
 
 ## 逐条清单
 
@@ -622,6 +622,26 @@ x >  ONE →  ONE
 | `suggest_exists_and_sound` | 正分母证书界总能得到覆盖且最小的二进建议存在性汇总 |
 
 该模块只建模固定二进分数网格上的向上取整与最小性；不建模 IEEE-754 浮点解析/舍入到最近偶、次正规数、`f64::next_up` 位级实现或 Rust 逐位精化（见 README 未证列表）。
+
+### `Yue/F64Upper.lean`（26 条）
+
+模型：非负有限 binary64 位模式表示为 11 位指数域与 52 位尾数域（符号位固定 0），`packed exp frac = exp * 2^52 + frac` 对应 `f64::to_bits()` 去掉符号位后的 63 位；`WellFormed` 限制 `exp ≤ 2046`、`frac ≤ 2^52 - 1`。`scaled` 把位模式解码为精确值乘以 `2^1074` 的整数（`exp = 0` 为次正规数 `frac`，否则 `(frac + 2^52) * 2^(exp - 1)`）；`nextUp` 在尾数未满时尾数加一、满时指数加一尾数归零；`Covers num den b` 即交叉相乘 `num * 2^1074 ≤ b.scaled * den`；`upperStep` 对应 `upper_f64` 的决策：覆盖则保持近似位模式，否则上移一个相邻位模式。
+
+| 定理 | 内容 |
+| --- | --- |
+| `nextUp_of_lt` / `nextUp_of_ge` | 尾数未满/全满两种 `nextUp` 位域结果 |
+| `packed_nextUp` / `packed_injective` | 合法输入打包位模式恰加一；合法位模式由打包值唯一确定 |
+| `scaled_zero` / `scaled_smallest_subnormal` / `scaled_one` / `scaled_half` | 0、最小次正规、1.0、0.5 的精确缩放解码示例 |
+| `nextUp_wellFormed` / `scaled_nextUp_gt` | `nextUp` 在下一指数仍有限时保持合法；`scaled` 严格增大（含最大有限值上移到指数 2047 的扩展值） |
+| `covers_mono_scaled` | 覆盖关系对更大幅值的位模式单调 |
+| `covers_half_bits` / `upperStep_half_exact` | `1/2` 的位模式精确覆盖 `1/2`，且 `upperStep` 原文保留 |
+| `upperStep_eq_self` / `upperStep_eq_next` / `upperStep_cases` | 两个分支的精确化简与输出二选一 |
+| `upperStep_packed_le` / `upperStep_result_packed_bounds` / `upperStep_advances_on_fail` | 输出打包位模式只可能不变或恰加一；未覆盖时必进位 |
+| `upperStep_covers` / `upperStep_of_fail_covers` / `upperStep_preserves_cover` | 近似值或后继至少一个覆盖时输出必覆盖；失败且后继覆盖时输出后继 |
+| `upperStep_self_minimal` / `upperStep_next_minimal` / `upperStep_minimal` | 两个分支的最小覆盖性：严格前驱全部不覆盖时，输出覆盖且没有任何更小合法位模式覆盖 |
+| `upperStep_is_least_cover` | 汇总：输出覆盖、最小、且打包位模式至多 `guess + 1` |
+
+该模块只建模位域解码、精确有理比较、`nextUp` 位递增与最小覆盖选择。Rust `Rational::value()` 使用硬件 `f64::from/from` 除法，其 round-to-nearest-even 与精确商的关系、`f64::to_bits()` 位布局的逐位实现及 `le_f64` 的 `u128` 溢出分支仍未形式化；这些是 Rust 到 Lean 的剩余 trusted assumption，因此 README 不宣称 `upper_f64` 已被端到端证明。
 
 ### 独立研究：多相 FIR 解析界（不计入主工程条数）
 
@@ -1251,7 +1271,7 @@ x >  ONE →  ONE
 | `Voice.activeCount` / `pickVictim` / `start` / `stop` / `revive` / `dropFirstState` / `dropOldestRetained` / `activeIds` / `writeActiveAux` / `activeIdsInto`（`Nat`、`List Voice`、`List Nat`） | `yue_voice::Pool::{start, stop, revive, evict_oldest_retained, active_ids, active_ids_into}`（`u32`/`u8`/`u64`、`Vec`、`&mut [u32]`） | 只建模容量上限、严格更低优先级抢占、最小键 victim、虚拟化、`stop`/`revive` 状态机语义、id 唯一/新鲜不变量、淘汰保留语音时的 `Stopped` 优先于 `Virtual` 顺序模型，以及 `active_ids_into` 的纯函数前缀写入/尾部保持/容量不足错误语义；未建模 `Vec` 分配/容量、整数宽度与 `next_id` 回绕、原地可变切片/别名、panic 边界或 Rust 实现精化 | **无** |
 | `Wire.leBytesAux` / `beBytesAux` / `fromLE` / `fromBE` / `takeN` / `dropN` / `decodeFieldsLE` / `decodeFieldsBE` / `abiV1Widths` / `fieldOffsets` / `parseWireHeader` / `validateHeader` / `checkPacketLen` / `validatePacket`（`Nat`、`List Nat`、`List (Nat × Nat)`、`Except WireError ...`） | `yue_codec::lossy_wire::{encode_prefix, encode_header, read_header, check_packet_len, ...}`；`yue_conformance/tests/wire_fields.rs` 与 `phys_abi.rs` 的独立字节模型；`yue_phys::{ABI_OFFSET_*, ABI_FIELD_WIDTHS, decode_abi_impulse_v1}` | 只建模小端/大端数值往返、字符串接编解码、字段流精确长度判定（长度等于宽度和才成功）、`YLA1` 字段宽度 22/26、前缀/头部累计偏移、26 字节头部解析、`YLA1` 校验短路顺序与八种错误变体（含长度溢出/截断/尾随与 CRC 相等判定），以及 C1 64 字节布局的宽度/累计偏移/保留零判定；未建模 Rust `to_le_bytes` / `from_le_bytes` 逐位精化、切片边界与错误返回、`f32` 位模式与有限性、CRC32 多项式数值与检错性质、Rust `parse_packet` 的无副作用精化、`FrameError`/`PhysError` 实际构造、外部后端工厂或 `yue-phys` JSON 解析器/比较器 | **无** |
 
-因此，README 里只说"951 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"977 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。

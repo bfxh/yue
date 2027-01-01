@@ -36,16 +36,23 @@
 
 ## 严格连续证书生成耗时
 
-`cert.rs` 在 2027-01-01 做了三处不改变语义的优化：自相关与能量改用 `i128`（输入上界保证不溢出）、
-`PreparedPower` 缓存每个相位的长除/递推结果以复用纹波/斜率/阻带重试、`mul_i64` 与 `sweep` 避免
-逐项构造临时 `BigInt` 向量。本机（Linux 云主机，单线程）一次参考：
+`cert.rs` 的证书生成做了三轮不改变语义的调整：自相关与能量改用 `i128`、`PreparedPower`
+缓存每相位长除/递推结果、`mul_i64` 与 `sweep` 避免逐项临时 `BigInt`；随后把误差界的
+`2π` 上界从 `7` 收紧为 `710/113`（`π < 355/113`）、误差网格从 `1e-6` 细化到 `1e-9`，
+并把 `ripple`/`slope`/`q` 的减半搜索改为对向下封闭可行域的最大可行值二分搜索，使证书界更紧；
+`min_verified_half_len` 加入按请求容差最小整数阈值的相位级剪枝。本机（Linux 云主机，单线程）参考：
 
 | 命令（`yue design ...`） | debug | release |
 | --- | --- | --- |
-| `--up 1 --down 2 --pass 0.18 --ripple 0.001 --complex 0.02 --stop 0.35 --stop-gain 0.001 --grid 65 --min-half-len` | ~0.10 s | ~0.014 s |
-| `--up 147 --down 160 --pass 0.3 --ripple 0.001 --complex 0.02 --stop 0.4 --stop-gain 0.01 --half-len 32 --require-verified` | ~2.16 s | ~0.39 s |
-| `--up 48000 --down 44100 --pass 0.4 --ripple 0.001 --complex 0.02 --stop 0.45 --stop-gain 0.001 --require-verified` | ~17.2 s | ~2.4 s |
+| `--up 1 --down 2 --pass 0.18 --ripple 0.001 --complex 0.02 --stop 0.35 --stop-gain 0.001 --grid 65 --min-half-len` | ~0.056 s | ~0.019 s |
+| `--up 147 --down 160 --pass 0.3 --ripple 0.001 --complex 0.02 --stop 0.4 --stop-gain 0.01 --half-len 32 --require-verified` | ~2.15 s | ~0.39 s |
+| `--up 48000 --down 44100 --pass 0.4 --ripple 0.001 --complex 0.02 --stop 0.45 --stop-gain 0.001 --require-verified` | ~17.4 s | ~2.41 s |
+| `--up 48000 --down 44100 --pass 0.4 --ripple 0.001 --complex 0.02 --stop 0.45 --stop-gain 0.001 --min-half-len` | ~2.39 s | ~0.47 s |
+| `--up 1 --down 2 --pass 0.4999 --ripple 100 --complex 100 --grid 8 --min-half-len`（无解） | ~0.011 s | ~0.007 s |
 
-优化前同一台机器上 147/160 `half_len=32` 用例 debug 约 7.2 s、48000/44100 严格设计 debug 约 98 s；
-后两项为严格模式遍历标准档位的失败路径（仍完成各档候选证书生成）。计时受机器负载影响，仅用于发现
-数量级退化，不作为硬性性能承诺；多相严格证书生成仍为离线设计期开销，不进入音频热路径。
+1/2 标准规格（含阻带）的最小可行 `half_len` 从 23（47 抽头）降到 22（45 抽头），证书界从
+`ripple≤1/1631 complex≤9931/1e6 derivative≤1/127 amp≤1/5384` 收紧到
+`ripple≤1/2013 complex≤9593881/5e8 derivative≤1/59 amp≤1/7181`。优化前同一台机器上
+147/160 `half_len=32` 用例 debug 约 7.2 s、48000/44100 严格设计 debug 约 98 s；后两项为严格模式
+遍历标准档位的失败路径（仍完成各档候选证书生成）。计时受机器负载影响，仅用于发现数量级退化，
+不作为硬性性能承诺；多相严格证书生成仍为离线设计期开销，不进入音频热路径。

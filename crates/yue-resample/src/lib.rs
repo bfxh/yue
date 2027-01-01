@@ -733,6 +733,9 @@ impl DesignSpec {
                 Err(ResampleError::CoefficientsTooLarge { .. }) => continue,
                 Err(error) => return Err(error.into()),
             };
+            if !cert::phases_can_meet_spec(resampler.up, resampler.half, &resampler.coeffs, self) {
+                continue;
+            }
             let verification = resampler.verify_spec(self)?;
             if !verification.accepted() {
                 continue;
@@ -2507,6 +2510,24 @@ mod tests {
             .upper_f64(),
             0.0
         );
+        // 位级最小性：upper_f64 覆盖精确有理数，且其前一个 positive f64 不覆盖。
+        let mut state = 0x1234_5678_9abc_def0u64;
+        for _ in 0..2000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let numerator = (state as u32).max(1);
+            let denominator = ((state >> 32) as u32).max(1);
+            let ratio = Rational {
+                numerator,
+                denominator,
+            };
+            let up = ratio.upper_f64();
+            assert!(up.is_finite() && up > 0.0);
+            assert!(ratio.le_f64(up), "{ratio} <= {up}");
+            let previous = f64::from_bits(up.to_bits() - 1);
+            assert!(!ratio.le_f64(previous), "{ratio} <= prev of {up}");
+        }
 
         let spec = DesignSpec {
             up: 1,
@@ -2566,7 +2587,7 @@ mod tests {
             grid_points: 65,
         };
         let choice = spec.min_verified_half_len().unwrap();
-        assert!((1..=32).contains(&choice.half_len));
+        assert_eq!(choice.half_len, 22);
         assert_eq!(choice.audit.half_len, choice.half_len);
         assert_eq!(
             choice.audit.continuous_certificate,
@@ -2602,6 +2623,56 @@ mod tests {
             .min_verified_half_len(),
             Err(DesignError::InvalidGrid)
         );
+    }
+
+    #[test]
+    fn phase_pruning_is_sound_and_never_rejects_verifiable_half_len() {
+        let spec = DesignSpec {
+            up: 1,
+            down: 2,
+            passband_cycles_per_sample: 0.18,
+            max_passband_ripple: 0.001,
+            max_passband_complex_error: Some(0.02),
+            stopband: Some(StopbandSpec {
+                cycles_per_sample: 0.35,
+                max_gain: 0.001,
+            }),
+            grid_points: 65,
+        };
+        let mut pruned = 0usize;
+        let mut accepted = 0usize;
+        for half_len in 18..=24 {
+            let resampler = Resampler::with_half_len(1, 2, half_len).unwrap();
+            let can =
+                cert::phases_can_meet_spec(resampler.up, resampler.half, &resampler.coeffs, &spec);
+            let ok = resampler.verify_spec(&spec).unwrap().accepted();
+            if !can {
+                pruned += 1;
+            }
+            if ok {
+                accepted += 1;
+                assert!(can, "pruning rejected verifiable half_len={half_len}");
+            }
+            if half_len == 21 {
+                assert!(!can, "half_len=21 should be pruned");
+            }
+        }
+        assert!(
+            pruned > 0 && accepted > 0,
+            "pruned={pruned} accepted={accepted}"
+        );
+        // 请求容差过紧时所需阈值不存在，直接剪枝。
+        let impossible = DesignSpec {
+            max_passband_ripple: 0.0,
+            ..spec
+        };
+        let resampler = Resampler::with_half_len(1, 2, 24).unwrap();
+        assert!(!cert::phases_can_meet_spec(
+            resampler.up,
+            resampler.half,
+            &resampler.coeffs,
+            &impossible,
+        ));
     }
 
     #[test]
