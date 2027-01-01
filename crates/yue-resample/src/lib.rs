@@ -2858,6 +2858,75 @@ mod tests {
     }
 
     #[test]
+    fn multi_phase_phase_pruning_matches_certificates() {
+        let specs = [
+            (
+                DesignSpec {
+                    up: 3,
+                    down: 2,
+                    passband_cycles_per_sample: 0.2,
+                    max_passband_ripple: 0.001,
+                    max_passband_complex_error: Some(0.02),
+                    stopband: Some(StopbandSpec {
+                        cycles_per_sample: 0.35,
+                        max_gain: 0.001,
+                    }),
+                    grid_points: 33,
+                },
+                12usize,
+            ),
+            (
+                DesignSpec {
+                    up: 160,
+                    down: 147,
+                    passband_cycles_per_sample: 0.2,
+                    max_passband_ripple: 0.1,
+                    max_passband_complex_error: Some(0.5),
+                    stopband: None,
+                    grid_points: 32,
+                },
+                8usize,
+            ),
+        ];
+        let mut pruned = 0usize;
+        let mut accepted = 0usize;
+        for (spec, max_half_len) in specs {
+            for half_len in 1..=max_half_len {
+                let resampler = Resampler::with_half_len(spec.up, spec.down, half_len).unwrap();
+                let can = cert::phases_can_meet_spec(
+                    resampler.up,
+                    resampler.half,
+                    &resampler.coeffs,
+                    &spec,
+                );
+                let verification = resampler.verify_spec(&spec).unwrap();
+                let ok = verification.accepted();
+                if !can {
+                    pruned += 1;
+                    assert!(
+                        !ok,
+                        "pruning rejected a verifiable design: {}/{} half_len={half_len}",
+                        spec.up, spec.down
+                    );
+                }
+                if ok {
+                    accepted += 1;
+                    assert!(
+                        can,
+                        "verified certificate failed phase pruning: {}/{} half_len={half_len}",
+                        spec.up, spec.down
+                    );
+                    assert!(verification.certificate.unwrap().covers_spec(&spec));
+                }
+            }
+        }
+        assert!(
+            pruned > 0 && accepted > 0,
+            "pruned={pruned} accepted={accepted}"
+        );
+    }
+
+    #[test]
     fn multi_phase_strict_certificate_has_tight_bounds() {
         let spec = DesignSpec {
             up: 160,

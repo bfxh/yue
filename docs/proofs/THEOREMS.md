@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **51 个模块、1091 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **52 个模块、1101 个定理**。
 
 ## 逐条清单
 
@@ -710,7 +710,7 @@ x >  ONE →  ONE
 | [逐操作误差](../../research/resample-error-bound/Fir/PrototypeError.lean) | `loop_exact`、`loop_roundoff`、`sinPiF_error`、`window_budget`、`argument_gap`、`concrete_errors`、`concrete_raw`、`concrete_output`：单个原始系数误差 ≤ `1/2500000`；输出误差 ≤ DC 偏差 + 中心夹取损失 + `1/4800` | `Arithmetic` 三项基础条件；合法的相位、比率、抽头数与样本。未形式化具体平台的正确舍入。 |
 | [固定表证书](../../research/resample-error-bound/Fir/Halfband.lean) | `checks_sound`、`mirror_response`、`halfband_checks`、`halfband_pass`、`halfband_stop`、`halfband_mass`、`halfband_output`：65 个整数的连续带内复增益误差和带外幅度分别 ≤ `1/3000` | 固定 `48→24 kHz`，绝对频率 0–9 和 15–24 kHz。与 Rust 表逐项对拍，不是跨平台精化。 |
 | [多相功率判据](../../research/resample-error-bound/Fir/Power.lean) | `autocorrelation`、`power_sound`、`row_derivative`、`pass_power`、`row_pass`：非对称整数抽头的全带平方模和导数界 | 仿射余弦区间须覆盖目标带，逐相位检查长度、DC 及残差。 |
-| [任意连续频带证书](../../research/resample-error-bound/Fir/Certificate.lean) | `passOKG` / `stopOKG`、`pass_power_general`、`row_pass_general`、`row_stop_general`、`certificate_pass_rows`、`certificate_stop_rows`、`pass_cover_from_ratio`、`stop_cover_from_ratio`、`cos_lower_le_quarter`、`cos_lower_ge_quarter`、`cos_upper_le_quarter`、`cos_upper_ge_quarter`、`cos_lower_le_quarter_tight`（四阶通带下界）、`row_symmetric_real`、`symmetric_complex_bound`、`row_pass_symmetric`、`certificate_pass_rows_symmetric`：任意 `b,r,d` 仿射余弦覆盖、整表连续通带/阻带界与 `up=1` 对称行的实响应复误差界 | 通用整数判据由 Rust 独立实现并在有限样例对拍；Rust 到 Lean 的逐位精化未形式化。对称行复误差结论只对 `up=1` 且系数关于中心对称的整表成立。 |
+| [任意连续频带证书](../../research/resample-error-bound/Fir/Certificate.lean) | `passOKG` / `stopOKG`、`pass_power_general`、`row_pass_general`、`row_stop_general`、`certificate_pass_rows`、`certificate_stop_rows`、`pass_cover_from_ratio`、`stop_cover_from_ratio`、`cos_lower_le_quarter`、`cos_lower_ge_quarter`、`cos_upper_le_quarter`、`cos_upper_ge_quarter`、`cos_lower_le_quarter_tight`（四阶通带下界）、`row_symmetric_real`、`symmetric_complex_bound`、`row_pass_symmetric`、`certificate_pass_rows_symmetric`、`symmetric_complex_bound_of_ripple`：任意 `b,r,d` 仿射余弦覆盖、整表连续通带/阻带界、`up=1` 对称行的实响应复误差界与无斜率纹波复误差界 | 通用整数判据由 Rust 独立实现并在有限样例对拍；Rust 到 Lean 的逐位精化未形式化。对称行复误差结论只对 `up=1` 且系数关于中心对称的整表成立。 |
 | [证书谓词具体实例化](../../research/resample-error-bound/Fir/Prune.lean) | `gateH_pos`、`gateH_sq`、`mass_nonneg`、`powerOK_den_mono`、`powerOK_ripple_iff`、`passOKG_eq_tests`、`stopOKG_eq_test`、`passOKG_mono`、`stopOKG_mono`、`passHeadOK_iff`、`passOKG_head`、`stopOKG_imp_powerOK`、`passOKG_imp_powerOK`：`Fir.Certificate` 整数谓词对纹波/斜率/阻带阈值的向下封闭、布尔展开与分量抽取 | 对应主工程 `Yue.CertPrune` 的抽象单调性论证；Rust `phases_can_meet_spec` 的整数实现精化与浮点转网格仍未形式化。 |
 | [147 相](../../research/resample-error-bound/Fir/Downsample.lean) / [160 相](../../research/resample-error-bound/Fir/Upsample.lean) | `down_all_phases`、`up_all_phases`、`down_scheduled`、`up_scheduled`、`down_folded_stop`：两张默认表的通带纹波 ≤1/3900、1/1100，降采样保护阻带幅度 ≤1/100 | 限定为 48→44.1 kHz 的 0–18、23.625–24 kHz，以及 44.1→48 kHz 的 0–18.375 kHz。与 Rust 的表一致性为数值复核。 |
 | [调度与镜像](../../research/resample-error-bound/Fir/Images.lean) | `certify_rate`、`rate_output`、`carrier_bound`、`noncarrier_bound`：每输出、载波及实际非零镜像的界，传播到舍入削波输出 | 频谱为稳态单音的一周期归一化 DFT，非宽带总功率。 |
@@ -721,7 +721,7 @@ x >  ONE →  ONE
 | [生成器全流误差](../../research/resample-error-bound/Fir/Pipeline.lean) | `stream_result`、`stream_dc`、`stream_energy`：每项相对同样削波的精确实数中心补偿参考 ≤1/4800，任意输出集合平方误差和 ≤ 项数/4800² | 合法输入；对未补偿实数行另加 DC 偏差。不是理想砖墙的统一 1/4800 界。 |
 | [有限谱](../../research/resample-error-bound/Fir/Wideband.lean) / [生成表](../../research/resample-error-bound/Fir/Design.lean) | `wide_down_alias`、`wide_gram`、`wide_grouped_energy`、`wide_orthogonal`、`wide_stream`、`design_rate`、`design_energy`：任意窗线性能量、同旋转分组、频率单元与实际削波输出界 | 有限频点；更紧界需 `WideAligned`，逐音平方和还需组间不同。首尾单列缺样误差。 |
 
-复核：在研究目录执行 `lake build`、`python audit.py`、`python verify.py`、`python bank_source.py --check`。建立独立的 250 条公开定理清单，审计仅允许 Lean 标准的 `propext`、`Quot.sound`、`Classical.choice`。各阶段单独复核命令与假设详见 [README](../../research/resample-error-bound/README.md)。
+复核：在研究目录执行 `lake build`、`python audit.py`、`python verify.py`、`python bank_source.py --check`。建立独立的 251 条公开定理清单，审计仅允许 Lean 标准的 `propext`、`Quot.sound`、`Classical.choice`。各阶段单独复核命令与假设详见 [README](../../research/resample-error-bound/README.md)。
 
 ### `Yue/CertPrune.lean`（15 条）
 
@@ -738,7 +738,23 @@ x >  ONE →  ONE
 | `no_slope_prune_false_blocks` | 无斜率必要条件的相位谓词 `Q r q` 在合并阈值上为假时，排除所有更大 `r`/`q` 的相位证书参数 |
 | `symmetric_phase_prune_sound` / `symmetric_row_phase_prune_sound` | 对称行端到端正确性：合并阈值与阻带阈值上的无斜率相位谓词为假，则不存在同时满足纹波、复误差与阻带请求的证书参数 |
 
-该模块把 `crates/yue-resample/src/cert.rs::phases_can_meet_spec` 的阈值剪枝抽象成整数阈值与向下封闭证书谓词模型；对称行定理对应 Rust 在 `up == 1 && symmetric_row` 分支把复误差请求并入纹波阈值 `r_req = r_req.max(required_ripple_den(limit))` 且不设置斜率必要条件的逻辑；`required_ripple_den`/`required_stop_den` 的二分循环本身由 `Yue/CertSearch.lean` 建模。研究工程 `Fir.Prune` 已对 `Fir.Certificate` 中的 `powerOK`/`passOKG`/`stopOKG` 逐条给出具体单调性、向下封闭与布尔分解引理；Rust `phases_can_meet_spec` 到 Lean 的完整逐位整数实现精化（`quantize_*` 舍入、`BigInt` 相位谓词、`required_slope` 误差界与对称性检查本身）仍未形式化。
+该模块把 `crates/yue-resample/src/cert.rs::phases_can_meet_spec` 的阈值剪枝抽象成整数阈值与向下封闭证书谓词模型；对称行定理对应 Rust 在 `up == 1 && symmetric_row` 分支把复误差请求并入纹波阈值 `r_req = r_req.max(required_ripple_den(limit))` 且不设置斜率必要条件的逻辑；`required_ripple_den`/`required_stop_den` 的二分循环本身由 `Yue/CertSearch.lean` 建模。研究工程 `Fir.Prune` 已对 `Fir.Certificate` 中的 `powerOK`/`passOKG`/`stopOKG` 逐条给出具体单调性、向下封闭与布尔分解引理；`quantize_*` 舍入、阈值搜索与相位谓词/全相循环分别由 `Yue.CertQuantize`/`Yue.CertSearch`/`Yue.CertSlope`/`Yue.CertPhase` 建模，但 Rust `phases_can_meet_spec` 到 Lean 的完整逐位整数实现精化（`BigInt` 逐肢运算、`prepare_*` 数值、`pass_cover`/`stop_cover` 公式、行和与前置控制流及 `f64` 容差转换）仍未形式化。
+
+### `Yue/CertPhase.lean`（10 条）
+
+模型：`ONE = 1073741824`、`h2Int = ONE^2`、`derivTol up = (up*ONE)^2`；`PreparedPower` 记录 `ds/first/tailMass/energy` 四个 `Int` 字段，`powerOK p goal tolerance den` 写出 `0 < ds ∧ 0 < den ∧ den*(|ds*(energy-goal)+first| + tailMass) ≤ tolerance*ds`，`powerOKB` 是其布尔判定并证明与命题等价。`PassPhase` 含 `ripple`/`slope` 两个 `PreparedPower`；`ripplePhaseOK` 用 `den = r`，`slopePhaseOK` 用 `den = s^2`，`stopPhaseOK` 用 `den = q^2`，分别对应 `phases_can_meet_spec` 的纹波、导数与阻带 `ok` 调用。`phaseCheckAt` 是行和、纹波、可选导数与可选阻带的合取，`phaseCheckB` 是布尔版；`phasesLoopAt` 是 `∀ p < up` 的逐相谓词，`phasesLoopB` 用 `(List.range up).all` 复刻循环。
+
+| 定理 | 内容 |
+| --- | --- |
+| `intAbs_nonneg` / `powerOKB_eq_true` | 整数绝对值非负；`powerOKB` 为真当且仅当 `powerOK` |
+| `powerOK_mono_den` | `tailMass ≥ 0` 且 `0 < den1 ≤ den2` 时 `powerOK … den2 → powerOK … den1`：分母向下封闭 |
+| `ripplePhaseOK_mono` / `slopePhaseOK_mono` / `stopPhaseOK_mono` | 三个单相检查分别对 `r`、`s`、`q` 的向下封闭性（`s`/`q` 的分母为平方） |
+| `phaseCheckB_eq_true` | 单相布尔检查展开为行和、纹波、`needSlope = true → slopeOK`、`needStop = true → stopOK` 的合取 |
+| `phasesLoopB_eq_true` | `List.range up` 全相布尔循环为真当且仅当每个 `p < up` 满足展开后的单相条件 |
+| `phasesLoopAt_downclosed` | 每相 `PassPhase`/`PreparedPower` 的 `tailMass` 非负时，全相谓词对 `(r,s,q)` 满足 `DownClosed3` |
+| `phasesLoopAt_prune_sound` | 把 `phasesLoopAt` 接到 `CertPrune.phase_prune_of_ripple_stop_thresholds`：若请求最小阈值上全相谓词为假，则不存在满足请求界且 `sReq ≤ sCert` 的实际证书参数能通过同一全相谓词 |
+
+该模块建模 `PreparedPower::ok` 的整数代数判定与 `for phase in 0..up` 循环，并把阈值搜索（`CertSearch`/`CertSlope`）、量化（`CertQuantize`）与相位剪枝（`CertPrune`）串成可组合的端到端论证；不建模 Rust `BigInt` 的 32 位肢逐肢运算、`prepare_pass_phase`/`prepare_stop_phase` 中自相关与 `backward`/`sweep` 如何产生四个数值字段、`pass_cover`/`stop_cover` 的 `best_ratio_above` 有理数公式、行和求和与 `sum == ONE` 的实际循环，以及 `quantize_*`/`required_slope` 之前的前置控制流（这些部分的各自模型见对应模块）。
 
 ### `Yue/CertSearch.lean`（10 条）
 
@@ -1379,7 +1395,7 @@ x >  ONE →  ONE
 | `Voice.activeCount` / `pickVictim` / `start` / `stop` / `revive` / `dropFirstState` / `dropOldestRetained` / `activeIds` / `writeActiveAux` / `activeIdsInto`（`Nat`、`List Voice`、`List Nat`） | `yue_voice::Pool::{start, stop, revive, evict_oldest_retained, active_ids, active_ids_into}`（`u32`/`u8`/`u64`、`Vec`、`&mut [u32]`） | 只建模容量上限、严格更低优先级抢占、最小键 victim、虚拟化、`stop`/`revive` 状态机语义、id 唯一/新鲜不变量、淘汰保留语音时的 `Stopped` 优先于 `Virtual` 顺序模型，以及 `active_ids_into` 的纯函数前缀写入/尾部保持/容量不足错误语义；未建模 `Vec` 分配/容量、整数宽度与 `next_id` 回绕、原地可变切片/别名、panic 边界或 Rust 实现精化 | **无** |
 | `Wire.leBytesAux` / `beBytesAux` / `fromLE` / `fromBE` / `takeN` / `dropN` / `decodeFieldsLE` / `decodeFieldsBE` / `abiV1Widths` / `fieldOffsets` / `parseWireHeader` / `validateHeader` / `checkPacketLen` / `validatePacket`（`Nat`、`List Nat`、`List (Nat × Nat)`、`Except WireError ...`） | `yue_codec::lossy_wire::{encode_prefix, encode_header, read_header, check_packet_len, ...}`；`yue_conformance/tests/wire_fields.rs` 与 `phys_abi.rs` 的独立字节模型；`yue_phys::{ABI_OFFSET_*, ABI_FIELD_WIDTHS, decode_abi_impulse_v1}` | 只建模小端/大端数值往返、字符串接编解码、字段流精确长度判定（长度等于宽度和才成功）、`YLA1` 字段宽度 22/26、前缀/头部累计偏移、26 字节头部解析、`YLA1` 校验短路顺序与八种错误变体（含长度溢出/截断/尾随与 CRC 相等判定），以及 C1 64 字节布局的宽度/累计偏移/保留零判定；未建模 Rust `to_le_bytes` / `from_le_bytes` 逐位精化、切片边界与错误返回、`f32` 位模式与有限性、CRC32 多项式数值与检错性质、Rust `parse_packet` 的无副作用精化、`FrameError`/`PhysError` 实际构造、外部后端工厂或 `yue-phys` JSON 解析器/比较器 | **无** |
 
-因此，README 里只说"1091 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"1101 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。

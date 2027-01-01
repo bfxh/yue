@@ -193,6 +193,135 @@ theorem symmetric_complex_bound {K : ℕ} {xs : List ℤ} {δ slope err ω : ℝ
     _ = |‖z‖ - 1| := by rw [hnorm]
     _ ≤ δ := hw.2
 
+private theorem ripple_gap_of_power {K : ℕ} {xs : List ℤ}
+    {b r d : ℤ} {ripple : ℕ}
+    (hlen : xs.length = 2*K+1)
+    (hripple : powerOK b r d
+      ((1073741824:ℤ)*(1073741824:ℤ)) ((1073741824:ℤ)*(1073741824:ℤ))
+      (ripple:ℤ) xs = true)
+    {ω θ : ℝ}
+    (hh : (d:ℝ)*Real.cos ω = (b:ℝ) + (r:ℝ)*Real.cos θ) :
+    (ripple:ℝ) * |‖H K 0 (coeff xs) ω‖^2 - 1| ≤ 1 := by
+  have hp := power_sound
+    (targetP := (1073741824:ℤ)*(1073741824:ℤ))
+    (tol := (1073741824:ℤ)*(1073741824:ℤ))
+    (den := (ripple:ℤ)) hripple hh
+  rw [row_norm hlen]
+  push_cast at hp
+  have hS2 : (0:ℝ) < (1073741824:ℝ)^2 := by norm_num
+  have heq : (‖series ω xs‖ / (1073741824:ℝ))^2 - 1 =
+      (‖series ω xs‖^2 - (1073741824:ℝ)^2) / (1073741824:ℝ)^2 := by
+    field_simp
+  rw [heq, abs_div, abs_of_pos hS2, ← mul_div_assoc, div_le_iff₀ hS2]
+  norm_num at hp ⊢
+  exact hp
+
+private theorem pos_of_continuous_sq_pos {f : ℝ → ℝ} {A ω : ℝ}
+    (hf : Continuous f) (hzero : f 0 = 1) (hw : |ω| ≤ A)
+    (hsq : ∀ x, |x| ≤ A → 0 < f x ^ 2) : 0 < f ω := by
+  have hne : f ω ≠ 0 := by
+    intro h
+    have hpos := hsq ω hw
+    rw [h] at hpos
+    norm_num at hpos
+  rcases lt_trichotomy (f ω) 0 with hneg | hmid | hpos
+  · rcases le_total 0 ω with hω0 | hω0
+    · have hmem : (0:ℝ) ∈ Set.Icc (f ω) (f 0) := ⟨le_of_lt hneg, by rw [hzero]; norm_num⟩
+      have himg := intermediate_value_Icc' hω0 hf.continuousOn hmem
+      rcases himg with ⟨x, hx, hfx⟩
+      have hxabs : |x| ≤ A := by
+        rw [abs_of_nonneg hx.1]
+        exact hx.2.trans (by simpa [abs_of_nonneg hω0] using hw)
+      have hxpos := hsq x hxabs
+      rw [hfx] at hxpos
+      norm_num at hxpos
+    · have hmem : (0:ℝ) ∈ Set.Icc (f ω) (f 0) := ⟨le_of_lt hneg, by rw [hzero]; norm_num⟩
+      have himg := intermediate_value_Icc hω0 hf.continuousOn hmem
+      rcases himg with ⟨x, hx, hfx⟩
+      have hxabs : |x| ≤ A := by
+        rw [abs_of_nonpos (hx.2)]
+        have h1 : -x ≤ -ω := by linarith [hx.1]
+        have h2 : |ω| = -ω := abs_of_nonpos hω0
+        linarith
+      have hxpos := hsq x hxabs
+      rw [hfx] at hxpos
+      norm_num at hxpos
+  · exact (hne hmid).elim
+  · exact hpos
+
+/-- Symmetric-row complex error from the ripple power test alone, with no
+    derivative/slope certificate: once the real response is proved positive on
+    the covered interval (via continuity from `H(0)=1` and the strict lower
+    bound `1 - 1/ripple > 0`), the norm ripple bound upgrades to the full
+    complex bound `‖H-1‖ ≤ δ`. -/
+theorem symmetric_complex_bound_of_ripple {K : ℕ} {xs : List ℤ}
+    {b r d : ℤ} {ripple : ℕ} {A δ : ℝ}
+    (hsym : SymmetricRow K xs)
+    (hlen : xs.length = 2*K+1) (hdc : xs.sum = 1073741824)
+    (hr : 1 < (ripple : ℝ)) (hδ : 0 ≤ δ)
+    (ht : 1 ≤ (ripple : ℝ)*(2*δ-δ^2))
+    (hripple : powerOK b r d
+      ((1073741824:ℤ)*(1073741824:ℤ)) ((1073741824:ℤ)*(1073741824:ℤ))
+      (ripple:ℤ) xs = true)
+    (cover : ∀ x : ℝ, |x| ≤ A →
+      ∃ θ, (d:ℝ)*Real.cos x = (b:ℝ) + (r:ℝ)*Real.cos θ)
+    {ω : ℝ} (hw : |ω| ≤ A) :
+    ‖H K 0 (coeff xs) ω - 1‖ ≤ δ := by
+  let f : ℝ → ℝ := fun x => (H K 0 (coeff xs) x).re
+  have hcontH : Continuous (fun x => H K 0 (coeff xs) x) := by
+    have hdiff : Differentiable ℝ (fun x => H K 0 (coeff xs) x) := by
+      intro x
+      exact (response_deriv K 0 (coeff xs) x).differentiableAt
+    exact hdiff.continuous
+  have hcont : Continuous f := Complex.continuous_re.comp hcontH
+  have hf0 : f 0 = 1 := by
+    unfold f
+    rw [row_dc hlen hdc 0]
+    norm_num
+  have hsq : ∀ x, |x| ≤ A → 0 < f x ^ 2 := by
+    intro x hx
+    obtain ⟨θ, hθ⟩ := cover x hx
+    have hgap := ripple_gap_of_power (K := K) (xs := xs) (b := b) (r := r)
+      (d := d) (ripple := ripple) hlen hripple hθ
+    have hrpos : (0:ℝ) < (ripple:ℝ) := by linarith
+    have habs : |‖H K 0 (coeff xs) x‖^2 - 1| ≤ 1/(ripple:ℝ) := by
+      rw [le_div_iff₀ hrpos, mul_comm]
+      exact hgap
+    have hlow := (abs_le.mp habs).1
+    have hreal := row_symmetric_real hsym x
+    have hnorm : ‖H K 0 (coeff xs) x‖^2 = f x ^ 2 := by
+      unfold f
+      rw [hreal]
+      simp [Complex.norm_real, Real.norm_eq_abs, sq_abs]
+    have hone : (0:ℝ) < 1 - 1/(ripple:ℝ) := by
+      have hrlt : 1/(ripple:ℝ) < 1 := by
+        rw [div_lt_one hrpos]
+        exact hr
+      linarith
+    rw [hnorm] at hlow
+    linarith
+  have hfω : 0 < f ω := pos_of_continuous_sq_pos hcont hf0 hw hsq
+  have hrealω := row_symmetric_real hsym ω
+  have hnormω : ‖H K 0 (coeff xs) ω‖ = f ω := by
+    rw [hrealω, Complex.norm_real, Real.norm_eq_abs]
+    change |(H K 0 (coeff xs) ω).re| = (H K 0 (coeff xs) ω).re
+    exact abs_of_pos hfω
+  obtain ⟨θ, hθ⟩ := cover ω hw
+  have hgapω := ripple_gap_of_power (K := K) (xs := xs) (b := b) (r := r)
+    (d := d) (ripple := ripple) hlen hripple hθ
+  have hmag := ripple_square_g (x := ‖H K 0 (coeff xs) ω‖)
+    (δ := δ) (r := (ripple:ℝ)) (norm_nonneg _) hδ (by linarith) ht hgapω
+  have hsub : H K 0 (coeff xs) ω - 1 = ((f ω - 1 : ℝ) : ℂ) := by
+    unfold f
+    conv_lhs => rw [hrealω]
+    push_cast
+    ring
+  calc
+    ‖H K 0 (coeff xs) ω - 1‖ = |f ω - 1| := by
+      rw [hsub, Complex.norm_real, Real.norm_eq_abs]
+    _ = |‖H K 0 (coeff xs) ω‖ - 1| := by rw [hnormω]
+    _ ≤ δ := hmag
+
 /-- Continuous passband certificate for a symmetric `up = 1` row: both the
     `WithinPass` record and the stronger real complex-error bound `‖H - 1‖ ≤ δ`
     follow from the same integer predicate `passOKG 1 K ... 0`. -/
