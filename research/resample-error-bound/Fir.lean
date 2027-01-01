@@ -5,3 +5,4 @@ public import Fir.Prune
 public import Fir.Design
 public import Fir.ZeroPhase
 public import Fir.ComplexBound
+public import Fir.RatioCover
