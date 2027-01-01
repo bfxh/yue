@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **42 个模块、908 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **43 个模块、931 个定理**。
 
 ## 逐条清单
 
@@ -580,6 +580,30 @@ x >  ONE →  ONE
 | `chunkOutput_add` / `process_chunk_preserves_state` | 分块输出数可加，处理分块只推进输入数并保持下一输出序号一致 |
 
 该模块不建模 Blackman 窗 sinc 系数生成、浮点频响/混叠/群延迟、环形缓冲索引或 Rust 逐位实现。
+
+### `Yue/CertCover.lean`（23 条）
+
+模型：频带量化分母 `bandScale = 4096`、半采样率网格端点 `bandHalf = 2048`；`gridCeil num den = (num * bandScale + (den - 1)) / den` 对应 Rust `cert::quantize_pass_ceil`，`gridFloor num den = (num * bandScale) / den` 对应 `quantize_stop_floor`；`ratLe aNum aDen bNum bDen` 用交叉相乘 `aNum * bDen ≤ bNum * aDen` 建模精确有理比较。`CertBoundsModel` 与 `CoverReq` 分别对应证书界与请求规格（复误差、阻带可选）。
+
+| 定理 | 内容 |
+| --- | --- |
+| `ratLe_refl` / `ratLe_trans` | 交叉相乘有理比较自反与传递（传递要求中间分母为正） |
+| `gridCeil_mul_ge` / `gridCeil_covers` | 向上量化满足 `num * bandScale ≤ gridCeil * den`，即请求通带不超过证书端点 `gridCeil/bandScale` |
+| `gridCeil_minimal` | `num * bandScale ≤ bound * den → gridCeil num den ≤ bound`（`ceil` 是最小覆盖网格索引） |
+| `gridCeil_le_half` | `2 * num ≤ den → gridCeil num den ≤ bandHalf`（通带不超过半采样率） |
+| `gridFloor_mul_le` / `gridFloor_covers` | 向下量化满足 `gridFloor * den ≤ num * bandScale`，即证书阻带端点不高于请求阻带下界 |
+| `gridFloor_maximal` | `bound * den ≤ num * bandScale → bound ≤ gridFloor num den`（`floor` 是最大不越过请求的网格索引） |
+| `gridFloor_le_half` | `2 * num ≤ den → gridFloor num den ≤ bandHalf` |
+| `gridFloor_le_gridCeil` | 同一请求的向下量化端点不超过向上量化端点 |
+| `gridCeil_mono` / `gridFloor_mono` | 两个量化函数关于有理大小单调不减（分母为正） |
+| `grid_exact_369` | 网格点 `369/4096` 上下量化都保持 `369` |
+| `gridCeil_example_18_100` / `gridFloor_example_35_100` | `18/100` 向上量化为 `738/4096`；`35/100` 向下量化为 `1433/4096`（与 Rust 测试用例一致） |
+| `grid_half_exact` / `gridFloor_zero` | `1/2` 精确量化到 `bandHalf`；零请求向下量化为 0 |
+| `passCovered_of_gridCeil` / `stopbandCovered_of_gridFloor` | 若证书端点为量化值且分母为 `bandScale`，则通带/阻带覆盖谓词成立 |
+| `covers_iff_components` | `covers` 等价于五项检查（通带覆盖、纹波、复误差、阻带覆盖、阻带幅度）的合取，对应 Rust `SpecCheck::all_ok` |
+| `passCovered_weaken` / `stopbandAmpOk_weaken` | 覆盖/幅度检查可经有理传递性向更弱请求（更低通带或更宽容差）弱化 |
+
+该模块只建模频带量化方向与精确有理比较；不建模 Rust 浮点输入转网格时的位模式、`u32` 溢出、整表整数证书谓词（后者见独立研究工程）。证书生成器仍为 Rust 实现，Rust 到 Lean 的逐位精化未形式化。
 
 ### 独立研究：多相 FIR 解析界（不计入主工程条数）
 
@@ -1209,14 +1233,14 @@ x >  ONE →  ONE
 | `Voice.activeCount` / `pickVictim` / `start` / `stop` / `revive` / `dropFirstState` / `dropOldestRetained` / `activeIds` / `writeActiveAux` / `activeIdsInto`（`Nat`、`List Voice`、`List Nat`） | `yue_voice::Pool::{start, stop, revive, evict_oldest_retained, active_ids, active_ids_into}`（`u32`/`u8`/`u64`、`Vec`、`&mut [u32]`） | 只建模容量上限、严格更低优先级抢占、最小键 victim、虚拟化、`stop`/`revive` 状态机语义、id 唯一/新鲜不变量、淘汰保留语音时的 `Stopped` 优先于 `Virtual` 顺序模型，以及 `active_ids_into` 的纯函数前缀写入/尾部保持/容量不足错误语义；未建模 `Vec` 分配/容量、整数宽度与 `next_id` 回绕、原地可变切片/别名、panic 边界或 Rust 实现精化 | **无** |
 | `Wire.leBytesAux` / `beBytesAux` / `fromLE` / `fromBE` / `takeN` / `dropN` / `decodeFieldsLE` / `decodeFieldsBE` / `abiV1Widths` / `fieldOffsets` / `parseWireHeader` / `validateHeader` / `checkPacketLen` / `validatePacket`（`Nat`、`List Nat`、`List (Nat × Nat)`、`Except WireError ...`） | `yue_codec::lossy_wire::{encode_prefix, encode_header, read_header, check_packet_len, ...}`；`yue_conformance/tests/wire_fields.rs` 与 `phys_abi.rs` 的独立字节模型；`yue_phys::{ABI_OFFSET_*, ABI_FIELD_WIDTHS, decode_abi_impulse_v1}` | 只建模小端/大端数值往返、字符串接编解码、字段流精确长度判定（长度等于宽度和才成功）、`YLA1` 字段宽度 22/26、前缀/头部累计偏移、26 字节头部解析、`YLA1` 校验短路顺序与八种错误变体（含长度溢出/截断/尾随与 CRC 相等判定），以及 C1 64 字节布局的宽度/累计偏移/保留零判定；未建模 Rust `to_le_bytes` / `from_le_bytes` 逐位精化、切片边界与错误返回、`f32` 位模式与有限性、CRC32 多项式数值与检错性质、Rust `parse_packet` 的无副作用精化、`FrameError`/`PhysError` 实际构造、外部后端工厂或 `yue-phys` JSON 解析器/比较器 | **无** |
 
-因此，README 里只说"908 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"931 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。
 3. 把 `mix`/`mix_into` 的整数列表模型与 Rust 实现做精化（`Yue.Acc` 已覆盖 64 路累加不溢出、出口输出界，以及校验/写入的纯函数模型；仍未建模 `Vec`/切片/`usize`/`u32`、排序分配或逐位实现精化）。
 4. 把任意 `beat`/`tick` 时间模型与 Rust `i128`/`Wide256`/二分及 `u64` 截断路径做逐位精化（整数模型的任意拍/分拍互逆已由 `Yue.Time` 覆盖）。
 
-前几项是 M1–M2 的证明任务，当前只在整数抽象层完成了其中一部分（`Yue.Graph`/`Yue.GraphTopo`/`Yue.GraphFir`/`Yue.GraphBiquad`/`Yue.GraphOnePole`/`Yue.GraphMul`/`Yue.GraphSlew`/`Yue.GraphDcBlock`/`Yue.GraphClamp`/`Yue.GraphAbs`/`Yue.GraphBias`/`Yue.GraphConst`/`Yue.GraphMinMax`/`Yue.GraphSquare`、`Yue.Resample`/`Yue.ResampleFir`、`Yue.Time`、`Yue.Acc`、`Yue.Rle`、`Yue.Adpcm`/`Yue.AdpcmState` 等），与 Rust 实现之间的逐位精化仍未完成。
+前几项是 M1–M2 的证明任务，当前只在整数抽象层完成了其中一部分（`Yue.Graph`/`Yue.GraphTopo`/`Yue.GraphFir`/`Yue.GraphBiquad`/`Yue.GraphOnePole`/`Yue.GraphMul`/`Yue.GraphSlew`/`Yue.GraphDcBlock`/`Yue.GraphClamp`/`Yue.GraphAbs`/`Yue.GraphBias`/`Yue.GraphConst`/`Yue.GraphMinMax`/`Yue.GraphSquare`、`Yue.Resample`/`Yue.ResampleFir`/`Yue.CertCover`、`Yue.Time`、`Yue.Acc`、`Yue.Rle`、`Yue.Adpcm`/`Yue.AdpcmState` 等），与 Rust 实现之间的逐位精化仍未完成。
 
 ## 明确没有证明的部分
 
@@ -1240,7 +1264,7 @@ x >  ONE →  ONE
 
 ## 待证清单（按价值排序）
 
-已完成：bar 边界时间互逆、任意 `beat`/`tick` 精确上取整/单调/ceil 上下界/`u64` 截顶、溢出见证及反推 `{bar, bar+1}` 边界充要关系见 `Yue.Time`（26 条），IMA 数值安全见 `Yue.AdpcmState`（21 条），图拓扑与最长延迟见 `Yue.GraphTopo`（23 条），`Fir` 节点整数流式模型见 `Yue.GraphFir`（16 条），`Biquad` 节点整数流式模型见 `Yue.GraphBiquad`（27 条），`OnePole` 节点整数流式模型见 `Yue.GraphOnePole`（24 条），`Mul` 节点整数配对模型见 `Yue.GraphMul`（25 条），`Slew` 节点整数流式模型见 `Yue.GraphSlew`（23 条），`DcBlock` 节点整数流式模型见 `Yue.GraphDcBlock`（26 条），`Clamp` 节点整数模型见 `Yue.GraphClamp`（26 条），`Abs` 节点整数模型见 `Yue.GraphAbs`（23 条），`Bias` 节点整数模型见 `Yue.GraphBias`（25 条），`Const` 常量源模型见 `Yue.GraphConst`（14 条），`Min`/`Max` 选择节点整数模型见 `Yue.GraphMinMax`（42 条），`Square` 平方节点整数模型见 `Yue.GraphSquare`（23 条），多相 FIR 数值界与调度见 `Yue.ResampleFir`（21 条），列表级 RLE 往返、`YRL1` 字节层、65535 拆分与错误变体/拒绝顺序见 `Yue.Rle`（33 条），Q31 饱和加/增益整数模型见 `Yue.Fixed`（11 条），实际 `mix` 的增益未削波商、64 路 `i64` 累加器安全界、出口输出界与 `mix_into` 纯函数校验/写入模型见 `Yue.Acc`（37 条），语音池容量/抢占/虚拟化/`stop`/`revive` 状态机/id 不变量/淘汰顺序与 `active_ids_into` 纯函数写入语义见 `Yue.Voice`（92 条定理），HTTP 响应头字符安全边界见 `Yue.Http`（9 条），C ABI 错误码映射见 `Yue.Abi`（6 条），C1 64 字节 ABI 解码错误优先级与成功前置条件见 `Yue.AbiDecode`（23 条，浮点部分为抽象谓词），`YLA1` 解码容器错误→序号→IMA 载荷长度优先级、载荷公式边界与成功前置条件见 `Yue.LossyDecode`（41 条），显式 IEEE CRC32 递推/标准向量/线性/单比特检错及抽象 `crc` 桥接见 `Yue.Crc32`（29 条），YFR1/YLA1/编码器状态机与失败无副作用见 `Yue.FrameState`（25 条），`FrameConfig::validate` 边界与载荷上界见 `Yue.FrameConfig`（15 条）；与 Rust 的差异见上表。剩余：
+已完成：bar 边界时间互逆、任意 `beat`/`tick` 精确上取整/单调/ceil 上下界/`u64` 截顶、溢出见证及反推 `{bar, bar+1}` 边界充要关系见 `Yue.Time`（26 条），IMA 数值安全见 `Yue.AdpcmState`（21 条），图拓扑与最长延迟见 `Yue.GraphTopo`（23 条），`Fir` 节点整数流式模型见 `Yue.GraphFir`（16 条），`Biquad` 节点整数流式模型见 `Yue.GraphBiquad`（27 条），`OnePole` 节点整数流式模型见 `Yue.GraphOnePole`（24 条），`Mul` 节点整数配对模型见 `Yue.GraphMul`（25 条），`Slew` 节点整数流式模型见 `Yue.GraphSlew`（23 条），`DcBlock` 节点整数流式模型见 `Yue.GraphDcBlock`（26 条），`Clamp` 节点整数模型见 `Yue.GraphClamp`（26 条），`Abs` 节点整数模型见 `Yue.GraphAbs`（23 条），`Bias` 节点整数模型见 `Yue.GraphBias`（25 条），`Const` 常量源模型见 `Yue.GraphConst`（14 条），`Min`/`Max` 选择节点整数模型见 `Yue.GraphMinMax`（42 条），`Square` 平方节点整数模型见 `Yue.GraphSquare`（23 条），多相 FIR 数值界与调度见 `Yue.ResampleFir`（21 条），严格连续证书频带量化方向与规格覆盖见 `Yue.CertCover`（23 条），列表级 RLE 往返、`YRL1` 字节层、65535 拆分与错误变体/拒绝顺序见 `Yue.Rle`（33 条），Q31 饱和加/增益整数模型见 `Yue.Fixed`（11 条），实际 `mix` 的增益未削波商、64 路 `i64` 累加器安全界、出口输出界与 `mix_into` 纯函数校验/写入模型见 `Yue.Acc`（37 条），语音池容量/抢占/虚拟化/`stop`/`revive` 状态机/id 不变量/淘汰顺序与 `active_ids_into` 纯函数写入语义见 `Yue.Voice`（92 条定理），HTTP 响应头字符安全边界见 `Yue.Http`（9 条），C ABI 错误码映射见 `Yue.Abi`（6 条），C1 64 字节 ABI 解码错误优先级与成功前置条件见 `Yue.AbiDecode`（23 条，浮点部分为抽象谓词），`YLA1` 解码容器错误→序号→IMA 载荷长度优先级、载荷公式边界与成功前置条件见 `Yue.LossyDecode`（41 条），显式 IEEE CRC32 递推/标准向量/线性/单比特检错及抽象 `crc` 桥接见 `Yue.Crc32`（29 条），YFR1/YLA1/编码器状态机与失败无副作用见 `Yue.FrameState`（25 条），`FrameConfig::validate` 边界与载荷上界见 `Yue.FrameConfig`（15 条）；与 Rust 的差异见上表。剩余：
 
 1. `mix`/`mix_into` 的 Rust 实现精化（`Yue.Acc` 已覆盖 64 路累加不溢出、出口输出界，以及校验短路/错误不改写/成功逐槽写入的纯函数模型；仍未建模 `Vec`/切片/`usize`/`u32`、排序分配或逐位实现）。
 2. 图执行器内存状态/逐位精化与零阶保持重采样的误差模型（PDC 补齐与分块恒等式由 `Yue.Graph` 覆盖，拓扑序存在性、无环可达、最长路径与总延迟由 `Yue.GraphTopo` 覆盖，`Fir` 节点的整数点积界/历史长度/分块拼接由 `Yue.GraphFir` 覆盖，`Biquad` 节点的累加器界/饱和输出与状态界/恒等与分块拼接由 `Yue.GraphBiquad` 覆盖，`OnePole` 节点的凸组合界/输出与状态界/恒等/保持/不动点与分块拼接由 `Yue.GraphOnePole` 覆盖，`Mul` 节点的乘积界/输出界/交换律/恒等/零元/边界值/配对输出有界与分块拼接由 `Yue.GraphMul` 覆盖，`Slew` 节点的分支值界/输出界/保持/恒等/不动点/变化量界/分块拼接与步长流语义由 `Yue.GraphSlew` 覆盖，`DcBlock` 节点的累加器界/输出界/首样本直通/恒等/饱和一阶差分/分块拼接与常值流稳态由 `Yue.GraphDcBlock` 覆盖，`Clamp` 节点的输出界/直通/上下限语义/恒等/静音/幂等/对称/单调与分块拼接由 `Yue.GraphClamp` 覆盖，`Abs` 节点的输出非负/值域界/对称/幂等/单调与分块拼接由 `Yue.GraphAbs` 覆盖，`Bias` 节点的输出界/恒等/零输入/饱和/交换/单调与分块拼接由 `Yue.GraphBias` 覆盖，`Const` 常量源的输出流长度/常值性/有界/拼接由 `Yue.GraphConst` 覆盖，`Min`/`Max` 选择节点的数值界/交换/幂等/结合/吸收律与两路流配对输出个数/有界/拼接由 `Yue.GraphMinMax` 覆盖，`Square` 平方节点的非负/对称/边界值/数值界/输出个数/有界与分块拼接由 `Yue.GraphSquare` 覆盖）；将独立 FIR 研究工程的生成器、定宽算术和环形模型与 Rust 源码及目标平台逐位连接。

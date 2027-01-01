@@ -24,6 +24,7 @@ import Yue.GraphMinMax
 import Yue.GraphSquare
 import Yue.Resample
 import Yue.ResampleFir
+import Yue.CertCover
 import Yue.Auth
 import Yue.Remote
 import Yue.Frame

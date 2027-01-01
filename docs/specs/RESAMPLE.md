@@ -294,7 +294,9 @@
   `DesignSpec::diagnose_verified()` 对同一组去重排序候选返回 `VerifiedDiagnosis`
   （含每个 `VerifiedAttempt { quality, half_len, certificate, check }` 与 `accepted` 汇总），
   供 CLI `--explain-verified` 与库调用定位失败原因。`Rational` 与 `f64` 的比较按 IEEE-754
-  二进制值展开，不引入浮点舍入。
+  二进制值展开，不引入浮点舍入。频带量化方向与交叉相乘规格覆盖另由主证明工程
+  `proofs/Yue/CertCover.lean`（23 条，`Yue.CertCover`）建模：`gridCeil`/`gridFloor`
+  的上下界、最小/最大性、半采样率端点与单调性，以及 `covers` 五项检查的分解与弱化传递。
 - 证书界：通带纹波 `≤ 1/(2*ripple-1)`、复误差 `≤ err`（`err<1`，由 `π≤7/2` 与 `slope` 得出）、
   导数 `≤ 1/slope`；阻带幅度 `≤ 1/q`。`Fir.Certificate` 证明对应通用行/全相位/整表定理
   （`pass_power_general`、`row_pass_general`、`row_stop_general`、`certificate_pass_rows`、

@@ -7,7 +7,7 @@ cd proofs
 lake build          # 首次会下载 Lean 4.37.1
 ```
 
-当前 42 个模块、908 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
+当前 43 个模块、931 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
 
 ## 目录
 
@@ -46,6 +46,7 @@ proofs/
     ├── GraphMinMax.lean # Op::Min/Op::Max 节点数值界、交换/幂等/结合/吸收律、两路流配对输出有界与分块拼接（42 条）
     ├── GraphSquare.lean # Op::Square 节点非负、对称、边界值、数值界、输出个数、有界与分块拼接（23 条）
     ├── Resample.lean   # 多相重采样相位/中心调度、总输出数与 ceil 延迟取整代数
+    ├── CertCover.lean  # 严格连续证书的频带量化方向与精确规格覆盖模型（23 条）
     └── Voice.lean      # 语音池容量、严格更低优先级抢占、最小 victim、虚拟化、stop/revive 状态机、id 不变量与 active_ids_into 前缀写入/错误语义（76 条）
 ```
 
