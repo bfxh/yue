@@ -80,6 +80,8 @@ cargo run -p yue-cli -- design --up 1 --down 2 --pass 0.18 --ripple 0.00034 --co
 cargo run -p yue-cli -- design --up 1 --down 2 --pass 0.18 --ripple 0.001 --complex 0.02 --stop 0.35 --stop-gain 0.001 --require-verified --explain-verified
 # --half-len N 可对任意自定义抽头数做同一套完整请求严格证书检查（不搜索标准四档）
 cargo run -p yue-cli -- design --up 1 --down 2 --pass 0.18 --ripple 0.001 --complex 0.02 --stop 0.35 --stop-gain 0.001 --half-len 32 --require-verified
+# --suggest-verified 输出各候选证书可证明的最紧容差（可直接填回 --ripple/--complex/--stop-gain）
+cargo run -p yue-cli -- design --up 1 --down 2 --pass 0.18 --ripple 1e-9 --complex 1e-9 --stop 0.35 --stop-gain 1e-9 --suggest-verified
 cargo run -p yue-cli -- info /tmp/tone.wav
 cargo run -p yue-cli -- hash /tmp/tone.wav
 cargo run -p yue-cli -- doctor

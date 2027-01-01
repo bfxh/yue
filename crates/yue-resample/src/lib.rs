@@ -20,7 +20,7 @@ use std::fmt;
 use yue_core::ONE;
 
 mod cert;
-pub use cert::ContinuousCertificate;
+pub use cert::{ContinuousCertificate, SuggestedTolerances};
 
 /// 最大相位数量（约分后的 `up` 上限）。
 pub const MAX_PHASES: u32 = 2048;
@@ -265,6 +265,20 @@ impl Rational {
     #[must_use]
     pub fn value(self) -> f64 {
         f64::from(self.numerator) / f64::from(self.denominator)
+    }
+
+    /// 返回不小于该有理数精确值的最小 `f64`。
+    ///
+    /// 先把分子分母精确转为 `f64` 做一次除法，再用 `le_f64` 精确核对
+    /// 舍入方向；若浮点结果在精确值下方，则上移一个 `f64` 相邻值。结果可直接作为
+    /// [`DesignSpec`] 容差并且保证精确比较通过。
+    #[must_use]
+    pub fn upper_f64(self) -> f64 {
+        let mut value = self.value();
+        if !self.le_f64(value) {
+            value = value.next_up();
+        }
+        value
     }
 
     /// 换算为以 `scale` 为基准的绝对值，例如周期/样本乘以输入采样率得到 Hz。
@@ -2405,6 +2419,75 @@ mod tests {
             ..spec
         };
         assert_eq!(resampler.verify_spec(&bad), Err(DesignError::InvalidGrid));
+    }
+
+    #[test]
+    fn rational_upper_f64_rounds_up_and_suggested_tolerances_verify() {
+        let third = Rational {
+            numerator: 1,
+            denominator: 3,
+        };
+        let up = third.upper_f64();
+        assert!(third.le_f64(up));
+        assert!(!third.le_f64(up.next_down()));
+        assert_eq!(
+            Rational {
+                numerator: 1,
+                denominator: 2,
+            }
+            .upper_f64(),
+            0.5
+        );
+        assert_eq!(
+            Rational {
+                numerator: 0,
+                denominator: 1,
+            }
+            .upper_f64(),
+            0.0
+        );
+
+        let spec = DesignSpec {
+            up: 1,
+            down: 2,
+            passband_cycles_per_sample: 0.18,
+            max_passband_ripple: 0.001,
+            max_passband_complex_error: Some(0.02),
+            stopband: Some(StopbandSpec {
+                cycles_per_sample: 0.35,
+                max_gain: 0.001,
+            }),
+            grid_points: 65,
+        };
+        let resampler = Resampler::with_half_len(1, 2, 32).unwrap();
+        let certificate = resampler.verify_spec(&spec).unwrap().certificate.unwrap();
+        let suggested = certificate.suggested_tolerances();
+        assert!(suggested.max_passband_ripple <= spec.max_passband_ripple);
+        assert!(suggested.max_passband_complex_error <= spec.max_passband_complex_error.unwrap());
+        assert!(suggested.max_stopband_gain.unwrap() <= 0.001);
+        let suggested_spec = DesignSpec {
+            max_passband_ripple: suggested.max_passband_ripple,
+            max_passband_complex_error: Some(suggested.max_passband_complex_error),
+            stopband: Some(StopbandSpec {
+                cycles_per_sample: 0.35,
+                max_gain: suggested.max_stopband_gain.unwrap(),
+            }),
+            ..spec
+        };
+        assert!(certificate.check_spec(&suggested_spec).all_ok());
+        assert!(resampler.verify_spec(&suggested_spec).unwrap().accepted());
+
+        // 无阻带证书时建议阻带增益为 None。
+        let no_stop = DesignSpec {
+            stopband: None,
+            ..spec
+        };
+        let no_stop_cert = resampler
+            .verify_spec(&no_stop)
+            .unwrap()
+            .certificate
+            .unwrap();
+        assert_eq!(no_stop_cert.suggested_tolerances().max_stopband_gain, None);
     }
 
     #[test]

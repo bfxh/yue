@@ -24,6 +24,20 @@ const MAX_GAIN_DEN: u64 = 1_000_000_000;
 /// 证书参数估计的浮点网格点数。
 const ESTIMATE_GRID: usize = 65;
 
+/// 一张连续证书在当前请求频带下可证明的最紧容差（以 `f64` 表示）。
+///
+/// 这三个值都是证书界向上取整到 `f64` 的结果，因此作为
+/// [`DesignSpec`] 容差时可保证 [`ContinuousCertificate::check_spec`] 的相应项通过。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SuggestedTolerances {
+    /// 可接受的最大通带纹波。
+    pub max_passband_ripple: f64,
+    /// 可接受的最大通带复误差。
+    pub max_passband_complex_error: f64,
+    /// 可接受的最大阻带增益；证书未保护阻带时为 `None`。
+    pub max_stopband_gain: Option<f64>,
+}
+
 /// 给定多相 FIR 表的精确连续频带证书。
 ///
 /// 与 [`crate::DesignCertificate`] 的三套冻结默认设计不同，该证书由
@@ -111,6 +125,20 @@ impl ContinuousCertificate {
     #[must_use]
     pub fn covers_spec(&self, spec: &DesignSpec) -> bool {
         self.check_spec(spec).all_ok()
+    }
+
+    /// 返回证书可证明的最紧容差（证书界向上取整到 `f64`）。
+    ///
+    /// 配合原请求的通带/阻带边界（证书已覆盖这些边界）即可构造一个被该证书
+    /// 满足的 [`DesignSpec`]；若想验证实例本身，可把结果填回规格后调用
+    /// [`crate::Resampler::verify_spec`]。
+    #[must_use]
+    pub fn suggested_tolerances(&self) -> SuggestedTolerances {
+        SuggestedTolerances {
+            max_passband_ripple: self.passband_ripple_bound.upper_f64(),
+            max_passband_complex_error: self.passband_complex_error_bound.upper_f64(),
+            max_stopband_gain: self.stopband.map(|band| band.amplitude_bound.upper_f64()),
+        }
     }
 }
 

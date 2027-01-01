@@ -27,7 +27,7 @@ fn usage() -> ExitCode {
          yue info <file.wav>\n  \
          yue render <out.wav> [--rate N] [--freq HZ] [--secs S] [--amp A]\n  \
          yue resample <in.wav> <out.wav> --rate N [--quality draft|standard|high|ultra] [--half-len N]\n  \
-         yue design --up N --down N --pass CYC --ripple R [--complex R] [--stop CYC --stop-gain G] [--grid N] [--half-len N] [--require-verified] [--explain-verified]\n  \
+         yue design --up N --down N --pass CYC --ripple R [--complex R] [--stop CYC --stop-gain G] [--grid N] [--half-len N] [--require-verified] [--explain-verified] [--suggest-verified]\n  \
          yue doctor\n  \
          yue store put <root> <file>\n  \
          yue store get <root> <hash> <out>\n  \
@@ -534,7 +534,9 @@ fn cmd_resample(input: &str, output: &str, args: &[String]) -> ExitCode {
 
 const DESIGN_DEFAULT_GRID: usize = 128;
 
-fn parse_design_args(args: &[String]) -> Result<(DesignSpec, Option<usize>, bool, bool), String> {
+fn parse_design_args(
+    args: &[String],
+) -> Result<(DesignSpec, Option<usize>, bool, bool, bool), String> {
     let mut up = None;
     let mut down = None;
     let mut pass = None;
@@ -546,14 +548,18 @@ fn parse_design_args(args: &[String]) -> Result<(DesignSpec, Option<usize>, bool
     let mut half_len = None;
     let mut require_verified = false;
     let mut explain_verified = false;
+    let mut suggest_verified = false;
     let mut i = 0;
     while i < args.len() {
         let name = args[i].as_str();
-        if name == "--require-verified" || name == "--explain-verified" {
-            let slot = if name == "--require-verified" {
-                &mut require_verified
-            } else {
-                &mut explain_verified
+        if matches!(
+            name,
+            "--require-verified" | "--explain-verified" | "--suggest-verified"
+        ) {
+            let slot = match name {
+                "--require-verified" => &mut require_verified,
+                "--explain-verified" => &mut explain_verified,
+                _ => &mut suggest_verified,
             };
             if *slot {
                 return Err(format!("duplicate {name}"));
@@ -672,6 +678,7 @@ fn parse_design_args(args: &[String]) -> Result<(DesignSpec, Option<usize>, bool
         half_len,
         require_verified,
         explain_verified,
+        suggest_verified,
     ))
 }
 
@@ -711,9 +718,51 @@ fn print_diagnosis_line(
     }
 }
 
+fn print_suggested_line(
+    quality: &str,
+    half_len: usize,
+    spec: &DesignSpec,
+    certificate: Option<&ContinuousCertificate>,
+) {
+    let Some(certificate) = certificate else {
+        eprintln!("suggest quality={quality} half_len={half_len} certificate=none");
+        return;
+    };
+    let tolerances = certificate.suggested_tolerances();
+    let stopband = spec.stopband.map(|requested| StopbandSpec {
+        cycles_per_sample: requested.cycles_per_sample,
+        max_gain: tolerances.max_stopband_gain.unwrap_or(requested.max_gain),
+    });
+    let suggested = DesignSpec {
+        max_passband_ripple: tolerances.max_passband_ripple,
+        max_passband_complex_error: Some(tolerances.max_passband_complex_error),
+        stopband,
+        ..*spec
+    };
+    // 向上取整后的 f64 应精确满足证书；若证书/边界组合无法表达则明确报出。
+    if !certificate.check_spec(&suggested).all_ok() {
+        eprintln!("suggest quality={quality} half_len={half_len} certificate=unrepresentable");
+        return;
+    }
+    let mut line = format!(
+        "suggest quality={quality} half_len={half_len} pass={} ripple={} complex={}",
+        spec.passband_cycles_per_sample,
+        tolerances.max_passband_ripple,
+        tolerances.max_passband_complex_error,
+    );
+    if let (Some(requested), Some(max_gain)) = (spec.stopband, stopband) {
+        line.push_str(&format!(
+            " stop={} stop_gain={}",
+            requested.cycles_per_sample, max_gain.max_gain
+        ));
+    }
+    eprintln!("{line}");
+}
+
 fn cmd_design(args: &[String]) -> ExitCode {
     let result = (|| -> Result<String, String> {
-        let (spec, half_len, require_verified, explain_verified) = parse_design_args(args)?;
+        let (spec, half_len, require_verified, explain_verified, suggest_verified) =
+            parse_design_args(args)?;
         if let Some(half_len) = half_len {
             let resampler = Resampler::with_half_len(spec.up, spec.down, half_len)
                 .map_err(|e| e.to_string())?;
@@ -727,6 +776,9 @@ fn cmd_design(args: &[String]) -> ExitCode {
                     verification.check.as_ref(),
                 );
                 eprintln!("diagnose accepted={} attempts=1", verification.accepted());
+            }
+            if suggest_verified {
+                print_suggested_line("custom", half_len, &spec, verification.certificate.as_ref());
             }
             if require_verified && !verification.accepted() {
                 return Err(DesignError::NoCertifiedDesign.to_string());
@@ -778,22 +830,34 @@ fn cmd_design(args: &[String]) -> ExitCode {
                 audit.passband_max_complex_error,
             ));
         }
-        if explain_verified {
+        if explain_verified || suggest_verified {
             let diagnosis = spec.diagnose_verified().map_err(|e| e.to_string())?;
             for attempt in &diagnosis.attempts {
-                print_diagnosis_line(
-                    attempt.quality.as_str(),
-                    attempt.half_len,
-                    attempt.accepted(),
-                    attempt.certificate.as_ref(),
-                    attempt.check.as_ref(),
+                if explain_verified {
+                    print_diagnosis_line(
+                        attempt.quality.as_str(),
+                        attempt.half_len,
+                        attempt.accepted(),
+                        attempt.certificate.as_ref(),
+                        attempt.check.as_ref(),
+                    );
+                }
+                if suggest_verified {
+                    print_suggested_line(
+                        attempt.quality.as_str(),
+                        attempt.half_len,
+                        &spec,
+                        attempt.certificate.as_ref(),
+                    );
+                }
+            }
+            if explain_verified {
+                eprintln!(
+                    "diagnose accepted={} attempts={}",
+                    diagnosis.accepted,
+                    diagnosis.attempts.len()
                 );
             }
-            eprintln!(
-                "diagnose accepted={} attempts={}",
-                diagnosis.accepted,
-                diagnosis.attempts.len()
-            );
         }
         let choice = if require_verified {
             spec.design_verified()

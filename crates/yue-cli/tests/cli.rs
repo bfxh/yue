@@ -1417,3 +1417,110 @@ fn design_cli_half_len_verifies_custom_resampler() {
     let stderr = String::from_utf8(bad.stderr).unwrap();
     assert!(stderr.contains("half-len must be in 1..=128"), "{stderr}");
 }
+
+#[test]
+fn design_cli_suggest_verified_roundtrips_tight_spec() {
+    let out = run(&[
+        "design",
+        "--up",
+        "1",
+        "--down",
+        "2",
+        "--pass",
+        "0.18",
+        "--ripple",
+        "1e-9",
+        "--complex",
+        "1e-9",
+        "--stop",
+        "0.35",
+        "--stop-gain",
+        "1e-9",
+        "--grid",
+        "65",
+        "--require-verified",
+        "--suggest-verified",
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    let line = stderr
+        .lines()
+        .find(|line| line.starts_with("suggest quality=standard "))
+        .unwrap_or_else(|| panic!("missing standard suggestion: {stderr}"));
+    let mut fields = std::collections::HashMap::new();
+    for pair in line.split_whitespace().skip(1) {
+        let (key, value) = pair.split_once('=').unwrap();
+        fields.insert(key.to_string(), value.to_string());
+    }
+    assert_eq!(fields.get("half_len").map(String::as_str), Some("32"));
+    assert_eq!(fields.get("pass").map(String::as_str), Some("0.18"));
+    assert_eq!(fields.get("stop").map(String::as_str), Some("0.35"));
+    assert!(
+        fields.contains_key("ripple")
+            && fields.contains_key("complex")
+            && fields.contains_key("stop_gain"),
+        "{line}"
+    );
+
+    // 建议值可直接作为新的 --ripple/--complex/--stop-gain 输入并严格通过。
+    let rerun = run(&[
+        "design",
+        "--up",
+        "1",
+        "--down",
+        "2",
+        "--pass",
+        fields["pass"].as_str(),
+        "--ripple",
+        fields["ripple"].as_str(),
+        "--complex",
+        fields["complex"].as_str(),
+        "--stop",
+        fields["stop"].as_str(),
+        "--stop-gain",
+        fields["stop_gain"].as_str(),
+        "--grid",
+        "65",
+        "--require-verified",
+    ]);
+    assert!(rerun.status.success(), "{rerun:?}");
+    let printed = String::from_utf8(rerun.stdout).unwrap();
+    assert!(
+        printed.contains("design up=1 down=2 quality=standard half_len=32"),
+        "{printed}"
+    );
+    assert!(printed.contains("status=verified"), "{printed}");
+
+    // 自定义 half_len 也输出单条 custom 建议。
+    let custom = run(&[
+        "design",
+        "--up",
+        "1",
+        "--down",
+        "2",
+        "--pass",
+        "0.18",
+        "--ripple",
+        "0.001",
+        "--complex",
+        "0.02",
+        "--stop",
+        "0.35",
+        "--stop-gain",
+        "0.001",
+        "--grid",
+        "65",
+        "--half-len",
+        "32",
+        "--require-verified",
+        "--suggest-verified",
+    ]);
+    assert!(custom.status.success(), "{custom:?}");
+    let stderr = String::from_utf8(custom.stderr).unwrap();
+    assert!(
+        stderr.contains("suggest quality=custom half_len=32 pass=0.18 ripple="),
+        "{stderr}"
+    );
+    assert!(stderr.contains("stop=0.35 stop_gain="), "{stderr}");
+    assert!(!stderr.contains("certificate=none"), "{stderr}");
+}
