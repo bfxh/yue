@@ -715,4 +715,53 @@ theorem stopPickRatio_cover {n r d : ℕ}
           simpa using hθ
         · simp
 
+
+/-- Whole-bank passband certificate whose cosine coverage triple is produced by
+    the exact rational scan `passPickRatio` for band bin `n`.  The caller only
+    supplies the integer `passOKG` checks at that triple and the slope/error
+    relation; the coverage radius comes from `passPickRatio_cover`. -/
+theorem certificate_pass_rows_ratio {u K n r d ripple slope : ℕ}
+    {rows : List (List ℤ)} {A δ err : ℝ}
+    (hu : 0 < u) (hn0 : 0 < n) (hn2 : 2 * n < bandScaleNat)
+    (hpick : passPickRatio n = some (r, d))
+    (hr : 0 < (ripple : ℝ)) (hs : 0 < (slope : ℝ))
+    (hδ : 0 ≤ δ) (ht : 1 ≤ (ripple : ℝ) * (2 * δ - δ ^ 2))
+    (_hrows : rows.length = u)
+    (hok : ∀ p < u,
+      passOKG u K ((d : ℤ) - (r : ℤ)) (r : ℤ) (d : ℤ) ripple slope p
+        (rowAt rows p) = true)
+    (hA : A ≤ (slope : ℝ) * err) (he : err < 1)
+    (hAle : A ≤ 2 * Real.pi * ((n : ℝ) / (bandScaleNat : ℝ))) :
+    ∀ p < u, ∀ ω : ℝ, |ω| ≤ A →
+      WithinPass K (frac u p) (rowAt rows p) ω δ slope err := by
+  apply certificate_pass_rows (hu := hu) (hr := hr) (hs := hs) (hδ := hδ)
+    (ht := ht) (_hrows := _hrows) (hok := hok) (hA := hA) (he := he)
+  intro x hx
+  have hcover := (passPickRatio_cover hn0 hn2 hpick).2.2.2.2
+  obtain ⟨θ, hθ⟩ := hcover x (hx.trans hAle)
+  refine ⟨θ, ?_⟩
+  simpa using hθ
+
+/-- Whole-bank stopband certificate whose cosine coverage triple is produced by
+    the exact rational scan `stopPickRatio` for band bin `n`. -/
+theorem certificate_stop_rows_ratio {u K n r d q : ℕ}
+    {rows : List (List ℤ)} {ω B : ℝ}
+    (hn0 : 0 < n) (hn2 : 2 * n < bandScaleNat)
+    (hpick : stopPickRatio n = some (r, d))
+    (_hrows : rows.length = u)
+    (hq : 0 < q)
+    (hlen : ∀ p < u, (rowAt rows p).length = 2 * K + 1)
+    (hok : ∀ p < u,
+      stopOKG ((r : ℤ) - (d : ℤ)) (r : ℤ) (d : ℤ) q (rowAt rows p) = true)
+    (hB : 2 * Real.pi * ((n : ℝ) / (bandScaleNat : ℝ)) ≤ B)
+    (hBω : B ≤ |ω|) (hpi : |ω| ≤ Real.pi) :
+    ∀ p < u, ∀ a : ℝ, ‖H K a (coeff (rowAt rows p)) ω‖ ≤ 1 / (q : ℝ) := by
+  apply certificate_stop_rows (_hrows := _hrows) (hq := hq) (hlen := hlen)
+    (hok := hok) (hB := hBω) (hpi := hpi)
+  intro x hxB hxpi
+  have hcover := (stopPickRatio_cover hn0 hn2 hpick).2.2.2.2
+  obtain ⟨θ, hθ⟩ := hcover x (hB.trans hxB) hxpi
+  refine ⟨θ, ?_⟩
+  simpa using hθ
+
 end Fir

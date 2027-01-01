@@ -17,7 +17,7 @@ python verify.py
 python bank_source.py --check
 ```
 
-也可用 `lake exe cache get` 下载全部缓存。`audit.py` 读取本目录 Lean 源，检查禁用占位、显式公理等，再由 Lean 对每个公开定理打印传递公理依赖。当前 257 条，只有 `propext`、`Classical.choice`、`Quot.sound`。这不是 Rust 或 Mathlib 的逐文件形式审计。
+也可用 `lake exe cache get` 下载全部缓存。`audit.py` 读取本目录 Lean 源，检查禁用占位、显式公理等，再由 Lean 对每个公开定理打印传递公理依赖。当前 269 条，只有 `propext`、`Classical.choice`、`Quot.sound`。这不是 Rust 或 Mathlib 的逐文件形式审计。
 
 | 阶段 | 独立构建 | 独立数值对拍 | 主要结论 |
 | --- | --- | --- | --- |
@@ -35,7 +35,8 @@ python bank_source.py --check
 | 任意比率端到端 | `lake build Fir.Design` | `python verify.py DESIGN` | 从生成表到最终多音误差能量 |
 | 任意连续频带证书 | `lake build Fir.Certificate` | Rust `yue-resample` 证书测试 | 通用整数功率判据、余弦覆盖与全相位连续界 |
 | 一般行紧复误差界 | `lake build Fir.ComplexBound` | 研究工程 Lean 证明 | 任意 `u>0` / `u>1` 非对称行的相位分离复误差界 |
-| 连续覆盖有理扫描 | `lake build Fir.RatioCover` | 研究工程 Lean 证明 | Rust `best_ratio_above` / `pass_cover` / `stop_cover` 的精确整数公式与通带/阻带仿射余弦覆盖 |
+| 连续覆盖有理扫描 | `lake build Fir.RatioCover` | 研究工程 Lean 证明 | Rust `best_ratio_above` / `pass_cover` / `stop_cover` 的精确整数公式、通带/阻带仿射余弦覆盖与整表聚合 `certificate_pass_rows_ratio` / `certificate_stop_rows_ratio` |
+| 频带量化有理模型 | `lake build Fir.RatioQuantize` | 研究工程 Lean 证明 | `quantize_pass_ceil` / `quantize_stop_floor` 的精确有理网格模型、修正循环不动点与端到端频带证书 |
 
 ## 一条可核验的输出结论
 
