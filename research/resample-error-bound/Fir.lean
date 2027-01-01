@@ -21,3 +21,5 @@ public import Fir.RatioEstimate
 public import Fir.RatioPrune
 public import Fir.RatioPruneBridge
 public import Fir.RatioCovers
+
+public import Fir.RatioHalfSearch
