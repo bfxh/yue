@@ -13,6 +13,10 @@
 （参数变小更容易通过，抽象对应 `Fir.Certificate` 中 `powerOK`/`passOKG`/`stopOKG`
 对分母的向下封闭性），则最小阈值上的剪枝谓词必为真。
 因此剪枝谓词为假即可排除所有满足请求规格的证书，无需假设 `half_len` 单调。
+
+对 `up = 1` 且系数关于中心对称的行，复误差请求并入纹波阈值并取两者最大值，
+斜率必要条件取消；本模块新增 `SymmetricRow` 与 `Q : Nat → Nat → Prop` 的无斜率
+相位谓词模型，证明合并阈值的最大性以及合并阈值剪枝失败排除所有可行证书。
 -/
 
 namespace Yue
@@ -124,6 +128,85 @@ theorem phase_prune_of_ripple_stop_thresholds
   have hrle : rReq ≤ rCert := required_ripple_le_certificate hrmin hrcert
   have hqle : qReq ≤ qCert := required_stop_le_certificate hqmin hqcert
   exact certificate_passes_prune hdown hrReq hsReq hqReq hrle hsle hqle hcert
+
+/-- `up = 1` 且单行系数关于中心对称（对应 Rust 的 `symmetric_row` 判定）。 -/
+def SymmetricRow (up half : Nat) (coeffs : Nat → Nat) : Prop :=
+  up = 1 ∧ ∀ j, j ≤ half → coeffs j = coeffs (2 * half - j)
+
+/-- 纹波与复误差两个请求界的合并最小阈值等于各自最小阈值的最大值。 -/
+theorem least_ripple_max {Ln1 Ld1 Ln2 Ld2 r1 r2 : Nat}
+    (hpos1 : 0 < r1) (hpos2 : 0 < r2)
+    (h1 : LeastOK (fun r => RippleOK r Ln1 Ld1) r1)
+    (h2 : LeastOK (fun r => RippleOK r Ln2 Ld2) r2) :
+    LeastOK (fun r => RippleOK r Ln1 Ld1 ∧ RippleOK r Ln2 Ld2)
+      (Nat.max r1 r2) := by
+  refine ⟨?_, ?_⟩
+  · constructor
+    · exact RippleOK_mono_up (by omega : 1 ≤ r1) (Nat.le_max_left r1 r2) h1.ok
+    · exact RippleOK_mono_up (by omega : 1 ≤ r2) (Nat.le_max_right r1 r2) h2.ok
+  · intro y hy
+    have h1y : r1 ≤ y := h1.least y hy.1
+    have h2y : r2 ≤ y := h2.least y hy.2
+    exact Nat.max_le_of_le_of_le h1y h2y
+
+/-- 无斜率要求的相位谓词剪枝：参数 `r`/`q` 单调向下封闭，在最小阈值上为假
+即排除所有更大的证书参数。 -/
+theorem no_slope_prune_false_blocks
+    {Q : Nat → Nat → Prop} {rReq qReq : Nat}
+    (hdown : ∀ r q r' q', 0 < r' → r' ≤ r → 0 < q' → q' ≤ q → Q r q → Q r' q')
+    (hrReq : 0 < rReq) (hqReq : 0 < qReq)
+    (hfalse : ¬ Q rReq qReq) :
+    ∀ r q, rReq ≤ r → qReq ≤ q → ¬ Q r q := by
+  intro r q hr hq hQ
+  exact hfalse (hdown r q rReq qReq hrReq hr hqReq hq hQ)
+
+/-- 对称行剪枝的端到端正确性：合并纹波/复误差最小阈值与阻带最小阈值上的无斜率
+相位谓词为假时，不存在同时满足两个请求界与阻带请求的证书。 -/
+theorem symmetric_phase_prune_sound
+    {Q : Nat → Nat → Prop}
+    {LnR LdR LnC LdC LnQ LdQ : Nat}
+    {rRipple rComplex qReq rCert qCert : Nat}
+    (hdown : ∀ r q r' q', 0 < r' → r' ≤ r → 0 < q' → q' ≤ q → Q r q → Q r' q')
+    (hrRipple : 0 < rRipple) (hrComplex : 0 < rComplex) (hqReq : 0 < qReq)
+    (hminRipple : LeastOK (fun r => RippleOK r LnR LdR) rRipple)
+    (hminComplex : LeastOK (fun r => RippleOK r LnC LdC) rComplex)
+    (hminStop : LeastOK (fun q => StopOK q LnQ LdQ) qReq)
+    (hcertRipple : RippleOK rCert LnR LdR)
+    (hcertComplex : RippleOK rCert LnC LdC)
+    (hcertStop : StopOK qCert LnQ LdQ)
+    (hcertPhase : Q rCert qCert)
+    (hfalse : ¬ Q (Nat.max rRipple rComplex) qReq) :
+    False := by
+  have hminBoth := least_ripple_max hrRipple hrComplex hminRipple hminComplex
+  have hrLe : Nat.max rRipple rComplex ≤ rCert :=
+    hminBoth.least rCert ⟨hcertRipple, hcertComplex⟩
+  have hqLe : qReq ≤ qCert := required_stop_le_certificate hminStop hcertStop
+  have hrReqPos : 0 < Nat.max rRipple rComplex :=
+    Nat.lt_of_lt_of_le hrRipple (Nat.le_max_left rRipple rComplex)
+  have hQ := hdown rCert qCert (Nat.max rRipple rComplex) qReq
+    hrReqPos hrLe hqReq hqLe hcertPhase
+  exact hfalse hQ
+
+/-- 对称行入口：在 `SymmetricRow` 前提下，合并阈值剪枝失败可排除任何满足纹波、
+复误差与阻带请求的相位证书参数。 -/
+theorem symmetric_row_phase_prune_sound
+    {up half : Nat} {coeffs : Nat → Nat} (_hrow : SymmetricRow up half coeffs)
+    {Q : Nat → Nat → Prop}
+    {LnR LdR LnC LdC LnQ LdQ : Nat}
+    {rRipple rComplex qReq rCert qCert : Nat}
+    (hdown : ∀ r q r' q', 0 < r' → r' ≤ r → 0 < q' → q' ≤ q → Q r q → Q r' q')
+    (hrRipple : 0 < rRipple) (hrComplex : 0 < rComplex) (hqReq : 0 < qReq)
+    (hminRipple : LeastOK (fun r => RippleOK r LnR LdR) rRipple)
+    (hminComplex : LeastOK (fun r => RippleOK r LnC LdC) rComplex)
+    (hminStop : LeastOK (fun q => StopOK q LnQ LdQ) qReq)
+    (hcertRipple : RippleOK rCert LnR LdR)
+    (hcertComplex : RippleOK rCert LnC LdC)
+    (hcertStop : StopOK qCert LnQ LdQ)
+    (hcertPhase : Q rCert qCert)
+    (hfalse : ¬ Q (Nat.max rRipple rComplex) qReq) :
+    False :=
+  symmetric_phase_prune_sound hdown hrRipple hrComplex hqReq hminRipple hminComplex
+    hminStop hcertRipple hcertComplex hcertStop hcertPhase hfalse
 
 end CertPrune
 
