@@ -10,6 +10,8 @@ public import Fir.RatioQuantize
 public import Fir.RatioSlope
 public import Fir.RatioSearch
 public import Fir.RatioThreshold
+public import Fir.F64Cmp
+public import Fir.RatioFloatThreshold
 public import Fir.RatioMaximize
 public import Fir.RatioPreparedPower
 public import Fir.RatioCertify

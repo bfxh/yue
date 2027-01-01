@@ -17,7 +17,7 @@ python verify.py
 python bank_source.py --check
 ```
 
-也可用 `lake exe cache get` 下载全部缓存。`audit.py` 读取本目录 Lean 源，检查禁用占位、显式公理等，再由 Lean 对每个公开定理打印传递公理依赖。当前 335 条，只有 `propext`、`Classical.choice`、`Quot.sound`。这不是 Rust 或 Mathlib 的逐文件形式审计。
+也可用 `lake exe cache get` 下载全部缓存。`audit.py` 读取本目录 Lean 源，检查禁用占位、显式公理等，再由 Lean 对每个公开定理打印传递公理依赖。当前 347 条，只有 `propext`、`Classical.choice`、`Quot.sound`。这不是 Rust 或 Mathlib 的逐文件形式审计。
 
 | 阶段 | 独立构建 | 独立数值对拍 | 主要结论 |
 | --- | --- | --- | --- |
@@ -40,6 +40,8 @@ python bank_source.py --check
 | 斜率误差界整数模型 | `lake build Fir.RatioSlope` | 研究工程 Lean 证明 | `error_bound_num` / `minimum_slope` 的整数模型、`minimumSlope` 与误差分子存在性等价、`errorBoundNum_sound` 实数关系、`minimumSlope_le_four` 上界与免斜率假设的端到端通带证书 |
 | 斜率阈值二分搜索 | `lake build Fir.RatioSearch` | 研究工程 Lean 证明 | `searchMin` 带燃料二分搜索、`slopeOKB` 单调性与 `required_slope` 最小阈值，以及由搜索结果给出的端到端通带证书 |
 | 纹波/阻带阈值二分 | `lake build Fir.RatioThreshold` | 研究工程 Lean 证明 | `RippleOK` / `StopOK` 的布尔判定与单调性、`required_ripple_den` / `required_stop_den` 带燃料二分的最小阈值，以及由模型输出给出的整表通带/阻带端到端证书 |
+| binary64 位级比较模型 | `lake build Fir.F64Cmp` | 研究工程 Lean 证明 | `F64Bits` 非负有限位模式、`cmpNonnegF64_eq_exact` 逐分支证明 `cmp_nonneg_f64` 位级算法等于精确交叉相乘比较、`leF64_eq_true_iff` 给出 `le_f64` 布尔语义 |
+| f64 容差阈值模型 | `lake build Fir.RatioFloatThreshold` | 研究工程 Lean 证明 | `rippleOKBF64` / `stopOKBF64` / `slopeOKBF64` 接入位模式容差，`requiredRippleDenF64Model_leastOK` / `requiredStopDenF64Model_leastOK` / `requiredSlopeF64Model_leastOK` 最小阈值，以及三条 `certificate_*_f64` 端到端整表通带/阻带证书 |
 | 可行参数最大化搜索 | `lake build Fir.RatioMaximize` | 研究工程 Lean 证明 | `maximize_feasible` 的指数探针、下降探针与区间二分模型，返回可行域最大参数与 `none` 分支的完整刻画 |
 | 准备期系数谓词 | `lake build Fir.RatioPreparedPower` | 研究工程 Lean 证明 | `PreparedPower::prepare` / `PreparedPower::ok` 与 `prepare_pass_phase` / `prepare_stop_phase` 的精确整数模型、`preparePower_ok_eq_powerOK` 与 `passOKG` / `stopOKG` 的衔接，以及不含 `hok` 假设的整表通带/阻带证书 |
 | `certify_with_mode` 控制流 | `lake build Fir.RatioCertify` | 研究工程 Lean 证明 | `maximizeFeasible` 与 `errorBoundNum` 高层控制流模型、可行性与最大化规格、`none` 分支四段析取刻画 `certifyWithModeCore_none_iff`，以及组装通带 `WithinPass` 与阻带幅度界的端到端连续证书 |
