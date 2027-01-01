@@ -72,4 +72,75 @@ theorem certifyWithModeRowsEstimate_certificate
     hu hv hq hpick rfl hδ hrows
     (by norm_num [maxGainDenNat]) hSLo hres ht hqStop hpickStop hstopRes hreq hpi
 
+/-- Exact failure characterization of the top-level row driver on quantized
+    rational bands: failure means the ripple lower bound `1` fails, or after a
+    ripple result the slope lower bound `minimumSlope n` fails, or after both
+    results the error numerator fails, or the requested stopband lower bound
+    `1` fails. -/
+theorem certifyWithModeRowsEstimate_none_iff
+    {u K num den n r d stopN stopR stopD : ℕ}
+    {rows : List (List ℤ)} {passEnd stopStart : ℝ} {grid : ℕ}
+    (hv : validBand num den)
+    (hq : quantizePassCeil num den = some n)
+    (hpick : passPickRatio n = some (r, d))
+    (hqStop : quantizeStopFloor num den = some stopN)
+    (hpickStop : stopPickRatio stopN = some (stopR, stopD)) :
+    certifyWithModeRowsEstimate u K n r d stopR stopD
+      rows passEnd stopStart grid = none ↔
+    (passRippleRowsOK u K rows ((d : ℤ) - (r : ℤ)) (r : ℤ) (d : ℤ) 1 = false) ∨
+    (∃ ripple,
+      maximizeFeasible
+        (passRippleRowsOK u K rows ((d : ℤ) - (r : ℤ)) (r : ℤ) (d : ℤ))
+        1 (initialRippleEstimate
+          (estimateBand u K grid rows 0 passEnd 1).1) = some ripple ∧
+      (passSlopeRowsOK u K rows ((d : ℤ) - (r : ℤ)) (r : ℤ) (d : ℤ)
+          (minimumSlope n) = false ∨
+       ∃ slope,
+         maximizeFeasible
+           (passSlopeRowsOK u K rows ((d : ℤ) - (r : ℤ)) (r : ℤ) (d : ℤ))
+           (minimumSlope n)
+           (initialSlopeEstimate (minimumSlope n)
+             (estimateBand u K grid rows 0 passEnd 1).2) = some slope ∧
+         (errorBoundNum n slope = none ∨
+          ∃ e, errorBoundNum n slope = some e ∧
+            stopQRowsOK u rows
+              ((stopR : ℤ) - (stopD : ℤ)) (stopR : ℤ) (stopD : ℤ) 1 = false))) := by
+  have hqiff := (quantizePassCeil_eq_some_iff hv).mp hq
+  have hn0 : 0 < n := hqiff.2.1
+  have hnlt : n < bandHalfNat := hqiff.2.2
+  have hn2 : 2 * n < bandScaleNat := by
+    dsimp [bandHalfNat, bandScaleNat] at hnlt ⊢
+    omega
+  have hcover := passPickRatio_cover hn0 hn2 hpick
+  have hdPass : 0 < ((d : ℤ)) := by have := hcover.1; omega
+  have hqiff2 := (quantizeStopFloor_eq_some_iff hv).mp hqStop
+  have hn0s : 0 < stopN := by omega
+  have hnlts : stopN < bandHalfNat := hqiff2.2.2
+  have hn2s : 2 * stopN < bandScaleNat := by
+    dsimp [bandHalfNat, bandScaleNat] at hnlts ⊢
+    omega
+  have hcover2 := stopPickRatio_cover hn0s hn2s hpickStop
+  have hdStop : 0 < ((stopD : ℤ)) := by have := hcover2.1; omega
+  have hSLo : minimumSlope n ≤ maxGainDenNat :=
+    minimumSlope_le_maxGainDenNat hnlt
+  have hbase := certifyWithModeRows_none_iff
+    (u := u) (K := K) (rows := rows)
+    (passB := ((d : ℤ) - (r : ℤ))) (passR := (r : ℤ)) (passD := (d : ℤ))
+    (stopB := ((stopR : ℤ) - (stopD : ℤ))) (stopR := (stopR : ℤ))
+    (stopD := (stopD : ℤ))
+    hdPass hdStop
+    (rippleLo := 1) (rippleInit := initialRippleEstimate
+      (estimateBand u K grid rows 0 passEnd 1).1)
+    (slopeLo := minimumSlope n) (slopeInit := initialSlopeEstimate (minimumSlope n)
+      (estimateBand u K grid rows 0 passEnd 1).2)
+    (passN := n) (stopInit := initialSlopeEstimate 1
+      (estimateBand u K grid rows stopStart (1 / 2) 0).1)
+    (by norm_num [maxGainDenNat]) hSLo
+  have hmaxr : max 1 1 = 1 := rfl
+  have hmaxs : max (minimumSlope n) 1 = minimumSlope n :=
+    max_eq_left (Nat.le_max_right _ _)
+  rw [hmaxr, hmaxs] at hbase
+  dsimp only [certifyWithModeRowsEstimate]
+  exact hbase
+
 end Fir

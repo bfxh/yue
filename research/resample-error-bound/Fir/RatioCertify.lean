@@ -116,6 +116,47 @@ theorem certifyWithModeCore_spec
                       refine ⟨hRok, hR1, hRM, hRmax, hSok, hS1, hSM, hSmax, hE, ?_⟩
                       exact ⟨okq, rfl, hQok, hQ1, hQM, hQmax⟩
 
+/-- Exact failure characterization of the high-level `certify_with_mode`
+    model: it returns `none` iff the ripple search fails, or the slope search
+    fails after ripple succeeds, or `error_bound_num` fails after both succeed,
+    or a requested stopband search fails. -/
+theorem certifyWithModeCore_none_iff
+    (okRipple okSlope : Nat → Bool)
+    (rippleLo rippleInit slopeLo slopeInit passN stopInit : Nat)
+    (okStop : Option (Nat → Bool)) :
+    certifyWithModeCore okRipple okSlope rippleLo rippleInit
+      slopeLo slopeInit passN okStop stopInit = none ↔
+      (maximizeFeasible okRipple rippleLo rippleInit = none) ∨
+      (∃ ripple,
+        maximizeFeasible okRipple rippleLo rippleInit = some ripple ∧
+        maximizeFeasible okSlope slopeLo slopeInit = none) ∨
+      (∃ ripple slope,
+        maximizeFeasible okRipple rippleLo rippleInit = some ripple ∧
+        maximizeFeasible okSlope slopeLo slopeInit = some slope ∧
+        errorBoundNum passN slope = none) ∨
+      (∃ ripple slope e okq,
+        maximizeFeasible okRipple rippleLo rippleInit = some ripple ∧
+        maximizeFeasible okSlope slopeLo slopeInit = some slope ∧
+        errorBoundNum passN slope = some e ∧
+        okStop = some okq ∧
+        maximizeFeasible okq 1 stopInit = none) := by
+  unfold certifyWithModeCore
+  cases hR : maximizeFeasible okRipple rippleLo rippleInit with
+  | none => simp [hR]
+  | some ripple =>
+      cases hS : maximizeFeasible okSlope slopeLo slopeInit with
+      | none => simp [hR, hS]
+      | some slope =>
+          cases hE : errorBoundNum passN slope with
+          | none => simp [hR, hS, hE]
+          | some e =>
+              cases hStop : okStop with
+              | none => simp [hR, hS, hE, hStop]
+              | some okq =>
+                  cases hQ : maximizeFeasible okq 1 stopInit with
+                  | none => simp [hR, hS, hE, hStop, hQ]
+                  | some q => simp [hR, hS, hE, hStop, hQ]
+
 /-- End-to-end continuous certificate assembled from the high-level
     `certify_with_mode` model without any abstract `hok : passOKG/stopOKG`
     assumption.  The passband and stopband rows are checked through the

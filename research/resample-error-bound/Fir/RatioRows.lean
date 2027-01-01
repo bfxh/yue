@@ -309,6 +309,80 @@ theorem certifyWithModeRows_spec
         exact hokq
       exact ⟨hqok, hq1, hqM⟩
 
+/-- Exact `none` branch for the concrete row predicates: because the
+    maximization searches start from `1`, `minimumSlope n`, and `1`, failure is
+    equivalent to a concrete row predicate failing at those lower bounds, plus
+    the downstream `errorBoundNum` failure branch. -/
+theorem certifyWithModeRows_none_iff
+    {u K : ℕ} {rows : List (List ℤ)}
+    {passB passR passD stopB stopR stopD : ℤ}
+    (hdPass : 0 < passD) (hdStop : 0 < stopD)
+    {rippleLo rippleInit slopeLo slopeInit passN stopInit : ℕ}
+    (hRLo : rippleLo ≤ maxGainDenNat) (hSLo : slopeLo ≤ maxGainDenNat) :
+    certifyWithModeCore
+      (passRippleRowsOK u K rows passB passR passD)
+      (passSlopeRowsOK u K rows passB passR passD)
+      rippleLo rippleInit slopeLo slopeInit passN
+      (some (stopQRowsOK u rows stopB stopR stopD)) stopInit = none ↔
+      (passRippleRowsOK u K rows passB passR passD (max rippleLo 1) = false) ∨
+      (∃ ripple,
+        maximizeFeasible (passRippleRowsOK u K rows passB passR passD)
+          rippleLo rippleInit = some ripple ∧
+        (passSlopeRowsOK u K rows passB passR passD (max slopeLo 1) = false ∨
+         ∃ slope,
+           maximizeFeasible (passSlopeRowsOK u K rows passB passR passD)
+             slopeLo slopeInit = some slope ∧
+           (errorBoundNum passN slope = none ∨
+            ∃ e, errorBoundNum passN slope = some e ∧
+              stopQRowsOK u rows stopB stopR stopD 1 = false))) := by
+  have hQdown : ∀ okq, some (stopQRowsOK u rows stopB stopR stopD) = some okq →
+      ∀ a b, 0 < a → a ≤ b → okq b = true → okq a = true := by
+    intro okq hk a b ha hab hb
+    have hk' : stopQRowsOK u rows stopB stopR stopD = okq := Option.some.inj hk
+    rw [← hk'] at hb ⊢
+    exact stopQRowsOK_down hdStop a b ha hab hb
+  have hRnone :
+      maximizeFeasible (passRippleRowsOK u K rows passB passR passD)
+        rippleLo rippleInit = none ↔
+      passRippleRowsOK u K rows passB passR passD (max rippleLo 1) = false :=
+    maximizeFeasible_none_iff _ (passRippleRowsOK_down hdPass) hRLo
+  have hSnone :
+      maximizeFeasible (passSlopeRowsOK u K rows passB passR passD)
+        slopeLo slopeInit = none ↔
+      passSlopeRowsOK u K rows passB passR passD (max slopeLo 1) = false :=
+    maximizeFeasible_none_iff _ (passSlopeRowsOK_down hdPass) hSLo
+  have hQnone :
+      maximizeFeasible (stopQRowsOK u rows stopB stopR stopD) 1 stopInit = none ↔
+      stopQRowsOK u rows stopB stopR stopD 1 = false := by
+    have h := maximizeFeasible_none_iff (lo := 1) (initial := stopInit)
+      (stopQRowsOK u rows stopB stopR stopD)
+      (stopQRowsOK_down hdStop) (by norm_num [maxGainDenNat])
+    simpa using h
+  rw [certifyWithModeCore_none_iff]
+  simp only [hRnone, hSnone]
+  constructor
+  · rintro (h | ⟨r, hR, hS⟩ | ⟨r, s, hR, hS, hE⟩ |
+      ⟨r, s, e, okq, hR, hS, hE, hStop, hQ⟩)
+    · exact Or.inl h
+    · exact Or.inr ⟨r, hR, Or.inl hS⟩
+    · exact Or.inr ⟨r, hR, Or.inr ⟨s, hS, Or.inl hE⟩⟩
+    · have hk : stopQRowsOK u rows stopB stopR stopD = okq :=
+        Option.some.inj hStop
+      have hfalse : stopQRowsOK u rows stopB stopR stopD 1 = false := by
+        apply hQnone.mp
+        rw [hk]
+        exact hQ
+      exact Or.inr ⟨r, hR, Or.inr ⟨s, hS, Or.inr ⟨e, hE, hfalse⟩⟩⟩
+  · rintro (h | ⟨r, hR, hS⟩)
+    · exact Or.inl h
+    · rcases hS with hSlope | ⟨s, hS, hRest⟩
+      · exact Or.inr (Or.inl ⟨r, hR, hSlope⟩)
+      · rcases hRest with hE | ⟨e, hE, hQ⟩
+        · exact Or.inr (Or.inr (Or.inl ⟨r, s, hR, hS, hE⟩))
+        · refine Or.inr (Or.inr (Or.inr ?_))
+          exact ⟨r, s, e, stopQRowsOK u rows stopB stopR stopD, hR, hS, hE,
+            rfl, hQnone.mpr hQ⟩
+
 /-- Full row-to-certificate theorem: instantiate `certify_with_mode` with the
     concrete per-phase `PreparedPower` predicates, and assume only quantized
     pass/stop rational bands plus the required stop frequency window.  Neither
