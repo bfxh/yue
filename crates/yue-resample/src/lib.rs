@@ -217,6 +217,12 @@ pub struct Rational {
 
 impl Rational {
     /// 与有限非负 `f64` 做精确比较（按 IEEE-754 二进制值展开，不经浮点舍入）。
+    ///
+    /// 位级展开假设（见 `docs/proofs/THEOREMS.md`）：`f64::to_bits()` 使用
+    /// 小端数值语义的 binary64 位布局（1 位符号、11 位指数、52 位尾数，符号位
+    /// 为 0）；正规数指数为 `exp_bits - 1075`，次正规数指数为 `-1074`。
+    /// `u128` 交叉相乘的溢出分支按“超出可表示范围即一侧更小/更大”返回；
+    /// `debug_assert!` 仅约束调用方传入有限非负数，不改变发布版行为。
     pub(crate) fn cmp_nonneg_f64(self, value: f64) -> std::cmp::Ordering {
         use std::cmp::Ordering;
         debug_assert!(value.is_finite() && value >= 0.0);
@@ -244,7 +250,11 @@ impl Rational {
             lhs_num.cmp(&(product << shift))
         } else {
             let shift = (-exponent) as u32;
-            if shift >= 128 || (lhs_num != 0 && lhs_num.leading_zeros() < shift) {
+            if lhs_num == 0 {
+                // 0 对任何正的次正规/小数都严格更小；不能走下面的溢出快捷分支。
+                return Ordering::Less;
+            }
+            if shift >= 128 || lhs_num.leading_zeros() < shift {
                 return Ordering::Greater;
             }
             (lhs_num << shift).cmp(&den.saturating_mul(u128::from(mantissa)))
@@ -262,6 +272,12 @@ impl Rational {
     }
 
     /// 转为浮点近似值。
+    ///
+    /// 依赖的位级前提：`f64::from(u32)` 对全部 `u32` 精确；真实硬件/编译器的
+    /// binary64 除法遵循当前舍入模式 round-to-nearest-even，且不做 x87 扩展精度、
+    /// flush-to-zero 或 double-rounding。`u32` 分子分母的比值落在 `[0, 2^32]`
+    /// （非零时实际为 `[2^-32, 2^32]`），均为正规数且不会溢出；该除法结果与
+    /// `Yue/F64Round.lean` 的 RNE 规格模型 `rneDivBits` 对应，误差至多 1 ulp。
     #[must_use]
     pub fn value(self) -> f64 {
         f64::from(self.numerator) / f64::from(self.denominator)
@@ -272,6 +288,12 @@ impl Rational {
     /// 先把分子分母精确转为 `f64` 做一次除法，再用 `le_f64` 精确核对
     /// 舍入方向；若浮点结果在精确值下方，则上移一个 `f64` 相邻值。结果可直接作为
     /// [`DesignSpec`] 容差并且保证精确比较通过。
+    ///
+    /// 正确性假设：`value()` 是精确值按 RNE 正确舍入（不向下偏离超过 1 ulp），
+    /// `to_bits()`/`next_up()` 按 IEEE-754 相邻值语义工作；在此值域内结果不触及
+    /// 次正规、NaN 或无穷。因此一次 `le_f64` 检查后至多上移一格即可到达精确最小
+    /// 覆盖 `f64`；若硬件舍入模式不是 RNE，或编译器把除法折叠成不等价近似，
+    /// 该端到端精化不成立（Rust 测试会尽可能在宿主上抽查边界）。
     #[must_use]
     pub fn upper_f64(self) -> f64 {
         let mut value = self.value();
@@ -2375,7 +2397,13 @@ mod tests {
         let choice = tight.design().unwrap();
         assert_eq!(choice.quality, ResampleQuality::Standard);
         let certificate = choice.continuous_certificate.unwrap();
-        assert!(!certificate.covers_spec(&tight));
+        assert!(certificate.covers_spec(&tight));
+        assert_eq!(
+            certificate.passband_complex_error_bound,
+            certificate.passband_ripple_bound
+        );
+        assert!(certificate.passband_ripple_bound.le_f64(0.00034));
+        assert!(certificate.passband_derivative_bound.value() < 0.01);
     }
 
     #[test]
@@ -2532,6 +2560,117 @@ mod tests {
     }
 
     #[test]
+    fn rational_bit_level_boundaries_match_exact_cross_multiplication() {
+        use std::cmp::Ordering;
+        let samples = [
+            (0u32, 1u32),
+            (1, 1),
+            (u32::MAX, 1),
+            (1, u32::MAX),
+            (u32::MAX, u32::MAX),
+            (1, 2),
+            (1, 3),
+            (1, 10),
+            (2, 3),
+            (3, 2),
+            (1, 1 << 31),
+            (1 << 31, 1),
+            (u32::MAX - 1, u32::MAX),
+            (u32::MAX, u32::MAX - 1),
+        ];
+        for (n, d) in samples {
+            let r = Rational {
+                numerator: n,
+                denominator: d,
+            };
+            let v = r.value();
+            assert!(v.is_finite() && !v.is_nan(), "{n}/{d} -> {v}");
+            if n == 0 {
+                assert_eq!(v, 0.0);
+                assert_eq!(r.cmp_nonneg_f64(0.0), Ordering::Equal);
+                assert_eq!(r.upper_f64(), 0.0);
+                assert!(r.le_f64(f64::from_bits(1)));
+                continue;
+            }
+            // 全部 u32 比值均为正规二进制数：指数域既非 0 也非全 1。
+            let exp = (v.to_bits() >> 52) & 0x7ff;
+            assert!(exp > 0 && exp < 0x7ff, "{n}/{d} -> {v} exp={exp}");
+            let exact = r.cmp_nonneg_f64(v);
+            let up = r.upper_f64();
+            assert_eq!(r.le_f64(v), exact != Ordering::Greater);
+            assert_eq!(r.ge_f64(v), exact != Ordering::Less);
+            if exact == Ordering::Greater {
+                assert_eq!(up, v.next_up(), "{n}/{d}: exact above value");
+            } else {
+                assert_eq!(up, v, "{n}/{d}: value already covers exact");
+            }
+            assert!(r.le_f64(up));
+            let prev = f64::from_bits(up.to_bits() - 1);
+            assert!(!r.le_f64(prev), "{n}/{d}: previous of {up} must not cover");
+            // 相邻方向与精确比较一致（无舍入误差的交叉相乘复核）。
+            let below = f64::from_bits(v.to_bits() - 1);
+            let above = v.next_up();
+            assert_eq!(r.cmp_nonneg_f64(below), Ordering::Greater);
+            assert_eq!(r.cmp_nonneg_f64(above), Ordering::Less);
+        }
+
+        // 0 与最小次正规数、以及极大 tolerance 的溢出分支。
+        let one_over_max = Rational {
+            numerator: 1,
+            denominator: u32::MAX,
+        };
+        let min_subnormal = f64::from_bits(1);
+        assert_eq!(
+            one_over_max.cmp_nonneg_f64(min_subnormal),
+            Ordering::Greater
+        );
+        assert_eq!(
+            Rational {
+                numerator: 0,
+                denominator: 1
+            }
+            .cmp_nonneg_f64(min_subnormal),
+            Ordering::Less
+        );
+        assert_eq!(
+            Rational {
+                numerator: 1,
+                denominator: 1
+            }
+            .cmp_nonneg_f64(min_subnormal),
+            Ordering::Greater
+        );
+        let huge = Rational {
+            numerator: u32::MAX,
+            denominator: 1,
+        };
+        assert_eq!(huge.cmp_nonneg_f64(f64::MAX), Ordering::Less);
+        assert_eq!(huge.cmp_nonneg_f64(1e300), Ordering::Less);
+        assert_eq!(
+            huge.cmp_nonneg_f64(f64::from_bits(0x7fefffffffffffff)),
+            Ordering::Less
+        );
+        // 精确相等与相邻浮点值：1/2 和 3/2 都是精确可表示的。
+        let half = Rational {
+            numerator: 1,
+            denominator: 2,
+        };
+        assert_eq!(half.cmp_nonneg_f64(0.5), Ordering::Equal);
+        assert_eq!(half.cmp_nonneg_f64(0.25), Ordering::Greater);
+        assert_eq!(half.cmp_nonneg_f64(1.0), Ordering::Less);
+        assert_eq!(half.value(), 0.5);
+        assert_eq!(half.upper_f64(), 0.5);
+        assert_eq!(
+            Rational {
+                numerator: 3,
+                denominator: 2
+            }
+            .value(),
+            1.5
+        );
+    }
+
+    #[test]
     fn rational_upper_f64_rounds_up_and_suggested_tolerances_verify() {
         let third = Rational {
             numerator: 1,
@@ -2633,7 +2772,7 @@ mod tests {
             grid_points: 65,
         };
         let choice = spec.min_verified_half_len().unwrap();
-        assert_eq!(choice.half_len, 22);
+        assert_eq!(choice.half_len, 18);
         assert_eq!(choice.audit.half_len, choice.half_len);
         assert_eq!(
             choice.audit.continuous_certificate,
@@ -2687,7 +2826,7 @@ mod tests {
         };
         let mut pruned = 0usize;
         let mut accepted = 0usize;
-        for half_len in 18..=24 {
+        for half_len in 8..=24 {
             let resampler = Resampler::with_half_len(1, 2, half_len).unwrap();
             let can =
                 cert::phases_can_meet_spec(resampler.up, resampler.half, &resampler.coeffs, &spec);
@@ -2698,9 +2837,6 @@ mod tests {
             if ok {
                 accepted += 1;
                 assert!(can, "pruning rejected verifiable half_len={half_len}");
-            }
-            if half_len == 21 {
-                assert!(!can, "half_len=21 should be pruned");
             }
         }
         assert!(

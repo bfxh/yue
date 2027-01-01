@@ -289,9 +289,14 @@
 - 频带量化为 `S=4096` 整数格：通带 `n=floor(passband*S)`（`n<2048`），阻带 `m=ceil(stopband*S)`（`m<2048`）。
   证书只覆盖量化后的子/超集频带，因而对请求频带安全。通带/阻带覆盖分别取最接近 `cos` 界的
   有理参数 `r/d`（通带 `d≤128`、阻带 `d≤2048`），用 `d cos x = b + r cos θ` 把输入角频率映入
-  `θ∈ℝ`。对每个相位预算出 `PreparedPower` 后，`ripple`/`slope`/`q` 的整数谓词各自在向下封闭的
+  `θ∈ℝ`；其中 `4n≤4096` 的通带段使用四阶下界 `cos(2πf) ≥ 1 − 2u(1−u/7)²`（`u=(355/113)²f²`，
+  由 `sin x ≤ x(1−x²/7)` 与 `π<355/113` 推出），其余通带段与阻带沿用原有有理余弦界。对每个相位预算出 `PreparedPower` 后，`ripple`/`slope`/`q` 的整数谓词各自在向下封闭的
   可行域内求最大可行值：以数值估计为探针指数扩展夹住阈值，再用精确整数谓词二分收敛
   （`maximize_feasible`），从而取得当前表在整数谓词下可证的最紧证书界。
+- `up = 1` 且系数关于中心对称的行：相位中心化后的频率响应是实偶函数，DC 连续性给出 `H(ω) > 0`，
+  因而复误差 `|H−1|` 等于模误差 `||H|−1|`，直接取 `passband_complex_error_bound = passband_ripple_bound`，
+  不再使用 Lipschitz 斜率界（非对称行仍用 `error_bound_num(pass_n, slope)`）。`phases_can_meet_spec`
+  的相位剪枝同步识别对称行，把复误差请求并入纹波阈值必要条件而不设置斜率必要条件，避免误杀可验证的短表。
 - 行判据使用精确任意精度整数（不依赖 `i128`）镜像 Lean `Fir.Certificate`：
   `pass_ok_g` 检查行长度/和、`power_ok` 通带目标 `h²`（容差 `ripple`）与加权导数目标 `(uh)²`
   （容差 `slope²`）；`stop_ok_g` 检查目标 0 与容差 `q²`。任一行不通过则不颁发证书。
@@ -327,7 +332,9 @@
   `Yue.F64Upper`）建模；`Rational::value()` 的 IEEE-754 RNE 除法规格、`IsRNE` 与
   `upperStep` 最小覆盖端到端链路由 `proofs/Yue/F64Round.lean`（45 条，`Yue.F64Round`）建模
   （真实硬件除法指令与 Rust 位操作实现仍是接口前提）；相位剪枝的阈值与向下封闭抽象由
-  `proofs/Yue/CertPrune.lean`（11 条）建模，具体研究工程 `Fir.Certificate` 单调性实例化仍待补。
+  `proofs/Yue/CertPrune.lean`（11 条）建模，研究工程 `Fir.Prune.lean`（13 条）已把
+  `Fir.Certificate` 的 `powerOK`/`passOKG`/`stopOKG` 具体单调性、向下封闭与布尔分解逐条实例化；
+  Rust `phases_can_meet_spec` 自身到 Lean 的逐位实现精化仍未形式化。
   `DesignSpec::design()` 在用网格审计选中档位后，会尝试调用 `verify_spec(self)` 生成覆盖完整请求频带
   且满足请求容差的证书，成功则把该覆盖证书同时填入 `DesignChoice.continuous_certificate` 与
   `audit.continuous_certificate`；失败则保留原 `audit` 的量化子集证书。CLI 仅当证书通过
@@ -337,6 +344,10 @@
   导数 `≤ 1/slope`；阻带幅度 `≤ 1/q`。`ripple`/`slope`/`q` 取可行域最大整数以最小化保守余量。
   `Fir.Certificate` 证明对应通用行/全相位/整表定理
   （`pass_power_general`、`row_pass_general`、`row_stop_general`、`certificate_pass_rows`、
-  `certificate_stop_rows`）、余弦覆盖包含引理和四条使用 `π<63/20` 的余弦上下界；Rust 测试对
-  147/160、160/147、1/2、3/2 四组生成证书并与数值审计交叉核对。`Fir.Certificate` 的 `π<63/20`
-  引理用于余弦覆盖界，与证书误差界使用的 `2π<710/113` 是不同常量；Rust 到 Lean 的逐位精化仍未形式化。
+  `certificate_stop_rows`）、余弦覆盖包含引理、四条使用 `π<63/20` 的余弦上下界，以及四阶通带界
+  `cos_lower_le_quarter_tight`（`π≤355/113`）与 `up=1` 对称行实响应复误差界
+  （`row_symmetric_real`、`symmetric_complex_bound`、`row_pass_symmetric`、`certificate_pass_rows_symmetric`）；
+  Rust 测试对 147/160、160/147、1/2、3/2 四组生成证书并与数值审计交叉核对。`Fir.Certificate` 的
+  `π<63/20` 引理用于其余余弦覆盖界，四阶通带界使用 `π≤355/113`，与证书误差界使用的 `2π<710/113`
+  对应；Rust 到 Lean 的逐位精化仍未形式化，Rust 侧 `Rational::cmp_nonneg_f64` 已修复零对次正规数
+  误判为 `Greater` 的 bug，并为 `value`/`upper_f64`/`cmp_nonneg_f64` 补了位级前提说明与宿主边界测试。

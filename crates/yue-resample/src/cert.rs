@@ -681,9 +681,14 @@ fn pass_cover(pass_n: u64) -> Option<(i64, i64, i64)> {
     let (s2, s6) = band_scale_powers();
     let n = u128::from(pass_n);
     if 4 * n <= s {
-        // cos(2πf) >= 1 - (3969/200) f^2
-        let num = 3969 * n * n;
-        let den = 400 * s2;
+        // cos(2πf) >= 1 - 2 u (1 - u/7)^2，u = (355/113)^2 f^2。
+        // 由 sin x ≤ x (1 - x^2/7)（0≤x≤1）、π<355/113、cos(2πf)=1-2sin²(πf)
+        // 与 x(1-x²/7) 在 [0,1] 单调得到。
+        let a = 126_025 * n * n;
+        let b = 12_769 * s2;
+        let t = 7 * b - a;
+        let num = a * t * t;
+        let den = 49 * b * b * b;
         let (r, d) = best_ratio_above(num, den, MAX_PASS_COVER_DEN)?;
         Some((d as i64 - r as i64, r as i64, d as i64))
     } else {
@@ -1110,10 +1115,21 @@ pub(crate) fn phases_can_meet_spec(
     let Some((pass_b, pass_r, pass_d)) = pass_cover(pass_n) else {
         return false;
     };
-    let Some(r_req) = required_ripple_den(spec.max_passband_ripple) else {
-        return false;
+    let mut r_req = match required_ripple_den(spec.max_passband_ripple) {
+        Some(value) => value,
+        None => return false,
     };
+    // 与 certify_with_mode 一致：up=1 的对称行复误差由纹波界控制，
+    // 剪枝也必须走同一条必要条件，不能仍用斜率界误杀可验证的 half_len。
+    let symmetric_row = up == 1 && (0..=half).all(|j| coeffs[j] == coeffs[2 * half - j]);
     let s_req = match spec.max_passband_complex_error {
+        Some(limit) if symmetric_row => match required_ripple_den(limit) {
+            Some(value) => {
+                r_req = r_req.max(value);
+                None
+            }
+            None => return false,
+        },
         Some(limit) => match required_slope(pass_n, limit) {
             Some(value) => Some(value),
             None => return false,
@@ -1277,7 +1293,15 @@ fn certify_with_mode(
     let passband_ripple_bound = rational(1, ripple.checked_mul(2)?.checked_sub(1)?)?;
     let passband_derivative_bound = rational(1, slope)?;
     let err_num = u64::from(error_bound_num(pass_n, slope)?);
-    let passband_complex_error_bound = rational(err_num, ERROR_SCALE)?;
+    // up=1 且单相系数关于中心对称时，相位中心化后的频率响应为实偶函数；
+    // DC 连续性给出 H(ω)>0，于是复误差 |H-1| 等于模误差 ||H|-1|，
+    // 直接由纹波证书界 1/(2*ripple-1) 控制，无需再用 Lipschitz 斜率界。
+    let symmetric_row = up == 1 && (0..=half).all(|j| coeffs[j] == coeffs[2 * half - j]);
+    let passband_complex_error_bound = if symmetric_row {
+        passband_ripple_bound
+    } else {
+        rational(err_num, ERROR_SCALE)?
+    };
 
     let stopband = if let Some(stop_requested) = stopband_cycles_per_sample {
         let stop_n = match mode {
@@ -1384,6 +1408,23 @@ impl std::fmt::Display for BigInt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pass_cover_quartic_is_sound_and_tighter_than_quadratic() {
+        for n in 1..=(BAND_SCALE / 4) {
+            let (b, r, d) = pass_cover(n).unwrap();
+            assert_eq!(b, d - r, "n={n}");
+            assert!(r > 0 && r < d, "n={n} r={r} d={d}");
+            let f = n as f64 / BAND_SCALE as f64;
+            let lower = 1.0 - 2.0 * (r as f64) / (d as f64);
+            let exact = (2.0 * std::f64::consts::PI * f).cos();
+            assert!(lower <= exact + 1e-12, "n={n}: {lower} > {exact}");
+        }
+        // 738/4096 处旧二次界给出 r/d≈0.3215；四阶界应低于 0.30。
+        let (_, r, d) = pass_cover(738).unwrap();
+        assert!((r as f64) / (d as f64) < 0.30, "r={r} d={d}");
+        assert!((r as f64) / (d as f64) > 0.28, "r={r} d={d}");
+    }
 
     #[test]
     fn tighter_error_bound_uses_sharp_pi_and_scaled_denominator() {

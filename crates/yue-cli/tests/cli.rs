@@ -198,7 +198,7 @@ fn resample_cli_reports_certificates_for_proven_default_designs() {
             48_000,
             24_000,
             "certified: 1/2 halfband downsampling (48 kHz -> 24 kHz); passband 0..9000 Hz ripple<=1/3000 complex<=1/3000; guarded stopband 15000..24000 Hz amp<=1/3000",
-            "verified: continuous 1/2 passband 0..9000 Hz (3/16) ripple<=1/3305 complex<=8296461/1000000000 derivative<=1/142; guarded stopband 15000..24000 Hz (5/16..1/2) amp<=1/4813",
+            "verified: continuous 1/2 passband 0..9000 Hz (3/16) ripple<=1/3051 complex<=1/3051 derivative<=1/174; guarded stopband 15000..24000 Hz (5/16..1/2) amp<=1/4813",
         ),
     ];
     for (source_rate, target_rate, expected_line, expected_verified) in cases {
@@ -1014,14 +1014,17 @@ fn design_cli_selects_quality_and_reports_certificate() {
         "{printed}"
     );
     assert!(printed.contains("certificate=1/2 halfband"), "{printed}");
-    assert!(printed.contains("status=audited"), "{printed}");
+    assert!(printed.contains("status=verified"), "{printed}");
     assert!(
         printed.contains(
-            "continuous certificate covers only a quantized subset or misses requested limits"
+            "verified: continuous 1/2 passband 0..369/2048 cycles/sample ripple<=1/5157 complex<=1/5157 derivative<=1/179"
         ),
         "{printed}"
     );
-    assert!(!printed.contains("verified:"), "{printed}");
+    assert!(
+        !printed.contains("covers only a quantized subset"),
+        "{printed}"
+    );
     assert!(printed.contains("stop_gain="), "{printed}");
     assert!(printed.contains("stop_db="), "{printed}");
 }
@@ -1051,7 +1054,7 @@ fn design_cli_reports_uncertified_and_rejects_bad_options() {
     assert!(printed.contains("status=verified"), "{printed}");
     assert!(
         printed.contains(
-            "verified: continuous 3/2 passband 0..205/4096 cycles/sample ripple<=1/1871 complex<=347861/500000000 derivative<=1/452"
+            "verified: continuous 3/2 passband 0..205/4096 cycles/sample ripple<=1/1887 complex<=347861/500000000 derivative<=1/452"
         ),
         "{printed}"
     );
@@ -1556,7 +1559,7 @@ fn design_cli_min_half_len_finds_smallest_strictly_verifiable_taps() {
     assert!(out.status.success(), "{out:?}");
     let printed = String::from_utf8(out.stdout).unwrap();
     assert!(
-        printed.contains("design up=1 down=2 quality=custom half_len=22 taps=45"),
+        printed.contains("design up=1 down=2 quality=custom half_len=18 taps=37"),
         "{printed}"
     );
     assert!(printed.contains("status=verified"), "{printed}");
@@ -1566,7 +1569,7 @@ fn design_cli_min_half_len_finds_smallest_strictly_verifiable_taps() {
     );
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        stderr.contains("diagnose quality=custom half_len=22 accepted=true"),
+        stderr.contains("diagnose quality=custom half_len=18 accepted=true"),
         "{stderr}"
     );
     assert!(
@@ -1574,7 +1577,7 @@ fn design_cli_min_half_len_finds_smallest_strictly_verifiable_taps() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("suggest quality=custom half_len=22 pass=0.18 ripple="),
+        stderr.contains("suggest quality=custom half_len=18 pass=0.18 ripple="),
         "{stderr}"
     );
 
@@ -1598,7 +1601,7 @@ fn design_cli_min_half_len_finds_smallest_strictly_verifiable_taps() {
         "--grid",
         "65",
         "--half-len",
-        "21",
+        "17",
         "--require-verified",
     ]);
     assert_eq!(smaller.status.code(), Some(1), "{smaller:?}");

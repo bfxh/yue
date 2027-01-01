@@ -2,12 +2,21 @@ module
 
 public import Fir.Bands
 public import Mathlib.Analysis.Real.Pi.Bounds
+public import Mathlib.Analysis.Calculus.Deriv.MeanValue
+public import Mathlib.Analysis.Calculus.Deriv.Pow
 
 @[expose] public section
 
 noncomputable section
 open Real Finset
+open scoped ComplexConjugate
 namespace Fir
+
+/-- A row is symmetric about its integer centre `K`: coefficients at opposite
+    taps around `K` agree. Used to replace the complex-error bound by the ripple
+    bound for `up = 1` halfband rows. -/
+def SymmetricRow (K : ℕ) (xs : List ℤ) : Prop :=
+  ∀ j ≤ 2*K, coeff xs j = coeff xs (2*K - j)
 
 /-- Generalized passband integer test: `d*cos x = b + r*cos θ` with arbitrary
     integers `b,r,d`, plus the exact integer DC anchor. Mirrors
@@ -101,6 +110,137 @@ theorem row_pass_general {u K : ℕ} {b r d : ℤ} {ripple slope p : ℕ}
   have hlog := phase_slope gap he
   exact ⟨gap, mag, hg _ hwin, hlog.1, hlog.2.trans
     (div_le_div_of_nonneg_right (hg _ hwin) (sub_pos.mpr he).le)⟩
+
+private theorem conj_cis (t : ℝ) : conj (cis t) = cis (-t) := by
+  unfold cis
+  rw [← Complex.exp_conj]
+  congr 1
+  rw [map_mul, Complex.conj_ofReal, Complex.conj_I]
+  push_cast
+  ring
+
+/-- A row symmetric about its centre has a purely real centred frequency
+    response. This is the analytic bridge from `passOKG` ripple bounds to the
+    complex error bound `‖H - 1‖ ≤ δ`. -/
+theorem row_symmetric_real {K : ℕ} {xs : List ℤ}
+    (hsym : SymmetricRow K xs) (ω : ℝ) :
+    H K 0 (coeff xs) ω = ((H K 0 (coeff xs) ω).re : ℂ) := by
+  have hterm : ∀ j ≤ 2*K,
+      conj (term K 0 (coeff xs) ω j) =
+        term K 0 (coeff xs) ω (2*K - j) := by
+    intro j hj
+    unfold term
+    rw [map_mul, Complex.conj_ofReal, hsym j hj]
+    rw [conj_cis]
+    have hoff : ω * offset K 0 (2*K - j) = -(ω * offset K 0 j) := by
+      unfold offset
+      have hjcast : ((2*K - j : ℕ) : ℝ) = 2*(K:ℝ) - (j:ℝ) := by
+        rw [Nat.cast_sub hj]
+        push_cast
+        ring
+      rw [hjcast]
+      ring
+    rw [hoff]
+  have hconj : conj (H K 0 (coeff xs) ω) = H K 0 (coeff xs) ω := by
+    unfold H
+    rw [map_sum]
+    calc
+      (∑ j ∈ taps K, conj (term K 0 (coeff xs) ω j))
+          = ∑ j ∈ taps K, term K 0 (coeff xs) ω (2*K - j) := by
+            apply Finset.sum_congr rfl
+            intro j hj
+            exact hterm j (by have := Finset.mem_range.mp hj; omega)
+      _ = ∑ j ∈ taps K, term K 0 (coeff xs) ω j := by
+            change ∑ j ∈ range (2*K+1), term K 0 (coeff xs) ω (2*K - j) =
+              ∑ j ∈ range (2*K+1), term K 0 (coeff xs) ω j
+            have hrefl := Finset.sum_range_reflect
+              (fun j => term K 0 (coeff xs) ω j) (2*K+1)
+            have hsub : 2*K+1-1 = 2*K := by omega
+            rwa [hsub] at hrefl
+  have him : (H K 0 (coeff xs) ω).im = 0 := Complex.conj_eq_iff_im.mp hconj
+  apply Complex.ext
+  · simp
+  · simp [him]
+
+/-- For a symmetric row, positivity from the DC-anchored complex gap upgrades
+    the norm-ripple bound `|‖H‖ - 1| ≤ δ` to the full complex bound `‖H - 1‖ ≤ δ`. -/
+theorem symmetric_complex_bound {K : ℕ} {xs : List ℤ} {δ slope err ω : ℝ}
+    (hsym : SymmetricRow K xs)
+    (hpass : WithinPass K 0 xs ω δ slope err) (he : err < 1) :
+    ‖H K 0 (coeff xs) ω - 1‖ ≤ δ := by
+  let z := H K 0 (coeff xs) ω
+  have hw : ‖z - 1‖ ≤ err ∧ |‖z‖ - 1| ≤ δ := by
+    unfold WithinPass at hpass
+    simp only at hpass
+    exact ⟨hpass.1, hpass.2.1⟩
+  have hreal : z = (z.re : ℂ) := row_symmetric_real hsym ω
+  have h1 : ‖z - 1‖ = |z.re - 1| := by
+    have hz : z - 1 = ((z.re - 1 : ℝ) : ℂ) := by
+      conv_lhs => rw [hreal]
+      simp
+    rw [hz, Complex.norm_real, Real.norm_eq_abs]
+  have herr_abs : |z.re - 1| ≤ err := by
+    rw [← h1]
+    exact hw.1
+  have hpos : 0 < z.re := by
+    have := abs_le.mp herr_abs
+    linarith
+  have hnorm : ‖z‖ = z.re := by
+    rw [hreal, Complex.norm_real, Real.norm_eq_abs, abs_of_pos hpos]
+    simp
+  calc
+    ‖z - 1‖ = |z.re - 1| := h1
+    _ = |‖z‖ - 1| := by rw [hnorm]
+    _ ≤ δ := hw.2
+
+/-- Continuous passband certificate for a symmetric `up = 1` row: both the
+    `WithinPass` record and the stronger real complex-error bound `‖H - 1‖ ≤ δ`
+    follow from the same integer predicate `passOKG 1 K ... 0`. -/
+theorem row_pass_symmetric {K : ℕ} {xs : List ℤ} {b r d : ℤ}
+    {ripple slope : ℕ} {ω A δ err : ℝ}
+    (hsym : SymmetricRow K xs)
+    (hr : 0 < (ripple : ℝ)) (hs : 0 < (slope : ℝ))
+    (hδ : 0 ≤ δ) (ht : 1 ≤ (ripple : ℝ)*(2*δ-δ^2))
+    (hc : passOKG 1 K b r d ripple slope 0 xs = true)
+    (hA : A ≤ (slope:ℝ)*err) (he : err < 1)
+    (cover : ∀ x : ℝ, |x| ≤ A →
+      ∃ θ, (d:ℝ)*Real.cos x = (b:ℝ) + (r:ℝ)*Real.cos θ)
+    (hw : |ω| ≤ A) :
+    WithinPass K (frac 1 0) xs ω δ slope err ∧
+      ‖H K (frac 1 0) (coeff xs) ω - 1‖ ≤ δ := by
+  have hpass := row_pass_general (u := 1) (K := K) (b := b) (r := r) (d := d)
+    (ripple := ripple) (slope := slope) (p := 0) (xs := xs)
+    (hu := by norm_num) (hr := hr) (hs := hs) (hδ := hδ) (ht := ht)
+    (hc := hc) (hA := hA) (he := he) (cover := cover) (hw := hw)
+  have hfrac : frac 1 0 = 0 := by unfold frac; norm_num
+  have hpass0 : WithinPass K 0 xs ω δ slope err := by simpa [hfrac] using hpass
+  refine ⟨hpass, ?_⟩
+  have hsym0 : H K (frac 1 0) (coeff xs) ω = H K 0 (coeff xs) ω := by rw [hfrac]
+  rw [hsym0]
+  exact symmetric_complex_bound hsym hpass0 he
+
+/-- All rows of a symmetric `up = 1` bank get the real complex-error bound
+    `‖H - 1‖ ≤ δ` from the same `passOKG` predicate as the ripple certificate. -/
+theorem certificate_pass_rows_symmetric {u K : ℕ} {b r d : ℤ}
+    {ripple slope : ℕ} {rows : List (List ℤ)} {A δ err : ℝ}
+    (hu : u = 1) (hr : 0 < (ripple : ℝ)) (hs : 0 < (slope : ℝ))
+    (hδ : 0 ≤ δ) (ht : 1 ≤ (ripple : ℝ)*(2*δ-δ^2))
+    (_hrows : rows.length = u)
+    (hsym : SymmetricRow K (rowAt rows 0))
+    (hok : ∀ p < u, passOKG u K b r d ripple slope p (rowAt rows p) = true)
+    (hA : A ≤ (slope:ℝ)*err) (he : err < 1)
+    (cover : ∀ x : ℝ, |x| ≤ A →
+      ∃ θ, (d:ℝ)*Real.cos x = (b:ℝ) + (r:ℝ)*Real.cos θ) :
+    ∀ p < u, ∀ ω : ℝ, |ω| ≤ A →
+      WithinPass K (frac u p) (rowAt rows p) ω δ slope err ∧
+      ‖H K (frac u p) (coeff (rowAt rows p)) ω - 1‖ ≤ δ := by
+  subst hu
+  intro p hp ω hw
+  have hp0 : p = 0 := by omega
+  subst hp0
+  exact row_pass_symmetric (K := K) (xs := rowAt rows 0) (b := b) (r := r) (d := d)
+    (ripple := ripple) (slope := slope) (A := A) (δ := δ) (err := err)
+    hsym hr hs hδ ht (hok 0 hp) hA he cover hw
 
 /-- Continuous stopband certificate for one generalized row. -/
 theorem row_stop_general {K : ℕ} {b r d : ℤ} {q : ℕ} {xs : List ℤ}
@@ -235,6 +375,161 @@ theorem stop_cover_from_ratio {b r d : ℤ} {B c : ℝ}
   have hmul : (r:ℝ) * Real.cos θ = (d:ℝ)*Real.cos x - (b:ℝ) := by
     rw [hθ]; field_simp [hr0.ne']
   exact ⟨θ, by linarith⟩
+
+private theorem cos_le_one_sub_sq_add_fourth {x : ℝ} (hx : 0 ≤ x) :
+    Real.cos x ≤ 1 - x^2/2 + x^4/24 := by
+  let h : ℝ → ℝ := fun t => 1 - t^2/2 + t^4/24 - Real.cos t
+  have hpoly : ∀ t : ℝ,
+      HasDerivAt (fun s : ℝ => 1 - s^2/2 + s^4/24) (-t + t^3/6) t := by
+    intro t
+    have h2 : HasDerivAt (fun s : ℝ => s^2) (2*t) t := by
+      simpa using (hasDerivAt_pow 2 t)
+    have h4 : HasDerivAt (fun s : ℝ => s^4) (4*t^3) t := by
+      simpa using (hasDerivAt_pow 4 t)
+    have hc : HasDerivAt (fun _ : ℝ => (1:ℝ)) 0 t := hasDerivAt_const t 1
+    have h := (hc.sub (h2.div_const 2)).add (h4.div_const 24)
+    convert h using 1
+    ring
+  have hderiv : ∀ t : ℝ, deriv h t = -t + t^3/6 + Real.sin t := by
+    intro t
+    have hcos : HasDerivAt Real.cos (-Real.sin t) t := Real.hasDerivAt_cos t
+    have hh := (hpoly t).sub hcos
+    have hd : HasDerivAt h (-t + t^3/6 + Real.sin t) t := by
+      convert hh using 1
+      ring
+    exact hd.deriv
+  have hmono : MonotoneOn h (Set.Ici (0:ℝ)) := by
+    apply monotoneOn_of_deriv_nonneg (convex_Ici 0)
+    · exact (by fun_prop : Continuous h).continuousOn
+    · intro t _
+      exact (by fun_prop : DifferentiableAt ℝ h t).differentiableWithinAt
+    · intro t ht
+      have ht0 : 0 ≤ t := by
+        have : t ∈ Set.Ici (0:ℝ) := interior_subset ht
+        exact this
+      rw [hderiv t]
+      have hs := Real.sin_ge_sub_cube ht0
+      linarith
+  have h0 : h 0 = 0 := by simp [h]
+  have hxmem : x ∈ Set.Ici (0:ℝ) := hx
+  have h0mem : (0:ℝ) ∈ Set.Ici (0:ℝ) := le_refl 0
+  have hle := hmono h0mem hxmem hx
+  simp only [h0, h] at hle
+  norm_num at hle ⊢
+  linarith
+
+private theorem sin_le_fifth {x : ℝ} (hx : 0 ≤ x) :
+    Real.sin x ≤ x - x^3/6 + x^5/120 := by
+  let g : ℝ → ℝ := fun t => t - t^3/6 + t^5/120 - Real.sin t
+  have hpoly : ∀ t : ℝ,
+      HasDerivAt (fun s : ℝ => s - s^3/6 + s^5/120) (1 - t^2/2 + t^4/24) t := by
+    intro t
+    have h1 : HasDerivAt (fun s : ℝ => s) 1 t := hasDerivAt_id t
+    have h3 : HasDerivAt (fun s : ℝ => s^3) (3*t^2) t := by
+      simpa using (hasDerivAt_pow 3 t)
+    have h5 : HasDerivAt (fun s : ℝ => s^5) (5*t^4) t := by
+      simpa using (hasDerivAt_pow 5 t)
+    have h := (h1.sub (h3.div_const 6)).add (h5.div_const 120)
+    convert h using 1
+    ring
+  have hderiv : ∀ t : ℝ, deriv g t = 1 - t^2/2 + t^4/24 - Real.cos t := by
+    intro t
+    have hsin : HasDerivAt Real.sin (Real.cos t) t := Real.hasDerivAt_sin t
+    have hh := (hpoly t).sub hsin
+    have hd : HasDerivAt g (1 - t^2/2 + t^4/24 - Real.cos t) t := hh
+    exact hd.deriv
+  have hmono : MonotoneOn g (Set.Ici (0:ℝ)) := by
+    apply monotoneOn_of_deriv_nonneg (convex_Ici 0)
+    · exact (by fun_prop : Continuous g).continuousOn
+    · intro t _
+      exact (by fun_prop : DifferentiableAt ℝ g t).differentiableWithinAt
+    · intro t ht
+      have ht0 : t ∈ Set.Ici (0:ℝ) := interior_subset ht
+      rw [hderiv t]
+      have hc := cos_le_one_sub_sq_add_fourth ht0
+      linarith
+  have h0 : g 0 = 0 := by simp [g]
+  have hxmem : x ∈ Set.Ici (0:ℝ) := hx
+  have h0mem : (0:ℝ) ∈ Set.Ici (0:ℝ) := le_refl 0
+  have hle := hmono h0mem hxmem hx
+  simp only [h0, g] at hle
+  linarith
+
+private theorem mul_one_sub_sq_div_seven_mono {x y : ℝ} (hx0 : 0 ≤ x)
+    (hxy : x ≤ y) (hy1 : y ≤ 1) :
+    x * (1 - x^2/7) ≤ y * (1 - y^2/7) := by
+  have hx1 : x ≤ 1 := hxy.trans hy1
+  have hy2 : y^2 ≤ 1 := by nlinarith
+  have hx2 : x^2 ≤ 1 := by nlinarith
+  have hxy_le : x*y ≤ 1 := by
+    have h := mul_le_mul_of_nonneg_right hy1 hx0
+    nlinarith
+  have hsum : y^2 + y*x + x^2 ≤ 3 := by nlinarith
+  have hdiff : y * (1 - y^2/7) - x * (1 - x^2/7) =
+      (y - x) * (1 - (y^2 + y*x + x^2)/7) := by ring
+  have hnonneg : 0 ≤ (y - x) * (1 - (y^2 + y*x + x^2)/7) := by
+    apply mul_nonneg (by linarith)
+    nlinarith
+  linarith
+
+/-- Tight passband cosine lower bound for `0 ≤ f ≤ 1/4`:
+    `cos(2πf) ≥ 1 - 2u(1-u/7)²`, `u = (355/113)² f²`.
+    Uses the fifth-order upper bound `sin x ≤ x - x³/6 + x⁵/120` and
+    `π < 355/113` (from `Real.pi_lt_d20`). Mirrors `cert.rs::pass_cover`. -/
+theorem cos_lower_le_quarter_tight {f : ℝ} (h0 : 0 ≤ f) (h1 : f ≤ 1/4) :
+    1 - 2 * (((355/113 : ℝ)^2 * f^2) * (1 - ((355/113 : ℝ)^2 * f^2)/7)^2) ≤
+      Real.cos (2*π*f) := by
+  set c : ℝ := (355/113 : ℝ) with hc_def
+  have hc0 : 0 ≤ c := by rw [hc_def]; positivity
+  have hpi : π ≤ c := by
+    rw [hc_def]
+    have h := Real.pi_lt_d20
+    norm_num at h ⊢
+    linarith
+  set x : ℝ := π*f with hx_def
+  set y : ℝ := c*f with hy_def
+  have hx0 : 0 ≤ x := by rw [hx_def]; positivity
+  have hxy : x ≤ y := by
+    rw [hx_def, hy_def]
+    exact mul_le_mul_of_nonneg_right hpi h0
+  have hy0 : 0 ≤ y := by rw [hy_def]; positivity
+  have hy1 : y ≤ 1 := by
+    rw [hy_def, hc_def]
+    have hc : (355/113 : ℝ) ≤ 4 := by norm_num
+    calc (355/113 : ℝ) * f ≤ 4 * (1/4) :=
+          mul_le_mul hc h1 h0 (by norm_num)
+      _ = 1 := by norm_num
+  have hx1 : x ≤ 1 := hxy.trans hy1
+  have hx2 : x^2 ≤ 1 := by nlinarith
+  have hsin_x : Real.sin x ≤ x * (1 - x^2/7) := by
+    have h5 := sin_le_fifth hx0
+    have hdiff : x * (1 - x^2/7) - (x - x^3/6 + x^5/120) =
+        x^3 * (1/42 - x^2/120) := by ring
+    have hnonneg : 0 ≤ x^3 * (1/42 - x^2/120) := by
+      apply mul_nonneg (pow_nonneg hx0 3)
+      nlinarith
+    linarith
+  have hmono := mul_one_sub_sq_div_seven_mono hx0 hxy hy1
+  have hy_factor_nonneg : 0 ≤ y * (1 - y^2/7) := by
+    apply mul_nonneg hy0
+    nlinarith
+  have hsin_y : Real.sin x ≤ y * (1 - y^2/7) := hsin_x.trans hmono
+  have hsin_nonneg : 0 ≤ Real.sin x := by
+    apply Real.sin_nonneg_of_nonneg_of_le_pi hx0
+    linarith [Real.pi_gt_three]
+  have hsq : (Real.sin x)^2 ≤ (y * (1 - y^2/7))^2 :=
+    pow_le_pow_left₀ hsin_nonneg hsin_y 2
+  have hcos : Real.cos (2*π*f) = 1 - 2*(Real.sin x)^2 := by
+    have h := Real.cos_two_mul_eq_one_sub (x := x)
+    have harg : 2*x = 2*π*f := by rw [hx_def]; ring
+    rw [harg] at h
+    exact h
+  have hleft : (((355/113 : ℝ)^2 * f^2) *
+      (1 - ((355/113 : ℝ)^2 * f^2)/7)^2) = (y * (1 - y^2/7))^2 := by
+    rw [hy_def, hc_def]
+    ring
+  rw [hcos, hleft]
+  linarith
 
 /-- For `0 ≤ f ≤ 1/4`, `cos(2πf) ≥ 1 - (3969/200) f²` (using `π < 63/20`). -/
 theorem cos_lower_le_quarter {f : ℝ} (_h0 : 0 ≤ f) (_h1 : f ≤ 1/4) :

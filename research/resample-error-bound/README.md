@@ -17,7 +17,7 @@ python verify.py
 python bank_source.py --check
 ```
 
-也可用 `lake exe cache get` 下载全部缓存。`audit.py` 读取本目录 Lean 源，检查禁用占位、显式公理等，再由 Lean 对每个公开定理打印传递公理依赖。当前 232 条，只有 `propext`、`Classical.choice`、`Quot.sound`。这不是 Rust 或 Mathlib 的逐文件形式审计。
+也可用 `lake exe cache get` 下载全部缓存。`audit.py` 读取本目录 Lean 源，检查禁用占位、显式公理等，再由 Lean 对每个公开定理打印传递公理依赖。当前 250 条，只有 `propext`、`Classical.choice`、`Quot.sound`。这不是 Rust 或 Mathlib 的逐文件形式审计。
 
 | 阶段 | 独立构建 | 独立数值对拍 | 主要结论 |
 | --- | --- | --- | --- |
@@ -83,9 +83,10 @@ python bank_source.py --check
 
 [Certificate](Fir/Certificate.lean) 把上面的固定表专用判据推广为任意整数行可核验的证书，不依赖浮点近似：
 
-- `passOKG` / `stopOKG` 用精确整数功率判据检查任意 `b,r,d` 的仿射余弦覆盖 `d cos x = b + r cos θ`；`pass_power_general`、`row_pass_general`、`row_stop_general` 把整数判据转成全相位连续通带/阻带界，`certificate_pass_rows` / `certificate_stop_rows` 对整张多相表聚合。
-- 覆盖选择 `pass_cover_from_ratio` / `stop_cover_from_ratio` 分别以 `1−2r/d ≤ c ≤ cos A` 和 `cos B ≤ c ≤ 2r/d−1` 为条件；四个余弦界定理使用 `π<63/20` 与 `sin x ≥ x−x³/6`，给出通带 `[0,1/4]`、`[1/4,1/2]` 的下界与阻带两段上界。
-- Rust 的 `crates/yue-resample/src/cert.rs` 用自有无符号/有符号任意精度整数镜像同一套 `combine/times/adjacent/sweep/backward` 判据与有理覆盖公式，`Resampler::continuous_certificate(passband, stopband)` 输出 `ContinuousCertificate`（通带纹波 `1/(2·ripple−1)`、复误差、导数 `1/slope`、可选阻带幅度 `1/q`）。`ResponseAudit::continuous_certificate` 与 `DesignChoice::continuous_certificate` 携带结果；`yue design` 区分 `status=verified`（精确连续证书）与 `status=audited`（仅有限网格测量）。Rust 到 Lean 的逐位精化仍未形式化，测试对具体设计做数值对拍。
+- `passOKG` / `stopOKG` 用精确整数功率判据检查任意 `b,r,d` 的仿射余弦覆盖 `d cos x = b + r cos θ`；`pass_power_general`、`row_pass_general`、`row_stop_general` 把整数判据转成全相位连续通带/阻带界，`certificate_pass_rows` / `certificate_stop_rows` 对整张多相表聚合。`up=1` 且系数关于中心对称的行还满足 `row_symmetric_real`（中心化响应为实）与 `symmetric_complex_bound`（DC 连续性带来正性，复误差由纹波界直接控制），`row_pass_symmetric` / `certificate_pass_rows_symmetric` 把该结论接到整表证书。
+- 覆盖选择 `pass_cover_from_ratio` / `stop_cover_from_ratio` 分别以 `1−2r/d ≤ c ≤ cos A` 和 `cos B ≤ c ≤ 2r/d−1` 为条件；四个余弦界定理使用 `π<63/20` 与 `sin x ≥ x−x³/6`，给出通带 `[0,1/4]`、`[1/4,1/2]` 的下界与阻带两段上界；`cos_lower_le_quarter_tight` 另用五阶 `sin` 上界与 `π ≤ 355/113` 给出 `1 − 2u(1−u/7)² ≤ cos(2πf)`（`u=(355/113)²f²`，`0≤f≤1/4`），对应 Rust `cert.rs::pass_cover` 的四阶覆盖界。
+- [Prune](Fir/Prune.lean) 把主工程 `Yue.CertPrune` 的抽象阈值论证实例化到本目录的整数证书谓词：`powerOK_den_mono`（`powerOK` 对最终分母向下封闭）、`passOKG_mono` / `stopOKG_mono`（纹波/斜率/阻带阈值向下封闭）、`passOKG_eq_tests` / `stopOKG_eq_test`（布尔展开）、`passOKG_head` / `passOKG_imp_powerOK` / `stopOKG_imp_powerOK`（从成功证书抽取各分量检查）；`Fir.lean` 已导入该模块。
+- Rust 的 `crates/yue-resample/src/cert.rs` 用自有无符号/有符号任意精度整数镜像同一套 `combine/times/adjacent/sweep/backward` 判据与有理覆盖公式，`Resampler::continuous_certificate(passband, stopband)` 输出 `ContinuousCertificate`（通带纹波 `1/(2·ripple−1)`、复误差、导数 `1/slope`、可选阻带幅度 `1/q`）。`up=1` 对称行在 Rust 侧同样把复误差界取为纹波界（`|H−1|=||H|−1|`），相位剪枝同步改用纹波阈值必要条件。`ResponseAudit::continuous_certificate` 与 `DesignChoice::continuous_certificate` 携带结果；`yue design` 区分 `status=verified`（精确连续证书）与 `status=audited`（仅有限网格测量）。Rust 到 Lean 的逐位精化仍未形式化，测试对具体设计做数值对拍。
 
 ### 如何从 14835 个整数得到全带证明
 
