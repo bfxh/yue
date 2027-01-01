@@ -17,7 +17,7 @@ python verify.py
 python bank_source.py --check
 ```
 
-也可用 `lake exe cache get` 下载全部缓存。`audit.py` 读取本目录 Lean 源，检查禁用占位、显式公理等，再由 Lean 对每个公开定理打印传递公理依赖。当前 351 条，只有 `propext`、`Classical.choice`、`Quot.sound`。这不是 Rust 或 Mathlib 的逐文件形式审计。
+也可用 `lake exe cache get` 下载全部缓存。`audit.py` 读取本目录 Lean 源，检查禁用占位、显式公理等，再由 Lean 对每个公开定理打印传递公理依赖。当前 356 条，只有 `propext`、`Classical.choice`、`Quot.sound`。这不是 Rust 或 Mathlib 的逐文件形式审计。
 
 | 阶段 | 独立构建 | 独立数值对拍 | 主要结论 |
 | --- | --- | --- | --- |
@@ -44,6 +44,7 @@ python bank_source.py --check
 | f64 容差阈值模型 | `lake build Fir.RatioFloatThreshold` | 研究工程 Lean 证明 | `rippleOKBF64` / `stopOKBF64` / `slopeOKBF64` 接入位模式容差，`requiredRippleDenF64Model_leastOK` / `requiredStopDenF64Model_leastOK` / `requiredSlopeF64Model_leastOK` 最小阈值，以及三条 `certificate_*_f64` 端到端整表通带/阻带证书 |
 | `phases_can_meet_spec` 剪枝模型 | `lake build Fir.RatioPrune` | 研究工程 Lean 证明 | 建模 `phases_can_meet_spec` 的 `half_len` 剪枝：量化频带、f64 纹波/斜率/阻带阈值选择、对称行分支与逐相 `PreparedPower` 检查，证明可行证书必过剪枝 `phasesCanMeetSpecModel_true_of_feasible`，以及剪枝返回 `false` 排除所有可行证书的 `phasesCanMeetSpecModel_false_imp_not_feasible` |
 | 驱动到剪枝桥接 | `lake build Fir.RatioPruneBridge` | 研究工程 Lean 证明 | 顶层 `certifyWithModeRowsEstimate` 成功且输出阈值满足请求容差时推出 `PruneFeasible` 与 `phasesCanMeetSpecModel = true`，并修正 `stop_b` 为 Rust 的 `r-d` 约定 |
+| `covers_spec` 布尔镜像与剪枝闭包 | `lake build Fir.RatioCovers` | 研究工程 Lean 证明 | `SpecCheckModel`/`specCheckOK` 镜像 `ContinuousCertificate::check_spec` 五项比较；`pruneFeasible_of_specCheck` / `phasesCanMeetSpecModel_true_of_specCheck` 由覆盖检查推出可行与通过剪枝，量化覆盖引理自动填充频带覆盖字段 |
 | 可行参数最大化搜索 | `lake build Fir.RatioMaximize` | 研究工程 Lean 证明 | `maximize_feasible` 的指数探针、下降探针与区间二分模型，返回可行域最大参数与 `none` 分支的完整刻画 |
 | 准备期系数谓词 | `lake build Fir.RatioPreparedPower` | 研究工程 Lean 证明 | `PreparedPower::prepare` / `PreparedPower::ok` 与 `prepare_pass_phase` / `prepare_stop_phase` 的精确整数模型、`preparePower_ok_eq_powerOK` 与 `passOKG` / `stopOKG` 的衔接，以及不含 `hok` 假设的整表通带/阻带证书 |
 | `certify_with_mode` 控制流 | `lake build Fir.RatioCertify` | 研究工程 Lean 证明 | `maximizeFeasible` 与 `errorBoundNum` 高层控制流模型、可行性与最大化规格、`none` 分支四段析取刻画 `certifyWithModeCore_none_iff`，以及组装通带 `WithinPass` 与阻带幅度界的端到端连续证书 |
