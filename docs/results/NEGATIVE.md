@@ -41,7 +41,7 @@ Q1.30 的量化噪声在 24-bit 以下通常不可闻，但它**不是**感知�
 - 主工程 Lean 证明相位/中心调度、`ceil` 输出数代数、`outCount_latency_gap`，以及 `Yue.ResampleFir` 的 257 抽头点积 `i128` 界、削波输出 `i32` 界、归一化相位常值恒等与 `readyCount` 分块/flush 调度模型。
 - [独立 FIR 研究工程](../../research/resample-error-bound/) 另给定带宽和相位下的解析界、有限谱能量、中心无夹取及环形/定宽输出模型。模型与 Rust 逐项对拍，不是源码级精化；指定频带的证明不延伸到过渡带，更不推导感知音质。
 
-它已通过 `ResampleMode::PolyphaseFir` 接入 `yue-graph` 的异速率边重采样与 PDC：前瞻 `half` 源样本换算为目的样本延迟 `delayDst = ceil(half*up/down)` 计入到达时刻与补齐，块执行器用预分配 `fresh`/`pending` 缓冲增量驱动。默认 `ZeroOrderHold` 仍保留以兼容既有行为。极端下采样比（`down/up > 8`）在默认抽头数封顶后阻带质量会下降，需要显式指定抽头数或等后续更高的抽头预算；跨速率路径的 PDC 仍是整数 `ceil` 近似，不保证非整数相位差的逐样本相位精确对齐。
+它已通过 `ResampleMode::PolyphaseFir` 接入 `yue-graph` 的异速率边重采样与 PDC：前瞻 `half` 源样本换算为目的样本延迟 `delayDst = ceil(half*up/down)` 计入到达时刻与补齐，块执行器用预分配 `fresh`/`pending` 缓冲增量驱动。自 2027-01-01 起默认边模式为 `PolyphaseFir`（ADR-0003），`ZeroOrderHold` 保留为显式兼容选项。极端下采样比（`down/up > 8`）在默认抽头数封顶后阻带质量会下降，需要显式指定抽头数或等后续更高的抽头预算；跨速率路径的 PDC 仍是整数 `ceil` 近似，不保证非整数相位差的逐样本相位精确对齐。
 
 ## 3.2 清单 HMAC 签名不等于“供应链安全已证明”
 

@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 变更
+
+- 异速率边默认重采样模式切换为 `PolyphaseFir`（2027-01-01，ADR-0003 accepted）：`compile_exec` / `Executor::prepare` 现在默认对每条异速率边使用流式多相 FIR，因果前瞻 `half` 换算为 `delayDst = ceil(half*up/down)` 计入到达时刻与 PDC；同速率图无额外延迟且逐样本不变。`ResampleMode::ZeroOrderHold` 保留为显式选项（`compile_exec_with_resampling(..., ZeroOrderHold)` / `Executor::prepare_with_resampling(..., ZeroOrderHold)`）。输出值与 `total_latency_base` 相对旧默认改变（如 `1/1→2/1` 与 `2/1→1/1` 各 16、`147/160→1/1` 18、`1/1→147/160` 33 个 48 kHz 基准样本），CHANGELOG 明示；新增 `default_edge_mode_is_polyphase_fir_and_zoh_stays_explicit` 回归测试，6 个依赖默认 ZOH 的多速率旧用例改为显式 `ZeroOrderHold`（`yue-graph` 78 个测试，全仓 412 个 `#[test]` / 413 passed）；同步 `docs/specs/GRAPH.md`、`docs/specs/RESAMPLE.md`、`docs/positioning/SCOPE.md`、`docs/results/NEGATIVE.md`、`docs/results/RESAMPLE-EDGE-EVAL.md`、`docs/governance/adr/0003-edge-resample-default-mode.md` 与 `README.md`。
+
 ### 工具链
 
 - MSRV 抬到 Rust 1.101（当前 stable）；MSRV 作业同步为 1.101.0。

@@ -27,8 +27,8 @@
   - `Square`：单输入平方（waveshaper）节点，零固有延迟、无状态；输入必须恰好一路（否则 `BadArity`）。每个节点样本计算 `y[n] = sat((x[n] * x[n] + HALF) >> 30)`（`x` 在 `[-ONE, ONE]` 时平方不超过 `ONE²`，加 `HALF` 后连 `i64` 都不溢出，四舍五入右移 30 后削波到 `[-ONE, ONE]`）；输出恒非负且在 `[0, ONE]` 内，关于 0 对称 `square(-x) = square(x)`，`0 → 0`、`±ONE → ONE`、`HALF → ONE/4`。
 - 图必须是有向无环图；`compile_exec(nodes, master)` / `compile_exec_with_resampling(nodes, master, mode)` 做校验、拓扑排序、延迟传播和 PDC 补齐。
 - **边重采样模式** `ResampleMode`：
-  - `ZeroOrderHold`（默认，`compile_exec` / `Executor::prepare`）：确定性零阶保持，保持早期 M2 行为；
-  - `PolyphaseFir`：每条异速率边使用 `yue-resample` 的流式多相 FIR，同速率边不插入重采样器。
+  - `PolyphaseFir`（默认，`compile_exec` / `Executor::prepare`）：每条异速率边使用 `yue-resample` 的流式多相 FIR，同速率边不插入重采样器；因果前瞻计入边延迟与 PDC；
+  - `ZeroOrderHold`（显式模式）：确定性零阶保持，无额外延迟，保留早期 M2 行为（通过 `compile_exec_with_resampling(..., ZeroOrderHold)` / `Executor::prepare_with_resampling(..., ZeroOrderHold)` 选择）。
 
 ## 2. 块划分（离散时间对齐）
 
@@ -80,7 +80,7 @@ conv    = base_conv + delayDst
 
 ## 4. 边重采样
 
-### 4.1 `ZeroOrderHold`（默认）
+### 4.1 `ZeroOrderHold`（显式模式）
 
 从源速率 `src` 到目的速率 `dst`，目的全局样本 `k` 取源样本下标：
 
@@ -95,11 +95,12 @@ pos = floor(k * dst.den * src.num / (dst.num * src.den))
 这是**零阶保持**：无额外群延迟、实现简单、跨块可复现；但它没有抗混叠滤波，
 **不是高质量重采样器**，也不提供失真/频响误差界。保留它用于向后兼容和低延迟草图。
 
-### 4.2 `PolyphaseFir`
+### 4.2 `PolyphaseFir`（默认）
 
-> 两种模式的实测量化对比（镜像/混叠抑制与 PDC 延迟）见 `docs/results/RESAMPLE-EDGE-EVAL.md` 与 `crates/yue-conformance/tests/graph_edge_resample_eval.rs`；默认是否切换见 `docs/governance/adr/0003-edge-resample-default-mode.md`（proposed，当前默认仍为 `ZeroOrderHold`）。
+> 两种模式的实测量化对比（镜像/混叠抑制与 PDC 延迟）见 `docs/results/RESAMPLE-EDGE-EVAL.md` 与 `crates/yue-conformance/tests/graph_edge_resample_eval.rs`；默认切换依据见 `docs/governance/adr/0003-edge-resample-default-mode.md`（accepted，自 2027-01-01 起默认 `PolyphaseFir`）。
 
-- 以 `compile_exec_with_resampling` / `Executor::prepare_with_resampling` 显式启用；
+- `compile_exec` / `Executor::prepare` 默认启用；也可用
+  `compile_exec_with_resampling` / `Executor::prepare_with_resampling(..., PolyphaseFir)` 显式选择，
   `Executor::resample_mode()` 返回当前模式。
 - 对每条异速率边 `src -> dst`，按
   `up / down = (dst.num * src.den) / (dst.den * src.num)` 用 `gcd` 约分，构造独立的流式
@@ -123,7 +124,7 @@ pos = floor(k * dst.den * src.num / (dst.num * src.den))
 ## 5. 预分配与执行
 
 - `Executor::prepare(nodes, master, max_base_block)` 等价于
-  `prepare_with_resampling(..., ZeroOrderHold)`；`max_base_block` 必须满足
+  `prepare_with_resampling(..., PolyphaseFir)`；`max_base_block` 必须满足
   `1 <= max_base_block <= MAX_BASE_BLOCK`（`65_536`），否则返回 `ExecError::InvalidBlockSize`。
   `prepare_with_resampling` 完成编译并一次性分配：
   - 每节点工作缓冲区（上界 `ceil(max_base_block * num / den) + 1`）；

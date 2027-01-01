@@ -1,13 +1,14 @@
 # ADR-0003：异速率边默认重采样模式
 
-- 状态：proposed
+- 状态：accepted
 - 日期：2026-12-30
+- 执行日期：2027-01-01
 - 决策者：@bfxh
 - 相关：[`docs/results/RESAMPLE-EDGE-EVAL.md`](../results/RESAMPLE-EDGE-EVAL.md)、`crates/yue-conformance/tests/graph_edge_resample_eval.rs`
 
 ## 背景
 
-`yue-graph` 的异速率边目前默认走 `ZeroOrderHold`（`compile_exec` / `Executor::prepare`，保留 M2 早期行为），`PolyphaseFir` 只能显式启用。ZOH 零延迟、实现简单，但没有抗混叠滤波；路线图把「评估是否把 FIR 设为默认边模式」列为 M2 后续项。现在 FIR 路径、PDC 联动与系数表预算都已就绪，可以基于实测数据做决定。
+在本 ADR 提出时，`yue-graph` 的异速率边默认走 `ZeroOrderHold`（`compile_exec` / `Executor::prepare`，保留 M2 早期行为），`PolyphaseFir` 只能显式启用。ZOH 零延迟、实现简单，但没有抗混叠滤波；路线图把「评估是否把 FIR 设为默认边模式」列为 M2 后续项。现在 FIR 路径、PDC 联动与系数表预算都已就绪，可以基于实测数据做决定。
 
 ## 选项
 
@@ -17,15 +18,15 @@
 
 ## 决定
 
-建议选 **2**：下一次 minor（0.2）把 `compile_exec` / `Executor::prepare` 的默认边模式切到 `PolyphaseFir`，`ZeroOrderHold` 保留为显式模式；CHANGELOG 明示输出与延迟变化，现有默认 ZOH 的多速率测试改为显式 `ZeroOrderHold` 或更新预期。
+选 **2**（已执行）：`compile_exec` / `Executor::prepare` 的默认边模式切到 `PolyphaseFir`，`ZeroOrderHold` 保留为显式模式；CHANGELOG 明示输出与延迟变化，现有默认 ZOH 的多速率测试改为显式 `ZeroOrderHold`。
 
-本 ADR 状态为 `proposed`：上述数据与建议已写入 `docs/results/RESAMPLE-EDGE-EVAL.md`，本次改动**不**改变默认行为，待维护者确认后按「决定」执行。
+维护者确认后于 2027-01-01 执行：`compile_exec` / `Executor::prepare` 默认改为 `PolyphaseFir`，新增 `default_edge_mode_is_polyphase_fir_and_zoh_stays_explicit` 回归测试锁定默认模式与显式 ZOH 的编译结果/延迟差异；同速率图两种模式仍逐样本一致。
 
 ## 后果
 
 - 正面：默认行为对异速率边不再产生满幅镜像/混叠；同速率图零影响；延迟由已有的 PDC/`total_latency_base` 机制上报。
 - 负面：异速率边输出值与 `total_latency_base` 相对旧默认改变；每条异速率边多出系数表/历史内存与约 2.4 倍回调计算量（本机 64 帧块 p99 14.8 µs）；`2/1`、`1/2` 默认抽头没有精确连续频带证书，只有点频测量。
-- 需要同步修改的文档/测试/证明：`docs/specs/GRAPH.md`（默认模式说明）、`docs/specs/RESAMPLE.md`、`README.md` 与 `CHANGELOG.md`、`exec.rs`/`graph_executor.rs` 中依赖默认 ZOH 的用例；Lean 定理边界不变（不涉及模式语义的整数模型）。
+- 已同步修改的文档/测试：`docs/specs/GRAPH.md`（默认模式说明）、`docs/specs/RESAMPLE.md`、`docs/positioning/SCOPE.md`、`docs/results/NEGATIVE.md`、`docs/results/RESAMPLE-EDGE-EVAL.md`、`README.md`、`CHANGELOG.md`，以及 `exec.rs` 中依赖默认 ZOH 的多速率用例（改为显式 `ZeroOrderHold`）；Lean 定理边界不变（不涉及模式语义的整数模型）。
 
 ## 兼容性
 

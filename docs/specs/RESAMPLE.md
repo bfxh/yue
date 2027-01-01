@@ -1,6 +1,6 @@
 # `yue-resample` 规范（多相 FIR 有理速率重采样）
 
-状态：独立 crate 已实现，并已通过 `ResampleMode::PolyphaseFir` 接入 `yue-graph::Executor` 的异速率边重采样与 PDC（默认 `ZeroOrderHold` 保留向后兼容）。图侧语义见 `docs/specs/GRAPH.md`。
+状态：独立 crate 已实现，并已通过 `ResampleMode::PolyphaseFir` 接入 `yue-graph::Executor` 的异速率边重采样与 PDC（自 2027-01-01 起为图执行器默认边模式；`ZeroOrderHold` 保留为显式兼容选项）。图侧语义见 `docs/specs/GRAPH.md`。
 
 ## 1. 比例与时间轴
 
@@ -206,7 +206,7 @@
    编译期使用 `plan_default` 不分配系数表，`prepare_with_resampling` 在构造前用
    `default_work_samples` 记账，超限返回 `ExecError::ResourceLimit`。
 
-未改变默认 `compile_exec` / `Executor::prepare` 的零阶保持输出。
+`compile_exec` / `Executor::prepare` 默认使用 `PolyphaseFir`（ADR-0003）；`ZeroOrderHold` 仍可显式选择。
 
 ## 8. 运行时证书接口
 

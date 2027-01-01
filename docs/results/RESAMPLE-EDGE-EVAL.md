@@ -1,8 +1,8 @@
 # FIR 默认边模式评估
 
-评估问题：**是否把 `yue-graph` 异速率边的默认重采样模式从 `ZeroOrderHold`（ZOH）改为 `PolyphaseFir`（FIR）？** 对应路线图 M2 后续项与 [`ADR-0003`](../governance/adr/0003-edge-resample-default-mode.md)（状态 `proposed`，待维护者裁决）。
+评估问题：**是否把 `yue-graph` 异速率边的默认重采样模式从 `ZeroOrderHold`（ZOH）改为 `PolyphaseFir`（FIR）？** 对应路线图 M2 后续项与 [`ADR-0003`](../governance/adr/0003-edge-resample-default-mode.md)（状态 `accepted`，自 2027-01-01 起执行）。
 
-**建议**：在下一次 minor 版本把 `compile_exec` / `Executor::prepare` 的默认边模式切换为 `PolyphaseFir`，把 `ZeroOrderHold` 保留为显式选项（`compile_exec_with_resampling(..., ZeroOrderHold)` / `Executor::prepare_with_resampling(..., ZeroOrderHold)`）。本报告不改变当前默认行为。
+**结论**：已按建议执行——`compile_exec` / `Executor::prepare` 的默认边模式切换为 `PolyphaseFir`，`ZeroOrderHold` 保留为显式选项（`compile_exec_with_resampling(..., ZeroOrderHold)` / `Executor::prepare_with_resampling(..., ZeroOrderHold)`）。以下数据为决策依据。
 
 ## 可复现实验
 
@@ -44,7 +44,7 @@ FIR 延迟由执行器 `total_latency_base` 与边 PDC 补齐统一上报、参�
 
 - 异速率边的输出值会改变（抗混叠后的结果），`total_latency_base` 增加上表数值；同速率图不受影响。
 - 0.x 期间 Rust API 可变，但按 `GOVERNANCE.md` 需要 CHANGELOG 明示与一段弃用/并行期；`ResampleMode::ZeroOrderHold` 继续保留为显式选择。
-- 现有默认 ZOH 的精确输出测试（`exec.rs` 与 `graph_executor.rs` 中未显式指定模式的多速率用例）需要改为显式 `ZeroOrderHold` 或更新预期。
+- 依赖默认 ZOH 精确输出的多速率用例已改为显式 `ZeroOrderHold`；新增默认模式回归测试锁定默认值与显式 ZOH 的差异。`graph_executor.rs` 的多速率用例原本即显式传模式，无需改动。
 
 ## 未评估 / 边界
 

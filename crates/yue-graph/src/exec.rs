@@ -3,9 +3,9 @@
 //! 约定：
 //! - 每个节点的 `rate` 是相对图基准采样率的比例 `num/den`（采样数/基准样本）。
 //! - 节点的 `latency` 以**该节点自身采样率**的样本数计；执行器用延迟线真实延迟输出。
-//! - 边重采样由 [`ResampleMode`] 选择：默认的 [`ResampleMode::ZeroOrderHold`] 为确定性
-//!   零阶保持（无额外群延迟、历史行为）；[`ResampleMode::PolyphaseFir`] 使用
-//!   `yue-resample` 的流式多相 FIR，并把因果前瞻 `half_len` 换算到目的节点域计入 PDC。
+//! - 边重采样由 [`ResampleMode`] 选择：默认的 [`ResampleMode::PolyphaseFir`] 使用
+//!   `yue-resample` 的流式多相 FIR，并把因果前瞻 `half_len` 换算到目的节点域计入 PDC；
+//!   [`ResampleMode::ZeroOrderHold`] 为显式可选的确定性零阶保持（无额外群延迟）。
 //! - PDC：同一节点的输入先换算到目标节点采样域（向上取整），取最大值，短路径用
 //!   整数延迟补到该最大值。
 //! - 所有工作缓冲区在 [`Executor::prepare`] / [`Executor::prepare_with_resampling`] 中一次分配；
@@ -119,10 +119,10 @@ fn gcd64(mut a: u64, mut b: u64) -> u64 {
 /// 图边的重采样模式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResampleMode {
-    /// 确定性零阶保持：无额外延迟，保持 M2 早期行为。
+    /// 确定性零阶保持：无额外延迟（显式选择；M2 早期默认行为）。
     ZeroOrderHold,
-    /// 流式多相 FIR 重采样：`yue-resample` 的窗函数 sinc，因果前瞻 `half_len`
-    /// 个源样本计入边延迟与 PDC；同速率边不插入重采样器。
+    /// 流式多相 FIR 重采样（默认）：`yue-resample` 的窗函数 sinc，因果前瞻
+    /// `half_len` 个源样本计入边延迟与 PDC；同速率边不插入重采样器。
     PolyphaseFir,
 }
 
@@ -826,13 +826,13 @@ fn fir_edge_plan(src: Rate, dst: Rate) -> Result<Option<FirEdgePlan>, ResampleEr
     }))
 }
 
-/// 编译多速率执行图：校验、拓扑排序、延迟传播与 PDC 补齐（零阶保持边）。
+/// 编译多速率执行图：校验、拓扑排序、延迟传播与 PDC 补齐（默认多相 FIR 边）。
 ///
 /// # Errors
 ///
 /// 空图、环、非法输入/速率/算子、扇入超限或延迟换算溢出时返回 [`ExecError`]。
 pub fn compile_exec(nodes: &[ExecNode], master: usize) -> Result<ExecCompiled, ExecError> {
-    compile_exec_with_resampling(nodes, master, ResampleMode::ZeroOrderHold)
+    compile_exec_with_resampling(nodes, master, ResampleMode::PolyphaseFir)
 }
 
 /// 按指定边重采样模式编译多速率执行图。
@@ -1445,7 +1445,7 @@ impl Executor {
         master: usize,
         max_base_block: usize,
     ) -> Result<Self, ExecError> {
-        Self::prepare_with_resampling(nodes, master, max_base_block, ResampleMode::ZeroOrderHold)
+        Self::prepare_with_resampling(nodes, master, max_base_block, ResampleMode::PolyphaseFir)
     }
 
     /// 按指定边重采样模式编译图并预分配所有工作缓冲区。
@@ -2088,7 +2088,7 @@ mod tests {
             ExecNode::source("double", Rate::new(2, 1).unwrap()).with_latency(1),
             ExecNode::mix("mix", base(), vec![0, 1]),
         ];
-        let c = compile_exec(&nodes, 2).unwrap();
+        let c = compile_exec_with_resampling(&nodes, 2, ResampleMode::ZeroOrderHold).unwrap();
         assert_eq!(c.arrival, vec![0, 1, 1]);
         assert_eq!(c.pad[2], vec![1, 0]);
         assert_eq!(c.total_latency_base, 1);
@@ -2168,7 +2168,8 @@ mod tests {
             ExecNode::source("s", Rate::new(1, 2).unwrap()),
             ExecNode::gain("g", base(), 0, ONE),
         ];
-        let mut ex = Executor::prepare(&nodes, 1, 1).unwrap();
+        let mut ex =
+            Executor::prepare_with_resampling(&nodes, 1, 1, ResampleMode::ZeroOrderHold).unwrap();
         let s = [10, 20, 30, 40];
         let mut got = Vec::new();
         let mut out = vec![0; ex.max_output_block()];
@@ -2186,7 +2187,8 @@ mod tests {
             ExecNode::source("s", base()),
             ExecNode::gain("g", Rate::new(1, 2).unwrap(), 0, ONE),
         ];
-        let mut ex = Executor::prepare(&nodes, 1, 1).unwrap();
+        let mut ex =
+            Executor::prepare_with_resampling(&nodes, 1, 1, ResampleMode::ZeroOrderHold).unwrap();
         let s = [10, 20, 30, 40, 50, 60];
         let mut got = Vec::new();
         let mut out = vec![0; ex.max_output_block()];
@@ -2235,7 +2237,8 @@ mod tests {
             ExecNode::source("s1", Rate::new(2, 1).unwrap()).with_latency(1),
             ExecNode::mix("mix", base(), vec![0, 1]),
         ];
-        let mut ex = Executor::prepare(&nodes, 2, 4).unwrap();
+        let mut ex =
+            Executor::prepare_with_resampling(&nodes, 2, 4, ResampleMode::ZeroOrderHold).unwrap();
         assert_eq!(ex.compiled().pad[2], vec![1, 0]);
         let s0 = [100, 200, 300, 400];
         let s1: Vec<i32> = (1..=16).collect();
@@ -2398,7 +2401,7 @@ mod tests {
             ExecNode::source("double", Rate::new(2, 1).unwrap()).with_latency(1),
             ExecNode::mix("mix", base(), vec![0, 1]),
         ];
-        let zoh = compile_exec(&nodes, 2).unwrap();
+        let zoh = compile_exec_with_resampling(&nodes, 2, ResampleMode::ZeroOrderHold).unwrap();
         assert_eq!(zoh.arrival, vec![0, 1, 1]);
         assert_eq!(zoh.pad[2], vec![1, 0]);
         assert_eq!(zoh.total_latency_base, 1);
@@ -2409,6 +2412,36 @@ mod tests {
         assert_eq!(fir.arrival, vec![0, 1, 32]);
         assert_eq!(fir.pad[2], vec![0, 15]);
         assert_eq!(fir.total_latency_base, 32);
+    }
+
+    #[test]
+    fn default_edge_mode_is_polyphase_fir_and_zoh_stays_explicit() {
+        let nodes = vec![
+            ExecNode::source("half", Rate::new(1, 2).unwrap()),
+            ExecNode::source("double", Rate::new(2, 1).unwrap()).with_latency(1),
+            ExecNode::mix("mix", base(), vec![0, 1]),
+        ];
+        let default = compile_exec(&nodes, 2).unwrap();
+        let fir = compile_exec_with_resampling(&nodes, 2, ResampleMode::PolyphaseFir).unwrap();
+        assert_eq!(default, fir);
+        assert_eq!(default.total_latency_base, 32);
+
+        let ex = Executor::prepare(&nodes, 2, 4).unwrap();
+        assert_eq!(ex.resample_mode(), ResampleMode::PolyphaseFir);
+        let zoh =
+            Executor::prepare_with_resampling(&nodes, 2, 4, ResampleMode::ZeroOrderHold).unwrap();
+        assert_eq!(zoh.resample_mode(), ResampleMode::ZeroOrderHold);
+        assert_eq!(zoh.compiled().total_latency_base, 1);
+
+        // 同速率图两种模式编译结果完全一致（无重采样器）。
+        let same = vec![
+            ExecNode::source("s", base()),
+            ExecNode::gain("g", base(), 0, ONE / 2),
+        ];
+        assert_eq!(
+            compile_exec(&same, 1).unwrap(),
+            compile_exec_with_resampling(&same, 1, ResampleMode::ZeroOrderHold).unwrap()
+        );
     }
 
     #[test]
@@ -2559,8 +2592,9 @@ mod tests {
                 error: ResampleError::RatioTooLarge { up: 4097, down: 1 },
             }
         );
-        // 零阶保持不构造 FIR，仍可编译。
-        assert!(compile_exec(&nodes, 1).is_ok());
+        // 零阶保持不构造 FIR，仍可编译；默认（多相 FIR）应拒绝该比例。
+        assert!(compile_exec(&nodes, 1).is_err());
+        assert!(compile_exec_with_resampling(&nodes, 1, ResampleMode::ZeroOrderHold).is_ok());
     }
 
     #[test]

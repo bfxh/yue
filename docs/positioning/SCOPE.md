@@ -16,7 +16,7 @@
 - 固定帧长帧编码**接口**（`FrameEncoder` / `FrameDecoder`）、Opus 类采样率/帧时长配置与未压缩 PCM16 参考帧容器（不实现 Opus 位流或有损压缩）。
 - 有损编码后端**适配层**（`LossyBackend`、`YLA1` 容器、`lossy_wire` 字节层纯函数校验）与内置 IMA ADPCM 4-bit 整数后端；`external-backend` feature 只提供外部工厂接入骨架，外部 Opus 适配器可接入接口，但本仓库不包含 Opus 位流实现。
 - 混音图编译、拓扑序、延迟传播、PDC。
-- 多速率采样域与零分配块执行器；`yue-resample` 多相 FIR 有理速率重采样器，并已通过 `ResampleMode::PolyphaseFir` 接入图执行器异速率边与 PDC（默认 `ZeroOrderHold` 保留兼容）。
+- 多速率采样域与零分配块执行器；`yue-resample` 多相 FIR 有理速率重采样器，并已通过 `ResampleMode::PolyphaseFir` 接入图执行器异速率边与 PDC（默认 `PolyphaseFir`，`ZeroOrderHold` 保留为显式兼容选项）。
 - 总线求和、语音池、虚拟化、抢占。
 - 事件状态机与三值诊断、原因码。
 - 内容寻址清单、SHA-256、HMAC-SHA256 清单签名、去重率、本地内容寻址存储（Local CAS）、远端对象存储抽象（`ObjectBackend`）与带 SHA-256 校验的推拉/清单同步、纯 std HTTP/1.1 后端（明文，TLS 由外部代理）。
