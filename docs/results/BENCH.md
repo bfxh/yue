@@ -33,3 +33,19 @@
 本机一次参考结果（Linux 云主机，release，`rustc 1.101.0`）：`PolyphaseFir` 模式 `p50 ≈ 7.8 µs`、`p90 ≈ 9.7 µs`、`p99 ≈ 14.8 µs`、`max ≈ 50 µs`、`deadline_misses = 0`、`compute_ms ≈ 310 ms`（约 0.62% 的 50 秒音频时间）；同一张图 `--zoh` 模式 `p50 ≈ 3.3 µs`、`p90 ≈ 3.3 µs`、`p99 ≈ 5.5 µs`、`max ≈ 62 µs`、`deadline_misses = 0`、`compute_ms ≈ 127 ms`。两种模式都远低于 1.333 ms 块截止期；计时受机器负载影响，仅用于发现数量级退化，不作为硬性实时性能承诺。
 
 **边界**：这是软件节拍基准——连续调用 `process_block` 并与块周期比较，不接真实音频设备，不设实时线程优先级，不含声卡/驱动/操作系统唤醒延迟，也不统计堆分配次数（`unsafe` 被仓库硬规则禁止；零堆分配由接口契约与实现约束，见 `docs/specs/GRAPH.md`）。CI 的 `bench` 任务运行它并用 `scripts/check_callback_bench.py` 检查字段完整性、百分位单调性与宽松上限，同时上传 `callback-bench.json` 制品。
+
+## 严格连续证书生成耗时
+
+`cert.rs` 在 2027-01-01 做了三处不改变语义的优化：自相关与能量改用 `i128`（输入上界保证不溢出）、
+`PreparedPower` 缓存每个相位的长除/递推结果以复用纹波/斜率/阻带重试、`mul_i64` 与 `sweep` 避免
+逐项构造临时 `BigInt` 向量。本机（Linux 云主机，单线程）一次参考：
+
+| 命令（`yue design ...`） | debug | release |
+| --- | --- | --- |
+| `--up 1 --down 2 --pass 0.18 --ripple 0.001 --complex 0.02 --stop 0.35 --stop-gain 0.001 --grid 65 --min-half-len` | ~0.10 s | ~0.014 s |
+| `--up 147 --down 160 --pass 0.3 --ripple 0.001 --complex 0.02 --stop 0.4 --stop-gain 0.01 --half-len 32 --require-verified` | ~2.16 s | ~0.39 s |
+| `--up 48000 --down 44100 --pass 0.4 --ripple 0.001 --complex 0.02 --stop 0.45 --stop-gain 0.001 --require-verified` | ~17.2 s | ~2.4 s |
+
+优化前同一台机器上 147/160 `half_len=32` 用例 debug 约 7.2 s、48000/44100 严格设计 debug 约 98 s；
+后两项为严格模式遍历标准档位的失败路径（仍完成各档候选证书生成）。计时受机器负载影响，仅用于发现
+数量级退化，不作为硬性性能承诺；多相严格证书生成仍为离线设计期开销，不进入音频热路径。

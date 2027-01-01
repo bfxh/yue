@@ -82,6 +82,8 @@ cargo run -p yue-cli -- design --up 1 --down 2 --pass 0.18 --ripple 0.001 --comp
 cargo run -p yue-cli -- design --up 1 --down 2 --pass 0.18 --ripple 0.001 --complex 0.02 --stop 0.35 --stop-gain 0.001 --half-len 32 --require-verified
 # --suggest-verified 输出各候选证书可证明的最紧容差（可直接填回 --ripple/--complex/--stop-gain）
 cargo run -p yue-cli -- design --up 1 --down 2 --pass 0.18 --ripple 1e-9 --complex 1e-9 --stop 0.35 --stop-gain 1e-9 --suggest-verified
+# --min-half-len 在 1..=128 中逐个验证并返回最小可行自定义抽头数
+cargo run -p yue-cli -- design --up 1 --down 2 --pass 0.18 --ripple 0.001 --complex 0.02 --stop 0.35 --stop-gain 0.001 --grid 65 --min-half-len
 cargo run -p yue-cli -- info /tmp/tone.wav
 cargo run -p yue-cli -- hash /tmp/tone.wav
 cargo run -p yue-cli -- doctor
@@ -118,7 +120,7 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 
 ## 形式化证明
 
-`proofs/` 当前 43 个模块、931 个定理，全部 `lake build` 通过，无 `sorry`、无自定义 `axiom`：
+`proofs/` 当前 44 个模块、951 个定理，全部 `lake build` 通过，无 `sorry`、无自定义 `axiom`：
 
 - `Yue.Basic`：`absLe` 抽象、两路/三路求和的界、削波边界与幂等。
 - `Yue.Fixed`：Q1.30 饱和加的满幅边界（`satAdd_eq_one_of_ge`/`satAdd_eq_neg_one_of_le`/`satAdd_max_max`/`satAdd_min_min`/`satAdd_min_max`）、值域内零元与削波恒等、非结合性见证（`(ONE+ONE)+(-ONE)=0 ≠ ONE=ONE+(ONE+(-ONE))`），以及 `gainQ` 增益模型的值域、零增益与单位增益（不覆盖 `i32`/`i64` 溢出、`f32` 转换或 Rust 精化）。
@@ -149,6 +151,7 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 - `Yue.GraphFir`：`Op::Fir` 节点的整数流式滤波模型（16 条）——点积在合法 257 抽头 Q31 输入下不溢出 `i128`、加四舍五入偏移不溢出、输出落在 `[-ONE, ONE]`/`i32` 范围、历史长度与输出个数保持、任意输出有界、单抽头 `[ONE]` 恒等、直流不动点与逐块拼接（`graphFirRun_append`）；不覆盖 Rust 环形缓冲下标实现或抽头频响。
 - `Yue.GraphBiquad`：`Op::Biquad` 节点的整数流式模型（27 条）——系数在 `[-2·ONE, 2·ONE]`、状态与样本在 `[-ONE, ONE]` 时三处 Q60 累加器绝对值分别不超过 `3/5/4·ONE^2`，加 `HALF` 后仍在 `i64`/`i128` 范围；输出与每步状态因削波恒在 `[-ONE, ONE]`/`i32` 范围（对任意系数与初态成立）；处理任意输入流后输出个数等于输入个数、输出全部有界、合法初态下最终状态有界；单位系数 `(ONE,0,0,0,0)` 从零状态恒等直通，仅 `b0` 非零时首样本等价于 Q1.30 增益，任意系数下零输入保持静音，逐块处理可拼接（`biquadRun_append`）；不覆盖系数极点稳定性/频响、Rust 逐位精化或图级 PDC 传播（后者见 `Yue.Graph`/`Yue.GraphTopo`）。
 - `Yue.Resample`：多相重采样相位 `(n*down) mod up` 与整数中心 `(n*down)/up` 的分解、周期、单调性，总输出数 `ceil(len*up/down)` 的零值/单调/`down=1` 特例，以及 `ceil` 次可加性与 `outCount_latency_gap`（FIR 边延迟取整的输出充足性）。
+- `Yue.CertSuggest`：证书建议容差的二进向上取整模型（20 条）——`upDiv` 向上整除、`dyadicCeil` 在 `1/2^exp` 网格上的覆盖与最小性、零/整数/单调性、`1/3→2/4` 等具体计算，以及纹波/复误差/阻带建议的覆盖与最小性；不建模 IEEE-754 位级舍入或 Rust 逐位精化。
 - `Yue.CertCover`：严格连续证书的频带量化与规格覆盖整数模型（23 条）——`gridCeil` 向上、`gridFloor` 向下量化到 `1/4096` 网格的上下界与最小/最大性、半采样率端点界、单调性、与 Rust 示例一致的 `369/4096`/`738/4096`/`1433/4096` 计算，以及 `ratLe` 精确交叉相乘比较、`CertBoundsModel.covers` 五项检查分解与弱化传递；不建模浮点转网格位模式、整表证书谓词或 Rust 逐位精化。
 - `Yue.ResampleFir`：多相 FIR 数值界与调度模型（21 条）——点积绝对值界（长度 × `ONE.natAbs` × `2^31`）、257 抽头上界、累加与四舍五入偏移不溢出 `i128`、削波输出落在 `[-ONE, ONE]` 与 `i32` 范围、归一化相位对常值输入恒等，以及 `readyCount` 与 `centerAvailable` 等价、`readyCount` 单调与 flush 后达到 `outCount`、分块输出可加且不破坏状态（不覆盖浮点窗系数频响或 Rust 环形缓冲逐位精化）。
 - `Yue.Voice`：语音池容量上限、严格更低优先级抢占与 `(priority, id)` 最小 victim、虚拟化时无低优先级可抢占、被抢占者变为停止、`stop`/`revive` 状态机语义（停止后不可复活、仅虚拟语音可复活、池满或非虚拟目标不复活、复活保持优先级与帧位置）、id 唯一且旧 id 严格小于 `next_id`，`start`/`stop`/`revive` 同时保持容量、id 唯一与 id 新鲜三个不变量，以及 `active_ids_into` 的纯函数写入模型（容量不足返回 `activeCount` 错误；容量足够时写入数等于活跃数、只改写前缀为按存储顺序的活跃 id、长度与尾部不变）（不覆盖 `Vec`/整数溢出、`next_id` 32 位回绕、原地可变切片写入与 Rust 实现精化）。
@@ -172,7 +175,7 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 
 - [x] 17 个 crate，415 个 `#[test]`（全仓 416 passed；25 个集成/一致性测试文件与 26 个 CLI 端到端用例；`--all-features` 编译 `external-backend` 测试）
 - [x] 除 `yue-abi` 仅放行 C 导出 `no_mangle` 属性（`deny(unsafe_code)`，无 unsafe 块/函数）外，全仓 `forbid(unsafe_code)`；`missing_docs`、workspace 统一 lint
-- [x] Lean 4 证明工程可编译，931 个定理（新增 `CertCover` 严格连续证书频带量化与规格覆盖模型（23 条）、`Square` 平方模型 `Yue.GraphSquare`、`Min`/`Max` 选择模型 `Yue.GraphMinMax`、`Const` 常量源模型 `Yue.GraphConst`、`Bias` 节点整数模型 `Yue.GraphBias`、`Abs` 节点整数模型 `Yue.GraphAbs`、`Clamp` 节点整数模型 `Yue.GraphClamp`、`DcBlock` 节点整数流式模型 `Yue.GraphDcBlock`、`Slew` 节点整数流式模型 `Yue.GraphSlew`、`Mul` 节点整数配对模型 `Yue.GraphMul`、`OnePole` 节点整数流式模型 `Yue.GraphOnePole`、`Biquad` 节点整数流式模型 `Yue.GraphBiquad`、`Fir` 节点整数流式模型 `Yue.GraphFir`、IMA 数值安全 `Yue.AdpcmState`、图拓扑/最长延迟 `Yue.GraphTopo`、多相 FIR 数值界与调度 `Yue.ResampleFir`、显式 IEEE CRC32 模型 `Yue.Crc32`、帧解码/编码/conceal 状态机无副作用 `Yue.FrameState`、`FrameConfig::validate` 边界 `Yue.FrameConfig`、任意 `beat`/`tick` 时间模型 `Yue.Time`，以及 YLA1 有损解码错误优先级 `Yue.LossyDecode`、YFR1 帧容器校验 `Yue.FrameWire`、C1 ABI 解码优先级 `Yue.AbiDecode`、HTTP 响应头 `Yue.Http`、C ABI 错误码 `Yue.Abi`、Voice 淘汰顺序/id 回绕、mix 长度上限、PHYS 行/事件上限模型）
+- [x] Lean 4 证明工程可编译，951 个定理（新增 `CertSuggest` 证书建议容差二进向上取整模型（20 条）、`CertCover` 严格连续证书频带量化与规格覆盖模型（23 条）、`Square` 平方模型 `Yue.GraphSquare`、`Min`/`Max` 选择模型 `Yue.GraphMinMax`、`Const` 常量源模型 `Yue.GraphConst`、`Bias` 节点整数模型 `Yue.GraphBias`、`Abs` 节点整数模型 `Yue.GraphAbs`、`Clamp` 节点整数模型 `Yue.GraphClamp`、`DcBlock` 节点整数流式模型 `Yue.GraphDcBlock`、`Slew` 节点整数流式模型 `Yue.GraphSlew`、`Mul` 节点整数配对模型 `Yue.GraphMul`、`OnePole` 节点整数流式模型 `Yue.GraphOnePole`、`Biquad` 节点整数流式模型 `Yue.GraphBiquad`、`Fir` 节点整数流式模型 `Yue.GraphFir`、IMA 数值安全 `Yue.AdpcmState`、图拓扑/最长延迟 `Yue.GraphTopo`、多相 FIR 数值界与调度 `Yue.ResampleFir`、显式 IEEE CRC32 模型 `Yue.Crc32`、帧解码/编码/conceal 状态机无副作用 `Yue.FrameState`、`FrameConfig::validate` 边界 `Yue.FrameConfig`、任意 `beat`/`tick` 时间模型 `Yue.Time`，以及 YLA1 有损解码错误优先级 `Yue.LossyDecode`、YFR1 帧容器校验 `Yue.FrameWire`、C1 ABI 解码优先级 `Yue.AbiDecode`、HTTP 响应头 `Yue.Http`、C ABI 错误码 `Yue.Abi`、Voice 淘汰顺序/id 回绕、mix 长度上限、PHYS 行/事件上限模型）
 - [x] `yue-bank` 本地 CAS：内容寻址对象布局、原子写入、读回校验、清单核对、`yue store` 命令
 - [x] `yue-bank` 清单签名：流式 SHA-256、HMAC-SHA256（RFC 4231 向量）、分离式 `ManifestSignature` 与 `yue sign` / `verify-signature` 命令（规范见 `docs/specs/AUTH.md`）
 - [x] `yue-bank` 远端对象存储：`ObjectBackend` 传输抽象、`RemoteStore` 带 SHA-256 校验的推拉/清单同步、纯 std HTTP/1.1 `HttpRemote`（Bearer 令牌、超时与响应体上限、损坏字节拒绝落盘）与 `yue remote push|pull|check` 命令（规范见 `docs/specs/REMOTE.md`）

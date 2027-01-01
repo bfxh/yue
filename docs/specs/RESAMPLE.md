@@ -256,7 +256,7 @@
   `DesignChoice`（含质量档位、数值审计、工作集样本数与 `continuous_certificate`）；四档都不满足返回
   `DesignError::NoDesign`。这属于当前窗函数 sinc 设计族内的**自动档位选择**，不是任意滤波器综合器；
   采样网格上的数值满足仍不等于连续频带的数学证明，最终是否 `verified` 以连续证书是否成功为准。
-- CLI：`yue design --up N --down N --pass CYC --ripple R [--complex R] [--stop CYC --stop-gain G] [--grid N] [--half-len N] [--require-verified] [--explain-verified] [--suggest-verified]`
+- CLI：`yue design --up N --down N --pass CYC --ripple R [--complex R] [--stop CYC --stop-gain G] [--grid N] [--half-len N | --min-half-len] [--require-verified] [--explain-verified] [--suggest-verified]`
   （`--grid` 默认 128，范围 `2..=4096`；`--stop`/`--stop-gain` 必须成对；严格拒绝未知/重复/非有限参数）。
   输出 `up/down/quality/half_len/taps/work/pass_ripple/pass_complex/stop_gain/stop_db/certificate/status`；
   无阻带时 `stop_gain=none stop_db=none`。`status=verified` 时追加 `verified: continuous ...` 行，
@@ -269,7 +269,10 @@
   区分“没有生成证书”与“证书存在但某一项界/频带不满足请求”。`--half-len N`（`1..=128`）绕过标准四档
   搜索，用 `Resampler::with_half_len` 构造单个自定义实例并经 `Resampler::verify_spec` 做同一套完整请求
   严格检查（诊断行 `quality=custom`、`attempts=1`、`work` 取该实例的 `work_samples()`）；默认若证书不满足
-  请求则输出 `status=audited` 并说明证书未达请求，`--require-verified` 失败，参数非法报错。`--suggest-verified` 在标准错误输出每个候选证书可证明的最紧容差建议
+  请求则输出 `status=audited` 并说明证书未达请求，`--require-verified` 失败（`DesignError::NoCertifiedCustomDesign`），
+  参数非法报错。`--min-half-len` 与 `--half-len` 互斥，逐个扫描 `half_len=1..=128` 并输出首个严格通过的
+  最小自定义抽头数（`DesignSpec::min_verified_half_len()`）；无任何抽头通过时返回
+  `DesignError::NoCertifiedCustomDesign`。`--suggest-verified` 在标准错误输出每个候选证书可证明的最紧容差建议
   （`suggest quality=... half_len=... pass=... ripple=... complex=... [stop=... stop_gain=...]`，
   无证书时 `certificate=none`）；容差由证书有理界向上取整为最小 `f64`（`Rational::upper_f64`），
   因此原频带加上建议容差可直接严格通过；与 `--require-verified` 同用时先打印建议再失败。
@@ -305,7 +308,11 @@
   `Resampler::work_samples()` 返回系数表+环形历史缓冲占用的 `i32` 样本数。
   `ContinuousCertificate::suggested_tolerances()` 返回 `SuggestedTolerances`（`max_passband_ripple`、
   `max_passband_complex_error`、`max_stopband_gain`，各自由 `Rational::upper_f64` 向上取整为可精确
-  通过比较的最小 `f64`）。`Rational` 与 `f64` 的比较按 IEEE-754
+  通过比较的最小 `f64`）。`DesignSpec::min_verified_half_len()` 返回 `CustomDesignChoice
+  { half_len, audit, work_samples, continuous_certificate }`，逐个构造 `1..=MAX_HALF_LEN` 实例调用
+  `verify_spec`，返回首个通过者（全局最小，无单调性假设）。证书生成使用 `i128` 自相关/能量快速路径、
+  跨重试的 `PreparedPower` 缓存以及直接小肢乘法与融合 `sweep`；结果语义由 1/2、160/147 等严格证书回归
+  测试锁定。`Rational` 与 `f64` 的比较按 IEEE-754
   二进制值展开，不引入浮点舍入。频带量化方向与交叉相乘规格覆盖另由主证明工程
   `proofs/Yue/CertCover.lean`（23 条，`Yue.CertCover`）建模：`gridCeil`/`gridFloor`
   的上下界、最小/最大性、半采样率端点与单调性，以及 `covers` 五项检查的分解与弱化传递。

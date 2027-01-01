@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **43 个模块、931 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **44 个模块、951 个定理**。
 
 ## 逐条清单
 
@@ -604,6 +604,24 @@ x >  ONE →  ONE
 | `passCovered_weaken` / `stopbandAmpOk_weaken` | 覆盖/幅度检查可经有理传递性向更弱请求（更低通带或更宽容差）弱化 |
 
 该模块只建模频带量化方向与精确有理比较；不建模 Rust 浮点输入转网格时的位模式、`u32` 溢出、整表整数证书谓词（后者见独立研究工程）。证书生成器仍为 Rust 实现，Rust 到 Lean 的逐位精化未形式化。
+
+### `Yue/CertSuggest.lean`（20 条）
+
+模型：固定二进网格 `1/2^exp` 上的向上取整。`upDiv a b = (a + (b - 1)) / b`（`b > 0`），`dyadicCeil num den exp = upDiv (num * 2^exp) den`，`dyadicCovers num den exp k : Prop := num * 2^exp ≤ k * den` 对应 `Rational::upper_f64` / `SuggestedTolerances` 的数学核心；`BoundModel`、`SuggestBounds`、`SuggestedDyadic` 建模纹波/复误差/可选阻带界与建议结果。
+
+| 定理 | 内容 |
+| --- | --- |
+| `upDiv_mul_ge` / `upDiv_minimal` | 向上整除的覆盖下界 `a ≤ upDiv a b * b` 与最小性（`b > 0`） |
+| `dyadicCeil_mul_ge` / `dyadicCeil_covers` | `den > 0` 时二进向上取整覆盖原有理界（交叉相乘形式） |
+| `dyadicCeil_minimal` / `dyadicCeil_self_covers` | 任何覆盖同一有理界的网格分子不小于 `dyadicCeil`；取它本身时满足覆盖谓词 |
+| `dyadicCeil_zero` / `dyadicCeil_den_one` / `dyadicCeil_exp_zero` | 零界取整为 0；分母 1 无舍入；`exp=0` 退化为整数向上取整 |
+| `dyadicCeil_mono_num` | 分子单调不降（分母为正） |
+| `dyadicCeil_example_third` / `_half` / `_zero` / `_third_eight` | 具体计算：`1/3 → 2/4`、`1/2 → 2/4`、`0/5 → 0/8`、`1/3 → 3/8` |
+| `suggest_ripple_covers` / `suggest_complex_covers` / `suggest_stop_covers` | 建议容差的纹波、复误差与阻带项分别覆盖原证书界（阻带为存在性形式） |
+| `suggest_all_cover` / `suggest_ripple_minimal` | 三项合并覆盖谓词；纹波建议分子最小性 |
+| `suggest_exists_and_sound` | 正分母证书界总能得到覆盖且最小的二进建议存在性汇总 |
+
+该模块只建模固定二进分数网格上的向上取整与最小性；不建模 IEEE-754 浮点解析/舍入到最近偶、次正规数、`f64::next_up` 位级实现或 Rust 逐位精化（见 README 未证列表）。
 
 ### 独立研究：多相 FIR 解析界（不计入主工程条数）
 
@@ -1233,7 +1251,7 @@ x >  ONE →  ONE
 | `Voice.activeCount` / `pickVictim` / `start` / `stop` / `revive` / `dropFirstState` / `dropOldestRetained` / `activeIds` / `writeActiveAux` / `activeIdsInto`（`Nat`、`List Voice`、`List Nat`） | `yue_voice::Pool::{start, stop, revive, evict_oldest_retained, active_ids, active_ids_into}`（`u32`/`u8`/`u64`、`Vec`、`&mut [u32]`） | 只建模容量上限、严格更低优先级抢占、最小键 victim、虚拟化、`stop`/`revive` 状态机语义、id 唯一/新鲜不变量、淘汰保留语音时的 `Stopped` 优先于 `Virtual` 顺序模型，以及 `active_ids_into` 的纯函数前缀写入/尾部保持/容量不足错误语义；未建模 `Vec` 分配/容量、整数宽度与 `next_id` 回绕、原地可变切片/别名、panic 边界或 Rust 实现精化 | **无** |
 | `Wire.leBytesAux` / `beBytesAux` / `fromLE` / `fromBE` / `takeN` / `dropN` / `decodeFieldsLE` / `decodeFieldsBE` / `abiV1Widths` / `fieldOffsets` / `parseWireHeader` / `validateHeader` / `checkPacketLen` / `validatePacket`（`Nat`、`List Nat`、`List (Nat × Nat)`、`Except WireError ...`） | `yue_codec::lossy_wire::{encode_prefix, encode_header, read_header, check_packet_len, ...}`；`yue_conformance/tests/wire_fields.rs` 与 `phys_abi.rs` 的独立字节模型；`yue_phys::{ABI_OFFSET_*, ABI_FIELD_WIDTHS, decode_abi_impulse_v1}` | 只建模小端/大端数值往返、字符串接编解码、字段流精确长度判定（长度等于宽度和才成功）、`YLA1` 字段宽度 22/26、前缀/头部累计偏移、26 字节头部解析、`YLA1` 校验短路顺序与八种错误变体（含长度溢出/截断/尾随与 CRC 相等判定），以及 C1 64 字节布局的宽度/累计偏移/保留零判定；未建模 Rust `to_le_bytes` / `from_le_bytes` 逐位精化、切片边界与错误返回、`f32` 位模式与有限性、CRC32 多项式数值与检错性质、Rust `parse_packet` 的无副作用精化、`FrameError`/`PhysError` 实际构造、外部后端工厂或 `yue-phys` JSON 解析器/比较器 | **无** |
 
-因此，README 里只说"931 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"951 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。

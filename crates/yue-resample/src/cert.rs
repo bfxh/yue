@@ -192,6 +192,24 @@ impl BigInt {
         }
     }
 
+    fn from_i128(value: i128) -> Self {
+        if value == 0 {
+            return Self::zero();
+        }
+        let magnitude = value.unsigned_abs();
+        let mut limbs = Vec::with_capacity(4);
+        for shift in [0, 32, 64, 96] {
+            limbs.push(((magnitude >> shift) & 0xffff_ffff) as u32);
+        }
+        while limbs.last() == Some(&0) {
+            limbs.pop();
+        }
+        Self {
+            neg: value < 0,
+            limbs,
+        }
+    }
+
     fn is_zero(&self) -> bool {
         self.limbs.is_empty()
     }
@@ -369,7 +387,31 @@ impl BigInt {
     }
 
     fn mul_i64(&self, factor: i64) -> Self {
-        self.mul(&Self::from_i64(factor))
+        if self.is_zero() || factor == 0 {
+            return Self::zero();
+        }
+        let magnitude = factor.unsigned_abs();
+        let mut out = Vec::with_capacity(self.limbs.len() + 2);
+        let mut carry = 0u128;
+        for &limb in &self.limbs {
+            let total = u128::from(limb) * u128::from(magnitude) + carry;
+            out.push(total as u32);
+            carry = total >> 32;
+        }
+        while carry != 0 {
+            out.push(carry as u32);
+            carry >>= 32;
+        }
+        while out.last() == Some(&0) {
+            out.pop();
+        }
+        if out.is_empty() {
+            return Self::zero();
+        }
+        Self {
+            neg: self.neg != (factor < 0),
+            limbs: out,
+        }
     }
 }
 
@@ -377,42 +419,58 @@ fn combine(a: &[BigInt], b: &[BigInt]) -> Vec<BigInt> {
     let n = a.len().max(b.len());
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
-        let mut value = BigInt::zero();
-        if let Some(x) = a.get(i) {
-            value = value.add(x);
+        match (a.get(i), b.get(i)) {
+            (Some(x), Some(y)) => out.push(x.add(y)),
+            (Some(x), None) | (None, Some(x)) => out.push(x.clone()),
+            (None, None) => {}
         }
-        if let Some(y) = b.get(i) {
-            value = value.add(y);
-        }
-        out.push(value);
     }
     out
-}
-
-fn times(p: &[BigInt], factor: &BigInt) -> Vec<BigInt> {
-    p.iter().map(|x| x.mul(factor)).collect()
 }
 
 fn times_i64(p: &[BigInt], factor: i64) -> Vec<BigInt> {
     p.iter().map(|x| x.mul_i64(factor)).collect()
 }
 
-fn adjacent(p: &[BigInt]) -> Vec<BigInt> {
-    let Some(first) = p.first() else {
-        return Vec::new();
-    };
-    let mut leading = Vec::with_capacity(p.len() + 1);
-    leading.push(BigInt::zero());
-    leading.extend_from_slice(p);
-    let prefix = [BigInt::zero(), first.clone()];
-    let second = combine(&prefix, &p[1..]);
-    combine(&leading, &second)
-}
-
 fn sweep(b: i64, r: i64, p: &[BigInt]) -> Vec<BigInt> {
-    let doubled = times_i64(p, 2 * b);
-    let reflected = times_i64(&adjacent(p), r);
-    combine(&doubled, &reflected)
+    let n = p.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(n + 1);
+    for i in 0..=n {
+        let mut value = if i < n {
+            p[i].mul_i64(2 * b)
+        } else {
+            BigInt::zero()
+        };
+        let adjacent_term = match i {
+            0 => {
+                if n >= 2 {
+                    p[1].mul_i64(r)
+                } else {
+                    BigInt::zero()
+                }
+            }
+            1 => {
+                let mut term = p[0].mul_i64(2 * r);
+                if n >= 3 {
+                    term = term.add(&p[2].mul_i64(r));
+                }
+                term
+            }
+            _ => {
+                let mut term = p[i - 1].mul_i64(r);
+                if i + 1 < n {
+                    term = term.add(&p[i + 1].mul_i64(r));
+                }
+                term
+            }
+        };
+        value = value.add(&adjacent_term);
+        out.push(value);
+    }
+    out
 }
 
 fn backward(b: i64, r: i64, d: i64, xs: &[BigInt]) -> (BigInt, Vec<BigInt>, Vec<BigInt>) {
@@ -430,138 +488,125 @@ fn backward(b: i64, r: i64, d: i64, xs: &[BigInt]) -> (BigInt, Vec<BigInt>, Vec<
     (ds, next_p, next_q)
 }
 
-fn autocorr_lags(xs: &[BigInt]) -> Vec<BigInt> {
-    let Some((a, rest)) = xs.split_first() else {
-        return Vec::new();
-    };
-    let scaled = times(rest, a);
-    let tail = autocorr_lags(rest);
-    combine(&scaled, &tail)
+fn autocorr_lags_i128(xs: &[i128]) -> Vec<i128> {
+    let n = xs.len();
+    let mut lags = Vec::with_capacity(n.saturating_sub(1));
+    for lag in 1..n {
+        let mut sum = 0i128;
+        for i in 0..n - lag {
+            sum += xs[i] * xs[i + lag];
+        }
+        lags.push(sum);
+    }
+    lags
 }
 
-fn energy0(xs: &[BigInt]) -> BigInt {
-    let mut sum = BigInt::zero();
-    for a in xs {
-        sum = sum.add(&a.mul(a));
+fn energy0_i128(xs: &[i128]) -> i128 {
+    let mut sum = 0i128;
+    for &x in xs {
+        sum += x * x;
     }
     sum
 }
 
-fn mass(xs: &[BigInt]) -> BigInt {
-    let mut sum = BigInt::zero();
-    for a in xs {
-        sum = sum.add(&a.abs());
+struct PreparedPower {
+    ds: BigInt,
+    first: BigInt,
+    tail_mass: BigInt,
+    energy: BigInt,
+}
+
+impl PreparedPower {
+    fn prepare(b: i64, r: i64, d: i64, lags: &[BigInt], energy: BigInt) -> Option<Self> {
+        if d <= 0 {
+            return None;
+        }
+        let (s, p, q) = backward(b, r, d, lags);
+        let ds = s.mul_i64(d);
+        let swept = sweep(b, r, &p);
+        let neg_q = times_i64(&q, -2 * d);
+        let inner = combine(&swept, &neg_q);
+        let mut inner = inner.into_iter();
+        let first = inner.next().unwrap_or_else(BigInt::zero);
+        let mut tail_mass = BigInt::zero();
+        for value in inner {
+            tail_mass = tail_mass.add(&value.abs());
+        }
+        Some(Self {
+            ds,
+            first,
+            tail_mass,
+            energy,
+        })
     }
-    sum
-}
 
-fn weighted(u: i64, start: i64, xs: &[BigInt]) -> Vec<BigInt> {
-    let mut out = Vec::with_capacity(xs.len());
-    let mut w = start;
-    for a in xs {
-        out.push(BigInt::from_i64(w).mul(a));
-        w += u;
+    fn ok(&self, goal: &BigInt, tolerance: &BigInt, den: &BigInt) -> bool {
+        if !self.ds.is_positive() || !den.is_positive() {
+            return false;
+        }
+        let term0 = self.ds.mul(&self.energy.sub(goal));
+        let first_total = term0.add(&self.first);
+        let mass = first_total.abs().add(&self.tail_mass);
+        let lhs = den.mul(&mass);
+        let rhs = tolerance.mul(&self.ds);
+        lhs.le(&rhs)
     }
-    out
 }
 
-fn power_ok(
-    b: i64,
-    r: i64,
-    d: i64,
-    goal: &BigInt,
-    tolerance: &BigInt,
-    den: &BigInt,
-    xs: &[BigInt],
-) -> bool {
-    if d <= 0 {
-        return false;
-    }
-    let lags = autocorr_lags(xs);
-    let energy = energy0(xs);
-    let (s, p, q) = backward(b, r, d, &lags);
-    let ds = s.mul_i64(d);
-    let term0 = ds.mul(&energy.sub(goal));
-    let swept = sweep(b, r, &p);
-    let neg_q = times_i64(&q, -2 * d);
-    let inner = combine(&swept, &neg_q);
-    let w = combine(&[term0], &inner);
-    let lhs = den.mul(&mass(&w));
-    let rhs = tolerance.mul(&ds);
-    ds.is_positive() && den.is_positive() && lhs.le(&rhs)
+fn lags_to_big(lags: &[i128]) -> Vec<BigInt> {
+    lags.iter().copied().map(BigInt::from_i128).collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PassFailure {
-    ShapeOrDc,
-    Ripple,
-    Slope,
+struct PassPhase {
+    ripple: PreparedPower,
+    slope: PreparedPower,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn pass_ok_g(
+fn prepare_pass_phase(
     up: u32,
     half: usize,
+    phase: u32,
+    row: &[i32],
     b: i64,
     r: i64,
     d: i64,
-    ripple: u64,
-    slope: u64,
-    phase: u32,
-    row: &[i32],
-) -> Result<(), PassFailure> {
-    let taps = 2 * half + 1;
-    if row.len() != taps {
-        return Err(PassFailure::ShapeOrDc);
-    }
-    let h = BigInt::from_i64(i64::from(ONE));
-    let mut sum = BigInt::zero();
-    let row_big: Vec<BigInt> = row
-        .iter()
-        .map(|&value| {
-            let value = BigInt::from_i64(i64::from(value));
-            sum = sum.add(&value);
-            value
-        })
-        .collect();
-    if sum.cmp_signed(&h) != std::cmp::Ordering::Equal {
-        return Err(PassFailure::ShapeOrDc);
-    }
-    let h2 = h.mul(&h);
-    let ripple_big = BigInt::from_u64(ripple);
-    if !power_ok(b, r, d, &h2, &h2, &ripple_big, &row_big) {
-        return Err(PassFailure::Ripple);
-    }
-    let start = -(i64::from(up) * half as i64) - i64::from(phase);
-    let weighted_row = weighted(i64::from(up), start, &row_big);
-    let u_h = h.mul_i64(i64::from(up));
-    let derivative_tolerance = u_h.mul(&u_h);
-    let slope_big = BigInt::from_u64(slope);
-    let derivative_den = slope_big.mul(&slope_big);
-    if !power_ok(
+) -> Option<PassPhase> {
+    let row_i128: Vec<i128> = row.iter().map(|&value| i128::from(value)).collect();
+    let ripple_lags = autocorr_lags_i128(&row_i128);
+    let ripple_energy = energy0_i128(&row_i128);
+    let ripple = PreparedPower::prepare(
         b,
         r,
         d,
-        &BigInt::zero(),
-        &derivative_tolerance,
-        &derivative_den,
-        &weighted_row,
-    ) {
-        return Err(PassFailure::Slope);
-    }
-    Ok(())
+        &lags_to_big(&ripple_lags),
+        BigInt::from_i128(ripple_energy),
+    )?;
+    let start = -(i64::from(up) * half as i64) - i64::from(phase);
+    let weighted_row: Vec<i128> = row_i128
+        .iter()
+        .enumerate()
+        .map(|(j, &value)| {
+            let weight = start + i64::from(up) * j as i64;
+            value * i128::from(weight)
+        })
+        .collect();
+    let slope_lags = autocorr_lags_i128(&weighted_row);
+    let slope_energy = energy0_i128(&weighted_row);
+    let slope = PreparedPower::prepare(
+        b,
+        r,
+        d,
+        &lags_to_big(&slope_lags),
+        BigInt::from_i128(slope_energy),
+    )?;
+    Some(PassPhase { ripple, slope })
 }
 
-fn stop_ok_g(b: i64, r: i64, d: i64, q: u64, row: &[i32]) -> bool {
-    let h = BigInt::from_i64(i64::from(ONE));
-    let h2 = h.mul(&h);
-    let q_big = BigInt::from_u64(q);
-    let den = q_big.mul(&q_big);
-    let row_big: Vec<BigInt> = row
-        .iter()
-        .map(|&value| BigInt::from_i64(i64::from(value)))
-        .collect();
-    power_ok(b, r, d, &BigInt::zero(), &h2, &den, &row_big)
+fn prepare_stop_phase(row: &[i32], b: i64, r: i64, d: i64) -> Option<PreparedPower> {
+    let row_i128: Vec<i128> = row.iter().map(|&value| i128::from(value)).collect();
+    let lags = autocorr_lags_i128(&row_i128);
+    let energy = energy0_i128(&row_i128);
+    PreparedPower::prepare(b, r, d, &lags_to_big(&lags), BigInt::from_i128(energy))
 }
 
 fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
@@ -892,7 +937,13 @@ fn certify_with_mode(
     stopband_cycles_per_sample: Option<f64>,
     mode: CoverMode,
 ) -> Option<ContinuousCertificate> {
-    if up == 0 || down == 0 || coeffs.len() != up as usize * (2 * half + 1) {
+    if up == 0
+        || down == 0
+        || half == 0
+        || up > crate::MAX_PHASES
+        || half > crate::MAX_HALF_LEN
+        || coeffs.len() != up as usize * (2 * half + 1)
+    {
         return None;
     }
     let pass_n = match mode {
@@ -922,54 +973,76 @@ fn certify_with_mode(
         ((0.5 / max_deriv).floor() as u64).clamp(slope_min, MAX_GAIN_DEN)
     };
     let taps = 2 * half + 1;
+    let expected_dc = i64::from(ONE);
+    for phase in 0..up as usize {
+        let base = phase * taps;
+        let sum: i64 = coeffs[base..base + taps]
+            .iter()
+            .map(|&value| i64::from(value))
+            .sum();
+        if sum != expected_dc {
+            return None;
+        }
+    }
+    let h = BigInt::from_i64(i64::from(ONE));
+    let h2 = h.mul(&h);
+    let zero = BigInt::zero();
+    let u_h = h.mul_i64(i64::from(up));
+    let derivative_tolerance = u_h.mul(&u_h);
+    let mut pass_phases: Vec<Option<PassPhase>> = (0..up as usize).map(|_| None).collect();
     let mut ripple = initial_ripple;
     let mut pass_bounds: Option<(u64, u64)> = None;
     'outer: for _ in 0..12 {
         if ripple == 0 {
             break;
         }
+        let ripple_big = BigInt::from_u64(ripple);
         let mut slope = initial_slope;
         let mut slope_attempts = 0usize;
         loop {
+            let slope_big = BigInt::from_u64(slope);
+            let derivative_den = slope_big.mul(&slope_big);
             let mut ok = true;
-            for phase in 0..up {
-                let base = phase as usize * taps;
-                match pass_ok_g(
-                    up,
-                    half,
-                    pass_b,
-                    pass_r,
-                    pass_d,
-                    ripple,
-                    slope,
-                    phase,
-                    &coeffs[base..base + taps],
-                ) {
-                    Ok(()) => {}
-                    Err(PassFailure::Ripple) => {
-                        ripple /= 2;
-                        if ripple == 0 {
-                            return None;
-                        }
-                        continue 'outer;
+            for (phase, slot) in pass_phases.iter_mut().enumerate() {
+                if slot.is_none() {
+                    let base = phase * taps;
+                    let prepared = prepare_pass_phase(
+                        up,
+                        half,
+                        phase as u32,
+                        &coeffs[base..base + taps],
+                        pass_b,
+                        pass_r,
+                        pass_d,
+                    )?;
+                    *slot = Some(prepared);
+                }
+                let prepared = slot.as_ref()?;
+                if !prepared.ripple.ok(&h2, &h2, &ripple_big) {
+                    ripple /= 2;
+                    if ripple == 0 {
+                        return None;
                     }
-                    Err(PassFailure::Slope) => {
-                        if slope <= slope_min {
-                            return None;
-                        }
-                        let next = (slope / 2).max(slope_min);
-                        if next == slope {
-                            return None;
-                        }
-                        slope = next;
-                        slope_attempts += 1;
-                        if slope_attempts > 12 {
-                            return None;
-                        }
-                        ok = false;
-                        break;
+                    continue 'outer;
+                }
+                if !prepared
+                    .slope
+                    .ok(&zero, &derivative_tolerance, &derivative_den)
+                {
+                    if slope <= slope_min {
+                        return None;
                     }
-                    Err(PassFailure::ShapeOrDc) => return None,
+                    let next = (slope / 2).max(slope_min);
+                    if next == slope {
+                        return None;
+                    }
+                    slope = next;
+                    slope_attempts += 1;
+                    if slope_attempts > 12 {
+                        return None;
+                    }
+                    ok = false;
+                    break;
                 }
             }
             if ok {
@@ -1012,18 +1085,25 @@ fn certify_with_mode(
         } else {
             ((0.5 / max_stop_gain).floor() as u64).clamp(1, MAX_GAIN_DEN)
         };
+        let mut stop_phases = Vec::with_capacity(up as usize);
+        for phase in 0..up as usize {
+            let base = phase * taps;
+            stop_phases.push(prepare_stop_phase(
+                &coeffs[base..base + taps],
+                stop_b,
+                stop_r,
+                stop_d,
+            )?);
+        }
         let mut q = initial_q;
         let mut q_attempts = 0usize;
         loop {
-            let mut ok = true;
-            for phase in 0..up {
-                let base = phase as usize * taps;
-                if !stop_ok_g(stop_b, stop_r, stop_d, q, &coeffs[base..base + taps]) {
-                    ok = false;
-                    break;
-                }
-            }
-            if ok {
+            let q_big = BigInt::from_u64(q);
+            let den = q_big.mul(&q_big);
+            if stop_phases
+                .iter()
+                .all(|prepared| prepared.ok(&zero, &h2, &den))
+            {
                 break;
             }
             if q <= 1 {
@@ -1117,6 +1197,12 @@ mod tests {
             BigInt::from_i64(-1_000_000_000_001).to_string(),
             "-1000000000001"
         );
+        assert_eq!(BigInt::from_i128(1i128 << 32).to_string(), "4294967296");
+        assert_eq!(
+            BigInt::from_i128(-(1i128 << 70)).to_string(),
+            (-(1i128 << 70)).to_string()
+        );
+        assert_eq!(BigInt::from_i128(0), BigInt::zero());
         // Deterministic cross-check against native i128 on small signed values.
         let mut state = 0x9e37_79b9_7f4a_7c15u64;
         let mut next = || {

@@ -25,6 +25,7 @@ import Yue.GraphSquare
 import Yue.Resample
 import Yue.ResampleFir
 import Yue.CertCover
+import Yue.CertSuggest
 import Yue.Auth
 import Yue.Remote
 import Yue.Frame

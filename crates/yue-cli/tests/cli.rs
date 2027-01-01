@@ -1524,3 +1524,133 @@ fn design_cli_suggest_verified_roundtrips_tight_spec() {
     assert!(stderr.contains("stop=0.35 stop_gain="), "{stderr}");
     assert!(!stderr.contains("certificate=none"), "{stderr}");
 }
+
+#[test]
+fn design_cli_min_half_len_finds_smallest_strictly_verifiable_taps() {
+    let out = run(&[
+        "design",
+        "--up",
+        "1",
+        "--down",
+        "2",
+        "--pass",
+        "0.18",
+        "--ripple",
+        "0.001",
+        "--complex",
+        "0.02",
+        "--stop",
+        "0.35",
+        "--stop-gain",
+        "0.001",
+        "--grid",
+        "65",
+        "--min-half-len",
+        "--require-verified",
+        "--explain-verified",
+        "--suggest-verified",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let printed = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        printed.contains("design up=1 down=2 quality=custom half_len=23 taps=47"),
+        "{printed}"
+    );
+    assert!(printed.contains("status=verified"), "{printed}");
+    assert!(
+        printed.contains("verified: continuous 1/2 passband 0..369/2048 cycles/sample"),
+        "{printed}"
+    );
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("diagnose quality=custom half_len=23 accepted=true"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("diagnose accepted=true attempts=1"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("suggest quality=custom half_len=23 pass=0.18 ripple="),
+        "{stderr}"
+    );
+
+    // 少一个抽头严格模式应失败，证明搜索结果是最小可行值。
+    let smaller = run(&[
+        "design",
+        "--up",
+        "1",
+        "--down",
+        "2",
+        "--pass",
+        "0.18",
+        "--ripple",
+        "0.001",
+        "--complex",
+        "0.02",
+        "--stop",
+        "0.35",
+        "--stop-gain",
+        "0.001",
+        "--grid",
+        "65",
+        "--half-len",
+        "22",
+        "--require-verified",
+    ]);
+    assert_eq!(smaller.status.code(), Some(1), "{smaller:?}");
+    let stderr = String::from_utf8(smaller.stderr).unwrap();
+    assert!(
+        stderr.contains(
+            "no custom half_len has a continuous certificate covering the full requested limits"
+        ),
+        "{stderr}"
+    );
+
+    let conflict = run(&[
+        "design",
+        "--up",
+        "1",
+        "--down",
+        "2",
+        "--pass",
+        "0.18",
+        "--ripple",
+        "0.001",
+        "--half-len",
+        "16",
+        "--min-half-len",
+    ]);
+    assert_eq!(conflict.status.code(), Some(1), "{conflict:?}");
+    let stderr = String::from_utf8(conflict.stderr).unwrap();
+    assert!(
+        stderr.contains("use either --half-len or --min-half-len, not both"),
+        "{stderr}"
+    );
+
+    // 无法覆盖请求频带时所有抽头都失败。
+    let impossible = run(&[
+        "design",
+        "--up",
+        "1",
+        "--down",
+        "2",
+        "--pass",
+        "0.4999",
+        "--ripple",
+        "100",
+        "--complex",
+        "100",
+        "--grid",
+        "8",
+        "--min-half-len",
+    ]);
+    assert_eq!(impossible.status.code(), Some(1), "{impossible:?}");
+    let stderr = String::from_utf8(impossible.stderr).unwrap();
+    assert!(
+        stderr.contains(
+            "no custom half_len has a continuous certificate covering the full requested limits"
+        ),
+        "{stderr}"
+    );
+}

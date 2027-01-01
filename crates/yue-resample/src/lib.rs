@@ -325,6 +325,8 @@ pub enum DesignError {
     NoDesign,
     /// 没有任何标准质量档位的精确连续证书能证明完整请求规格。
     NoCertifiedDesign,
+    /// 没有任何自定义 `half_len` 的精确连续证书能证明完整请求规格。
+    NoCertifiedCustomDesign,
     /// 规格的约分速率与所验证重采样器的速率不一致。
     RatioMismatch {
         /// 规格约分后的输出/输入速率分子。
@@ -361,6 +363,9 @@ impl fmt::Display for DesignError {
             Self::NoDesign => f.write_str("no standard quality tier meets the requested limits"),
             Self::NoCertifiedDesign => f.write_str(
                 "no standard quality tier has a continuous certificate covering the full requested limits",
+            ),
+            Self::NoCertifiedCustomDesign => f.write_str(
+                "no custom half_len has a continuous certificate covering the full requested limits",
             ),
             Self::RatioMismatch {
                 spec_up,
@@ -480,6 +485,19 @@ pub struct DesignChoice {
     /// 针对所选档位与请求频带现场生成的精确整数连续频带证书；
     /// 整数谓词不能证明时为 `None`，此时只有数值审计结果可用。
     pub continuous_certificate: Option<ContinuousCertificate>,
+}
+
+/// 按最小可证自定义抽头数搜索得到的设计结果。
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomDesignChoice {
+    /// 首个能给出覆盖请求规格连续证书的单边抽头数。
+    pub half_len: usize,
+    /// 该抽头数实例的数值频响审计（已填入严格连续证书）。
+    pub audit: ResponseAudit,
+    /// 该实例系数表与环形历史缓冲合计占用的 `i32` 样本数。
+    pub work_samples: usize,
+    /// 满足完整请求规格的连续证书。
+    pub continuous_certificate: ContinuousCertificate,
 }
 
 /// 连续证书相对设计规格的逐项检查结果。
@@ -693,6 +711,49 @@ impl DesignSpec {
             });
         }
         Err(DesignError::NoCertifiedDesign)
+    }
+
+    /// 从 `1..=MAX_HALF_LEN` 逐个搜索首个满足完整请求规格的自定义抽头数。
+    ///
+    /// 对每个候选抽头数构造 [`Resampler::with_half_len`] 实例并调用
+    /// [`Resampler::verify_spec`]，返回首个 `accepted()` 的实例（因此是全局最小
+    /// 可行 `half_len`，不依赖标准四档或单调性假设）。没有任何抽头数通过时返回
+    /// [`DesignError::NoCertifiedCustomDesign`]。
+    ///
+    /// # Errors
+    ///
+    /// 参数非法时返回对应 [`DesignError`]；`1..=MAX_HALF_LEN` 内没有任何抽头数
+    /// 能给出覆盖完整请求规格的连续证书时返回
+    /// [`DesignError::NoCertifiedCustomDesign`]。
+    pub fn min_verified_half_len(&self) -> Result<CustomDesignChoice, DesignError> {
+        self.validate()?;
+        for half_len in 1..=MAX_HALF_LEN {
+            let resampler = match Resampler::with_half_len(self.up, self.down, half_len) {
+                Ok(resampler) => resampler,
+                Err(ResampleError::CoefficientsTooLarge { .. }) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let verification = resampler.verify_spec(self)?;
+            if !verification.accepted() {
+                continue;
+            }
+            let Some(certificate) = verification.certificate else {
+                continue;
+            };
+            let mut audit = resampler.audit(
+                self.passband_cycles_per_sample,
+                self.stopband.map(|stop| stop.cycles_per_sample),
+                self.grid_points,
+            )?;
+            audit.continuous_certificate = Some(certificate);
+            return Ok(CustomDesignChoice {
+                half_len,
+                audit,
+                work_samples: resampler.work_samples(),
+                continuous_certificate: certificate,
+            });
+        }
+        Err(DesignError::NoCertifiedCustomDesign)
     }
 
     /// 诊断每个标准档位为什么能或不能通过严格连续证书检查。
@@ -2488,6 +2549,90 @@ mod tests {
             .certificate
             .unwrap();
         assert_eq!(no_stop_cert.suggested_tolerances().max_stopband_gain, None);
+    }
+
+    #[test]
+    fn min_verified_half_len_finds_smallest_strictly_verifiable_taps() {
+        let spec = DesignSpec {
+            up: 1,
+            down: 2,
+            passband_cycles_per_sample: 0.18,
+            max_passband_ripple: 0.001,
+            max_passband_complex_error: Some(0.02),
+            stopband: Some(StopbandSpec {
+                cycles_per_sample: 0.35,
+                max_gain: 0.001,
+            }),
+            grid_points: 65,
+        };
+        let choice = spec.min_verified_half_len().unwrap();
+        assert!((1..=32).contains(&choice.half_len));
+        assert_eq!(choice.audit.half_len, choice.half_len);
+        assert_eq!(
+            choice.audit.continuous_certificate,
+            Some(choice.continuous_certificate)
+        );
+        assert!(choice.continuous_certificate.covers_spec(&spec));
+        let resampler = Resampler::with_half_len(1, 2, choice.half_len).unwrap();
+        assert_eq!(choice.work_samples, resampler.work_samples());
+        assert!(resampler.verify_spec(&spec).unwrap().accepted());
+        if choice.half_len > 1 {
+            let smaller = Resampler::with_half_len(1, 2, choice.half_len - 1).unwrap();
+            assert!(!smaller.verify_spec(&spec).unwrap().accepted());
+        }
+
+        // 贴近 Nyquist 时请求频带无法量化覆盖，所有 half_len 都不能通过。
+        let edge = DesignSpec {
+            passband_cycles_per_sample: 0.4999,
+            max_passband_ripple: 100.0,
+            max_passband_complex_error: Some(100.0),
+            stopband: None,
+            grid_points: 8,
+            ..spec
+        };
+        assert_eq!(
+            edge.min_verified_half_len(),
+            Err(DesignError::NoCertifiedCustomDesign)
+        );
+        assert_eq!(
+            DesignSpec {
+                grid_points: 1,
+                ..spec
+            }
+            .min_verified_half_len(),
+            Err(DesignError::InvalidGrid)
+        );
+    }
+
+    #[test]
+    fn multi_phase_strict_certificate_has_tight_bounds() {
+        let spec = DesignSpec {
+            up: 160,
+            down: 147,
+            passband_cycles_per_sample: 0.2,
+            max_passband_ripple: 0.1,
+            max_passband_complex_error: Some(0.5),
+            stopband: None,
+            grid_points: 32,
+        };
+        let choice = spec.design_verified().unwrap();
+        assert_eq!(choice.quality, ResampleQuality::Draft);
+        assert_eq!(choice.audit.half_len, 8);
+        let certificate = choice.continuous_certificate.unwrap();
+        assert!(certificate.covers_spec(&spec));
+        assert_eq!(certificate.up, 160);
+        assert_eq!(certificate.down, 147);
+        assert!(certificate.passband_ripple_bound.value() < 0.001);
+        assert!(certificate.passband_complex_error_bound.value() < 0.01);
+        assert_eq!(certificate.stopband, None);
+
+        let custom_spec = DesignSpec {
+            max_passband_ripple: 0.001,
+            ..spec
+        };
+        let custom = custom_spec.min_verified_half_len().unwrap();
+        assert!((1..=MAX_HALF_LEN).contains(&custom.half_len));
+        assert!(custom.continuous_certificate.covers_spec(&custom_spec));
     }
 
     #[test]

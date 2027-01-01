@@ -15,8 +15,8 @@ use yue_core::UnknownReason;
 use yue_doctor::{diagnose, explain, Hop};
 use yue_resample::{
     design_certificate, ContinuousCertificate, DesignCertificate, DesignError, DesignSpec,
-    ResampleError, ResampleQuality, Resampler, SpecCheck, StopbandSpec, MAX_AUDIT_GRID,
-    MAX_HALF_LEN,
+    ResampleError, ResampleQuality, Resampler, ResponseAudit, SpecCheck, StopbandSpec,
+    MAX_AUDIT_GRID, MAX_HALF_LEN,
 };
 
 fn usage() -> ExitCode {
@@ -27,7 +27,7 @@ fn usage() -> ExitCode {
          yue info <file.wav>\n  \
          yue render <out.wav> [--rate N] [--freq HZ] [--secs S] [--amp A]\n  \
          yue resample <in.wav> <out.wav> --rate N [--quality draft|standard|high|ultra] [--half-len N]\n  \
-         yue design --up N --down N --pass CYC --ripple R [--complex R] [--stop CYC --stop-gain G] [--grid N] [--half-len N] [--require-verified] [--explain-verified] [--suggest-verified]\n  \
+         yue design --up N --down N --pass CYC --ripple R [--complex R] [--stop CYC --stop-gain G] [--grid N] [--half-len N | --min-half-len] [--require-verified] [--explain-verified] [--suggest-verified]\n  \
          yue doctor\n  \
          yue store put <root> <file>\n  \
          yue store get <root> <hash> <out>\n  \
@@ -534,9 +534,16 @@ fn cmd_resample(input: &str, output: &str, args: &[String]) -> ExitCode {
 
 const DESIGN_DEFAULT_GRID: usize = 128;
 
-fn parse_design_args(
-    args: &[String],
-) -> Result<(DesignSpec, Option<usize>, bool, bool, bool), String> {
+struct DesignArgs {
+    spec: DesignSpec,
+    half_len: Option<usize>,
+    min_half_len: bool,
+    require_verified: bool,
+    explain_verified: bool,
+    suggest_verified: bool,
+}
+
+fn parse_design_args(args: &[String]) -> Result<DesignArgs, String> {
     let mut up = None;
     let mut down = None;
     let mut pass = None;
@@ -546,6 +553,7 @@ fn parse_design_args(
     let mut stop_gain = None;
     let mut grid = None;
     let mut half_len = None;
+    let mut min_half_len = false;
     let mut require_verified = false;
     let mut explain_verified = false;
     let mut suggest_verified = false;
@@ -554,12 +562,13 @@ fn parse_design_args(
         let name = args[i].as_str();
         if matches!(
             name,
-            "--require-verified" | "--explain-verified" | "--suggest-verified"
+            "--require-verified" | "--explain-verified" | "--suggest-verified" | "--min-half-len"
         ) {
             let slot = match name {
                 "--require-verified" => &mut require_verified,
                 "--explain-verified" => &mut explain_verified,
-                _ => &mut suggest_verified,
+                "--suggest-verified" => &mut suggest_verified,
+                _ => &mut min_half_len,
             };
             if *slot {
                 return Err(format!("duplicate {name}"));
@@ -657,6 +666,9 @@ fn parse_design_args(
         }
         i += 2;
     }
+    if half_len.is_some() && min_half_len {
+        return Err("use either --half-len or --min-half-len, not both".to_string());
+    }
     let stopband = match (stop, stop_gain) {
         (Some(cycles_per_sample), Some(max_gain)) => Some(StopbandSpec {
             cycles_per_sample,
@@ -665,8 +677,8 @@ fn parse_design_args(
         (None, None) => None,
         _ => return Err("use --stop and --stop-gain together".to_string()),
     };
-    Ok((
-        DesignSpec {
+    Ok(DesignArgs {
+        spec: DesignSpec {
             up: up.ok_or_else(|| "missing --up".to_string())?,
             down: down.ok_or_else(|| "missing --down".to_string())?,
             passband_cycles_per_sample: pass.ok_or_else(|| "missing --pass".to_string())?,
@@ -676,10 +688,11 @@ fn parse_design_args(
             grid_points: grid.unwrap_or(DESIGN_DEFAULT_GRID),
         },
         half_len,
+        min_half_len,
         require_verified,
         explain_verified,
         suggest_verified,
-    ))
+    })
 }
 
 fn print_diagnosis_line(
@@ -759,10 +772,89 @@ fn print_suggested_line(
     eprintln!("{line}");
 }
 
+fn format_custom_design(
+    audit: &ResponseAudit,
+    work_samples: usize,
+    accepted: bool,
+    certificate: Option<&ContinuousCertificate>,
+) -> String {
+    let static_certificate = audit.certificate.map_or("none", |cert| cert.name);
+    let stop_gain = audit
+        .stopband_max_gain
+        .map_or_else(|| "none".to_string(), |value| format!("{value:.6e}"));
+    let stop_db = audit
+        .stopband_rejection_db()
+        .map_or_else(|| "none".to_string(), |value| format!("{value:.2}"));
+    let (status, verification) = if accepted {
+        match certificate {
+            Some(cert) => ("verified", describe_continuous_certificate_cycles(cert)),
+            None => (
+                "audited",
+                "audited: finite-grid measurements only; no continuous certificate".to_string(),
+            ),
+        }
+    } else if certificate.is_some() {
+        (
+            "audited",
+            "audited: continuous certificate does not satisfy requested limits".to_string(),
+        )
+    } else {
+        (
+            "audited",
+            "audited: finite-grid measurements only; no continuous certificate".to_string(),
+        )
+    };
+    format!(
+        "design up={} down={} quality=custom half_len={} taps={} work={} \
+         pass_ripple={:.6e} pass_complex={:.6e} stop_gain={stop_gain} stop_db={stop_db} certificate={static_certificate} status={status}\n{verification}",
+        audit.up,
+        audit.down,
+        audit.half_len,
+        audit.taps,
+        work_samples,
+        audit.passband_max_ripple,
+        audit.passband_max_complex_error,
+    )
+}
+
 fn cmd_design(args: &[String]) -> ExitCode {
     let result = (|| -> Result<String, String> {
-        let (spec, half_len, require_verified, explain_verified, suggest_verified) =
-            parse_design_args(args)?;
+        let DesignArgs {
+            spec,
+            half_len,
+            min_half_len,
+            require_verified,
+            explain_verified,
+            suggest_verified,
+        } = parse_design_args(args)?;
+        if min_half_len {
+            let choice = spec.min_verified_half_len().map_err(|e| e.to_string())?;
+            let check = choice.continuous_certificate.check_spec(&spec);
+            if explain_verified {
+                print_diagnosis_line(
+                    "custom",
+                    choice.half_len,
+                    true,
+                    Some(&choice.continuous_certificate),
+                    Some(&check),
+                );
+                eprintln!("diagnose accepted=true attempts=1");
+            }
+            if suggest_verified {
+                print_suggested_line(
+                    "custom",
+                    choice.half_len,
+                    &spec,
+                    Some(&choice.continuous_certificate),
+                );
+            }
+            return Ok(format_custom_design(
+                &choice.audit,
+                choice.work_samples,
+                true,
+                Some(&choice.continuous_certificate),
+            ));
+        }
         if let Some(half_len) = half_len {
             let resampler = Resampler::with_half_len(spec.up, spec.down, half_len)
                 .map_err(|e| e.to_string())?;
@@ -781,7 +873,7 @@ fn cmd_design(args: &[String]) -> ExitCode {
                 print_suggested_line("custom", half_len, &spec, verification.certificate.as_ref());
             }
             if require_verified && !verification.accepted() {
-                return Err(DesignError::NoCertifiedDesign.to_string());
+                return Err(DesignError::NoCertifiedCustomDesign.to_string());
             }
             let audit = resampler
                 .audit(
@@ -790,44 +882,11 @@ fn cmd_design(args: &[String]) -> ExitCode {
                     spec.grid_points,
                 )
                 .map_err(|e| e.to_string())?;
-            let certificate = audit.certificate.map_or("none", |cert| cert.name);
-            let stop_gain = audit
-                .stopband_max_gain
-                .map_or_else(|| "none".to_string(), |value| format!("{value:.6e}"));
-            let stop_db = audit
-                .stopband_rejection_db()
-                .map_or_else(|| "none".to_string(), |value| format!("{value:.2}"));
-            let (status, verification) = if verification.accepted() {
-                (
-                    "verified",
-                    describe_continuous_certificate_cycles(
-                        verification
-                            .certificate
-                            .as_ref()
-                            .expect("accepted has certificate"),
-                    ),
-                )
-            } else if verification.certificate.is_some() {
-                (
-                    "audited",
-                    "audited: continuous certificate does not satisfy requested limits".to_string(),
-                )
-            } else {
-                (
-                    "audited",
-                    "audited: finite-grid measurements only; no continuous certificate".to_string(),
-                )
-            };
-            return Ok(format!(
-                "design up={} down={} quality=custom half_len={} taps={} work={} \
-                 pass_ripple={:.6e} pass_complex={:.6e} stop_gain={stop_gain} stop_db={stop_db} certificate={certificate} status={status}\n{verification}",
-                audit.up,
-                audit.down,
-                audit.half_len,
-                audit.taps,
+            return Ok(format_custom_design(
+                &audit,
                 resampler.work_samples(),
-                audit.passband_max_ripple,
-                audit.passband_max_complex_error,
+                verification.accepted(),
+                verification.certificate.as_ref(),
             ));
         }
         if explain_verified || suggest_verified {
