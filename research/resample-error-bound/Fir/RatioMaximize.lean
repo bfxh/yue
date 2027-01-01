@@ -79,7 +79,7 @@ private theorem downNext_lt {lo p : Nat} (h : lo < p) :
     probe, the loop either reaches `maxGainDenNat` or returns a feasible
     parameter below a failing one. -/
 theorem upLoopAux_spec (ok : Nat → Bool)
-    (_hdown : ∀ a b, a ≤ b → ok b = true → ok a = true) :
+    (_hdown : ∀ a b, 0 < a → a ≤ b → ok b = true → ok a = true) :
     ∀ (fuel probe : Nat), maxGainDenNat - probe ≤ fuel →
       1 ≤ probe → probe ≤ maxGainDenNat → ok probe = true →
       match upLoopAux ok fuel probe with
@@ -124,7 +124,7 @@ theorem upLoopAux_spec (ok : Nat → Bool)
 /-- Downward probe correctness: when `lo` is feasible and `probe` fails, the
     loop returns a feasible/failing bracket. -/
 theorem downLoopAux_spec (ok : Nat → Bool)
-    (_hdown : ∀ a b, a ≤ b → ok b = true → ok a = true) :
+    (_hdown : ∀ a b, 0 < a → a ≤ b → ok b = true → ok a = true) :
     ∀ (fuel lo bad probe B : Nat), probe - lo ≤ fuel → bad = probe →
       bad ≤ B → probe ≤ B → lo ≤ probe → ok lo = true → ok probe = false →
       ∃ g b, downLoopAux ok fuel lo bad probe = some (g, b) ∧
@@ -180,7 +180,7 @@ theorem downLoopAux_spec (ok : Nat → Bool)
     `bad`, the loop returns the greatest feasible value (and every feasible
     value is at most it). -/
 theorem binLoopAux_spec (ok : Nat → Bool)
-    (hdown : ∀ a b, a ≤ b → ok b = true → ok a = true) :
+    (hdown : ∀ a b, 0 < a → a ≤ b → ok b = true → ok a = true) :
     ∀ (fuel good bad : Nat), bad - good ≤ fuel → good < bad →
       ok good = true → ok bad = false →
       let r := binLoopAux ok fuel good bad
@@ -198,7 +198,8 @@ theorem binLoopAux_spec (ok : Nat → Bool)
         intro y hy
         by_contra hygt
         have hge : bad ≤ y := by omega
-        have : ok bad = true := hdown bad y hge hy
+        have hbadpos : 0 < bad := by omega
+        have : ok bad = true := hdown bad y hbadpos hge hy
         rw [hb] at this
         contradiction
       · have hdiff : 2 ≤ bad - good := by omega
@@ -237,7 +238,7 @@ theorem binLoopAux_spec (ok : Nat → Bool)
 /-- When the clamped lower bound is feasible, `maximize_feasible` returns
     the greatest feasible parameter in `[1, MAX_GAIN_DEN]`. -/
 theorem maximizeFeasible_some_spec (ok : Nat → Bool)
-    (hdown : ∀ a b, a ≤ b → ok b = true → ok a = true)
+    (hdown : ∀ a b, 0 < a → a ≤ b → ok b = true → ok a = true)
     {lo initial g : Nat} (hloM : lo ≤ maxGainDenNat)
     (hres : maximizeFeasible ok lo initial = some g) :
     ok g = true ∧ 1 ≤ g ∧ g ≤ maxGainDenNat ∧
@@ -309,7 +310,7 @@ theorem maximizeFeasible_some_spec (ok : Nat → Bool)
 /-- `maximize_feasible` returns `none` exactly when its clamped lower bound
     fails the predicate. -/
 theorem maximizeFeasible_none_iff (ok : Nat → Bool)
-    (hdown : ∀ a b, a ≤ b → ok b = true → ok a = true)
+    (hdown : ∀ a b, 0 < a → a ≤ b → ok b = true → ok a = true)
     {lo initial : Nat} (hloM : lo ≤ maxGainDenNat) :
     maximizeFeasible ok lo initial = none ↔ ok (max lo 1) = false := by
   constructor

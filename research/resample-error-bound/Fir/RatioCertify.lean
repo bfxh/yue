@@ -49,13 +49,13 @@ def certifyWithModeCore
     domain, and the stored numerator is exactly `error_bound_num`. -/
 theorem certifyWithModeCore_spec
     (okRipple okSlope : Nat → Bool)
-    (hRdown : ∀ a b, a ≤ b → okRipple b = true → okRipple a = true)
-    (hSdown : ∀ a b, a ≤ b → okSlope b = true → okSlope a = true)
+    (hRdown : ∀ a b, 0 < a → a ≤ b → okRipple b = true → okRipple a = true)
+    (hSdown : ∀ a b, 0 < a → a ≤ b → okSlope b = true → okSlope a = true)
     (rippleLo rippleInit slopeLo slopeInit passN stopInit : Nat)
     (hRLo : rippleLo ≤ maxGainDenNat) (hSLo : slopeLo ≤ maxGainDenNat)
     (okStop : Option (Nat → Bool))
     (hQdown : ∀ okq, okStop = some okq →
-      ∀ a b, a ≤ b → okq b = true → okq a = true)
+      ∀ a b, 0 < a → a ≤ b → okq b = true → okq a = true)
     {res : CoreResult}
     (hres : certifyWithModeCore okRipple okSlope rippleLo rippleInit
       slopeLo slopeInit passN okStop stopInit = some res) :
@@ -135,11 +135,11 @@ theorem certifyWithModeCore_certificate
     (hpassN : passN = n)
     (hδ : 0 ≤ δ)
     (hrows : rows.length = u)
-    (hRdown : ∀ a b, a ≤ b → okRipple b = true → okRipple a = true)
-    (hSdown : ∀ a b, a ≤ b → okSlope b = true → okSlope a = true)
+    (hRdown : ∀ a b, 0 < a → a ≤ b → okRipple b = true → okRipple a = true)
+    (hSdown : ∀ a b, 0 < a → a ≤ b → okSlope b = true → okSlope a = true)
     (hRLo : rippleLo ≤ maxGainDenNat) (hSLo : slopeLo ≤ maxGainDenNat)
     (hQdown : ∀ okq, okStop = some okq →
-      ∀ a b, a ≤ b → okq b = true → okq a = true)
+      ∀ a b, 0 < a → a ≤ b → okq b = true → okq a = true)
     (hres : certifyWithModeCore okRipple okSlope rippleLo rippleInit
       slopeLo slopeInit passN okStop stopInit = some res)
     (ht : 1 ≤ (res.ripple : ℝ) * (2 * δ - δ ^ 2))

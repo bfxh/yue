@@ -13,4 +13,6 @@ public import Fir.RatioThreshold
 public import Fir.RatioMaximize
 public import Fir.RatioPreparedPower
 public import Fir.RatioCertify
+public import Fir.RatioRows
+public import Fir.RatioDriver
 public import Fir.RatioEstimate

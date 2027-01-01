@@ -17,7 +17,7 @@ python verify.py
 python bank_source.py --check
 ```
 
-也可用 `lake exe cache get` 下载全部缓存。`audit.py` 读取本目录 Lean 源，检查禁用占位、显式公理等，再由 Lean 对每个公开定理打印传递公理依赖。当前 323 条，只有 `propext`、`Classical.choice`、`Quot.sound`。这不是 Rust 或 Mathlib 的逐文件形式审计。
+也可用 `lake exe cache get` 下载全部缓存。`audit.py` 读取本目录 Lean 源，检查禁用占位、显式公理等，再由 Lean 对每个公开定理打印传递公理依赖。当前 332 条，只有 `propext`、`Classical.choice`、`Quot.sound`。这不是 Rust 或 Mathlib 的逐文件形式审计。
 
 | 阶段 | 独立构建 | 独立数值对拍 | 主要结论 |
 | --- | --- | --- | --- |
@@ -43,6 +43,8 @@ python bank_source.py --check
 | 可行参数最大化搜索 | `lake build Fir.RatioMaximize` | 研究工程 Lean 证明 | `maximize_feasible` 的指数探针、下降探针与区间二分模型，返回可行域最大参数与 `none` 分支的完整刻画 |
 | 准备期系数谓词 | `lake build Fir.RatioPreparedPower` | 研究工程 Lean 证明 | `PreparedPower::prepare` / `PreparedPower::ok` 与 `prepare_pass_phase` / `prepare_stop_phase` 的精确整数模型、`preparePower_ok_eq_powerOK` 与 `passOKG` / `stopOKG` 的衔接，以及不含 `hok` 假设的整表通带/阻带证书 |
 | `certify_with_mode` 控制流 | `lake build Fir.RatioCertify` | 研究工程 Lean 证明 | `maximizeFeasible` 与 `errorBoundNum` 高层控制流模型、可行性与最大化规格，以及组装通带 `WithinPass` 与阻带幅度界的端到端连续证书 |
+| 具体行谓词与端到端实例化 | `lake build Fir.RatioRows` | 研究工程 Lean 证明 | 逐行 `passRippleRowsOK` / `passSlopeRowsOK` / `stopQRowsOK` 的精确 prepared 检查、正数域向下封闭、逐相抽取，以及从系数行直接到通带/阻带端到端证书 `certifyWithModeRows_certificate` |
+| `certify_with_mode` 顶层驱动 | `lake build Fir.RatioDriver` | 研究工程 Lean 证明 | `estimate_band` 初值、`minimumSlope`、三个 `maximize_feasible` 与具体行谓词组成的顶层驱动 `certifyWithModeRowsEstimate`，以及成功即给出整表连续证书的定理 |
 | 初值估计模型 | `lake build Fir.RatioEstimate` | 研究工程 Lean 证明 | `estimate_band` 理想实数网格模型与 `initial_ripple` / `initial_slope` 的 clamp 公式及区间界 |
 
 ## 一条可核验的输出结论
