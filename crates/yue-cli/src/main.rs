@@ -14,8 +14,9 @@ use yue_codec::{read_wav, write_wav, Wav};
 use yue_core::UnknownReason;
 use yue_doctor::{diagnose, explain, Hop};
 use yue_resample::{
-    design_certificate, ContinuousCertificate, DesignCertificate, DesignSpec, ResampleError,
-    ResampleQuality, Resampler, StopbandSpec, MAX_AUDIT_GRID, MAX_HALF_LEN,
+    design_certificate, ContinuousCertificate, DesignCertificate, DesignError, DesignSpec,
+    ResampleError, ResampleQuality, Resampler, SpecCheck, StopbandSpec, MAX_AUDIT_GRID,
+    MAX_HALF_LEN,
 };
 
 fn usage() -> ExitCode {
@@ -26,7 +27,7 @@ fn usage() -> ExitCode {
          yue info <file.wav>\n  \
          yue render <out.wav> [--rate N] [--freq HZ] [--secs S] [--amp A]\n  \
          yue resample <in.wav> <out.wav> --rate N [--quality draft|standard|high|ultra] [--half-len N]\n  \
-         yue design --up N --down N --pass CYC --ripple R [--complex R] [--stop CYC --stop-gain G] [--grid N] [--require-verified] [--explain-verified]\n  \
+         yue design --up N --down N --pass CYC --ripple R [--complex R] [--stop CYC --stop-gain G] [--grid N] [--half-len N] [--require-verified] [--explain-verified]\n  \
          yue doctor\n  \
          yue store put <root> <file>\n  \
          yue store get <root> <hash> <out>\n  \
@@ -533,7 +534,7 @@ fn cmd_resample(input: &str, output: &str, args: &[String]) -> ExitCode {
 
 const DESIGN_DEFAULT_GRID: usize = 128;
 
-fn parse_design_args(args: &[String]) -> Result<(DesignSpec, bool, bool), String> {
+fn parse_design_args(args: &[String]) -> Result<(DesignSpec, Option<usize>, bool, bool), String> {
     let mut up = None;
     let mut down = None;
     let mut pass = None;
@@ -542,6 +543,7 @@ fn parse_design_args(args: &[String]) -> Result<(DesignSpec, bool, bool), String
     let mut stop = None;
     let mut stop_gain = None;
     let mut grid = None;
+    let mut half_len = None;
     let mut require_verified = false;
     let mut explain_verified = false;
     let mut i = 0;
@@ -570,6 +572,7 @@ fn parse_design_args(args: &[String]) -> Result<(DesignSpec, bool, bool), String
                 | "--stop"
                 | "--stop-gain"
                 | "--grid"
+                | "--half-len"
         ) {
             return Err(format!("unknown option: {name}"));
         }
@@ -632,6 +635,18 @@ fn parse_design_args(args: &[String]) -> Result<(DesignSpec, bool, bool), String
                 }
                 grid = Some(parsed);
             }
+            "--half-len" => {
+                if half_len.is_some() {
+                    return Err("duplicate --half-len".to_string());
+                }
+                let parsed = value
+                    .parse::<usize>()
+                    .map_err(|_| "invalid --half-len".to_string())?;
+                if !(1..=MAX_HALF_LEN).contains(&parsed) {
+                    return Err(format!("half-len must be in 1..={MAX_HALF_LEN}"));
+                }
+                half_len = Some(parsed);
+            }
             _ => unreachable!(),
         }
         i += 2;
@@ -654,49 +669,125 @@ fn parse_design_args(args: &[String]) -> Result<(DesignSpec, bool, bool), String
             stopband,
             grid_points: grid.unwrap_or(DESIGN_DEFAULT_GRID),
         },
+        half_len,
         require_verified,
         explain_verified,
     ))
 }
 
+fn print_diagnosis_line(
+    quality: &str,
+    half_len: usize,
+    accepted: bool,
+    certificate: Option<&ContinuousCertificate>,
+    check: Option<&SpecCheck>,
+) {
+    match (certificate, check) {
+        (Some(cert), Some(check)) => eprintln!(
+            "diagnose quality={quality} half_len={half_len} accepted={accepted} {}/{} passband={} ripple={} complex={} stop={} checks passband={} ripple={} complex={} stopband_band={} stopband_amp={}",
+            cert.up,
+            cert.down,
+            cert.passband_high_cycles_per_sample,
+            cert.passband_ripple_bound,
+            cert.passband_complex_error_bound,
+            cert.stopband.map_or_else(
+                || "none".to_string(),
+                |band| format!(
+                    "{}..{} amp<={}",
+                    band.low_cycles_per_sample,
+                    band.high_cycles_per_sample,
+                    band.amplitude_bound
+                )
+            ),
+            check.passband_covered,
+            check.ripple_ok,
+            check.complex_ok,
+            check.stopband_covered,
+            check.stopband_amplitude_ok,
+        ),
+        _ => eprintln!(
+            "diagnose quality={quality} half_len={half_len} accepted={accepted} certificate=none"
+        ),
+    }
+}
+
 fn cmd_design(args: &[String]) -> ExitCode {
     let result = (|| -> Result<String, String> {
-        let (spec, require_verified, explain_verified) = parse_design_args(args)?;
+        let (spec, half_len, require_verified, explain_verified) = parse_design_args(args)?;
+        if let Some(half_len) = half_len {
+            let resampler = Resampler::with_half_len(spec.up, spec.down, half_len)
+                .map_err(|e| e.to_string())?;
+            let verification = resampler.verify_spec(&spec).map_err(|e| e.to_string())?;
+            if explain_verified {
+                print_diagnosis_line(
+                    "custom",
+                    half_len,
+                    verification.accepted(),
+                    verification.certificate.as_ref(),
+                    verification.check.as_ref(),
+                );
+                eprintln!("diagnose accepted={} attempts=1", verification.accepted());
+            }
+            if require_verified && !verification.accepted() {
+                return Err(DesignError::NoCertifiedDesign.to_string());
+            }
+            let audit = resampler
+                .audit(
+                    spec.passband_cycles_per_sample,
+                    spec.stopband.map(|stop| stop.cycles_per_sample),
+                    spec.grid_points,
+                )
+                .map_err(|e| e.to_string())?;
+            let certificate = audit.certificate.map_or("none", |cert| cert.name);
+            let stop_gain = audit
+                .stopband_max_gain
+                .map_or_else(|| "none".to_string(), |value| format!("{value:.6e}"));
+            let stop_db = audit
+                .stopband_rejection_db()
+                .map_or_else(|| "none".to_string(), |value| format!("{value:.2}"));
+            let (status, verification) = if verification.accepted() {
+                (
+                    "verified",
+                    describe_continuous_certificate_cycles(
+                        verification
+                            .certificate
+                            .as_ref()
+                            .expect("accepted has certificate"),
+                    ),
+                )
+            } else if verification.certificate.is_some() {
+                (
+                    "audited",
+                    "audited: continuous certificate does not satisfy requested limits".to_string(),
+                )
+            } else {
+                (
+                    "audited",
+                    "audited: finite-grid measurements only; no continuous certificate".to_string(),
+                )
+            };
+            return Ok(format!(
+                "design up={} down={} quality=custom half_len={} taps={} work={} \
+                 pass_ripple={:.6e} pass_complex={:.6e} stop_gain={stop_gain} stop_db={stop_db} certificate={certificate} status={status}\n{verification}",
+                audit.up,
+                audit.down,
+                audit.half_len,
+                audit.taps,
+                resampler.work_samples(),
+                audit.passband_max_ripple,
+                audit.passband_max_complex_error,
+            ));
+        }
         if explain_verified {
             let diagnosis = spec.diagnose_verified().map_err(|e| e.to_string())?;
             for attempt in &diagnosis.attempts {
-                match (&attempt.certificate, attempt.check) {
-                    (Some(cert), Some(check)) => eprintln!(
-                        "diagnose quality={} half_len={} accepted={} {}/{} passband={} ripple={} complex={} stop={} checks passband={} ripple={} complex={} stopband_band={} stopband_amp={}",
-                        attempt.quality.as_str(),
-                        attempt.half_len,
-                        attempt.accepted(),
-                        cert.up,
-                        cert.down,
-                        cert.passband_high_cycles_per_sample,
-                        cert.passband_ripple_bound,
-                        cert.passband_complex_error_bound,
-                        cert.stopband.map_or_else(
-                            || "none".to_string(),
-                            |band| format!(
-                                "{}..{} amp<={}",
-                                band.low_cycles_per_sample,
-                                band.high_cycles_per_sample,
-                                band.amplitude_bound
-                            )
-                        ),
-                        check.passband_covered,
-                        check.ripple_ok,
-                        check.complex_ok,
-                        check.stopband_covered,
-                        check.stopband_amplitude_ok,
-                    ),
-                    _ => eprintln!(
-                        "diagnose quality={} half_len={} accepted=false certificate=none",
-                        attempt.quality.as_str(),
-                        attempt.half_len
-                    ),
-                }
+                print_diagnosis_line(
+                    attempt.quality.as_str(),
+                    attempt.half_len,
+                    attempt.accepted(),
+                    attempt.certificate.as_ref(),
+                    attempt.check.as_ref(),
+                );
             }
             eprintln!(
                 "diagnose accepted={} attempts={}",

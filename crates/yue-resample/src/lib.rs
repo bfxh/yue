@@ -311,6 +311,17 @@ pub enum DesignError {
     NoDesign,
     /// 没有任何标准质量档位的精确连续证书能证明完整请求规格。
     NoCertifiedDesign,
+    /// 规格的约分速率与所验证重采样器的速率不一致。
+    RatioMismatch {
+        /// 规格约分后的输出/输入速率分子。
+        spec_up: u32,
+        /// 规格约分后的输出/输入速率分母。
+        spec_down: u32,
+        /// 重采样器约分后的输出/输入速率分子。
+        resampler_up: u32,
+        /// 重采样器约分后的输出/输入速率分母。
+        resampler_down: u32,
+    },
 }
 
 impl From<ResampleError> for DesignError {
@@ -336,6 +347,15 @@ impl fmt::Display for DesignError {
             Self::NoDesign => f.write_str("no standard quality tier meets the requested limits"),
             Self::NoCertifiedDesign => f.write_str(
                 "no standard quality tier has a continuous certificate covering the full requested limits",
+            ),
+            Self::RatioMismatch {
+                spec_up,
+                spec_down,
+                resampler_up,
+                resampler_down,
+            } => write!(
+                f,
+                "spec ratio {spec_up}/{spec_down} does not match resampler ratio {resampler_up}/{resampler_down}"
             ),
         }
     }
@@ -509,6 +529,23 @@ impl VerifiedAttempt {
     }
 }
 
+/// 单个重采样器实例针对规格做严格连续证书检查的结果。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpecVerification {
+    /// 覆盖完整请求频带的连续证书；整数谓词不能证明时为 `None`。
+    pub certificate: Option<ContinuousCertificate>,
+    /// 证书与规格的逐项检查；证书不存在时为 `None`。
+    pub check: Option<SpecCheck>,
+}
+
+impl SpecVerification {
+    /// 证书存在且五项检查全部通过。
+    #[must_use]
+    pub fn accepted(&self) -> bool {
+        self.certificate.is_some() && self.check.is_some_and(SpecCheck::all_ok)
+    }
+}
+
 /// [`DesignSpec::diagnose_verified`] 的完整诊断结果。
 #[derive(Clone, Debug, PartialEq)]
 pub struct VerifiedDiagnosis {
@@ -620,19 +657,13 @@ impl DesignSpec {
                 Err(ResampleError::CoefficientsTooLarge { .. }) => continue,
                 Err(error) => return Err(error.into()),
             };
-            let Some(certificate) = cert::certify_for_spec(
-                resampler.up,
-                resampler.down,
-                resampler.half,
-                &resampler.coeffs,
-                self.passband_cycles_per_sample,
-                self.stopband.map(|stop| stop.cycles_per_sample),
-            ) else {
-                continue;
-            };
-            if !certificate.covers_spec(self) {
+            let verification = resampler.verify_spec(self)?;
+            if !verification.accepted() {
                 continue;
             }
+            let Some(certificate) = verification.certificate else {
+                continue;
+            };
             let mut audit = resampler.audit(
                 self.passband_cycles_per_sample,
                 self.stopband.map(|stop| stop.cycles_per_sample),
@@ -669,20 +700,12 @@ impl DesignSpec {
                 Err(ResampleError::CoefficientsTooLarge { .. }) => continue,
                 Err(error) => return Err(error.into()),
             };
-            let certificate = cert::certify_for_spec(
-                resampler.up,
-                resampler.down,
-                resampler.half,
-                &resampler.coeffs,
-                self.passband_cycles_per_sample,
-                self.stopband.map(|stop| stop.cycles_per_sample),
-            );
-            let check = certificate.map(|cert| cert.check_spec(self));
+            let verification = resampler.verify_spec(self)?;
             attempts.push(VerifiedAttempt {
                 quality,
                 half_len: resampler.half,
-                certificate,
-                check,
+                certificate: verification.certificate,
+                check: verification.check,
             });
         }
         let accepted = attempts.iter().any(VerifiedAttempt::accepted);
@@ -1197,6 +1220,47 @@ impl Resampler {
             }
         }
         (max_amp, max_complex)
+    }
+
+    /// 返回当前实例系数表与环形历史缓冲合计占用的 `i32` 样本数。
+    #[must_use]
+    pub fn work_samples(&self) -> usize {
+        self.coeffs.len() + self.ring.len()
+    }
+
+    /// 用覆盖完整请求频带的精确连续证书检查该实例是否满足 `spec`。
+    ///
+    /// 与 [`Resampler::audit`] 的有限网格测量不同，这里调用
+    /// `cert::certify_for_spec`（通带向上、阻带向下量化到 `1/4096`，证书频带为请求
+    /// 频带的超集）并对证书界做精确有理比较。适用于任意通过
+    /// [`Resampler::with_half_len`] 或 [`Resampler::with_quality`] 构造的实例。
+    /// 返回结果同时保留生成的证书（若有）和逐项检查，便于调用方诊断。
+    ///
+    /// # Errors
+    ///
+    /// 规格参数非法时返回对应 [`DesignError`]；规格约分后的速率与该实例不一致时
+    /// 返回 [`DesignError::RatioMismatch`]。
+    pub fn verify_spec(&self, spec: &DesignSpec) -> Result<SpecVerification, DesignError> {
+        spec.validate()?;
+        let (spec_up, spec_down) = reduced_ratio(spec.up, spec.down)?;
+        if spec_up != self.up || spec_down != self.down {
+            return Err(DesignError::RatioMismatch {
+                spec_up,
+                spec_down,
+                resampler_up: self.up,
+                resampler_down: self.down,
+            });
+        }
+        let certificate = cert::certify_for_spec(
+            self.up,
+            self.down,
+            self.half,
+            &self.coeffs,
+            spec.passband_cycles_per_sample,
+            spec.stopband.map(|stop| stop.cycles_per_sample),
+        );
+        let check = certificate.map(|cert| cert.check_spec(spec));
+        Ok(SpecVerification { certificate, check })
     }
 
     /// 对给定通带与可选阻带做数值频响审计（所有相位、有限网格最坏值）。
@@ -2276,6 +2340,71 @@ mod tests {
             .design_verified(),
             Err(DesignError::InvalidGrid)
         );
+    }
+
+    #[test]
+    fn verify_spec_checks_custom_resampler_and_rejects_mismatch() {
+        let spec = DesignSpec {
+            up: 1,
+            down: 2,
+            passband_cycles_per_sample: 0.18,
+            max_passband_ripple: 0.001,
+            max_passband_complex_error: Some(0.02),
+            stopband: Some(StopbandSpec {
+                cycles_per_sample: 0.35,
+                max_gain: 0.001,
+            }),
+            grid_points: 65,
+        };
+        let resampler = Resampler::with_half_len(1, 2, 32).unwrap();
+        let verification = resampler.verify_spec(&spec).unwrap();
+        assert!(verification.accepted());
+        let certificate = verification.certificate.unwrap();
+        assert!(certificate.covers_spec(&spec));
+        assert_eq!(verification.check, Some(certificate.check_spec(&spec)));
+        assert!(resampler.work_samples() > 0);
+
+        // 更短的系数表不能证明同一规格，且诊断保留逐项失败原因。
+        let draft = Resampler::with_half_len(1, 2, 16).unwrap();
+        let draft_verification = draft.verify_spec(&spec).unwrap();
+        assert!(!draft_verification.accepted());
+        assert!(draft.work_samples() < resampler.work_samples());
+        if let Some(draft_check) = draft_verification.check {
+            assert!(!draft_check.all_ok());
+        } else {
+            assert!(draft_verification.certificate.is_none());
+        }
+
+        // 极紧容差下证书仍然存在，但逐项检查失败。
+        let tight = DesignSpec {
+            max_passband_ripple: 1e-9,
+            max_passband_complex_error: Some(1e-9),
+            ..spec
+        };
+        let tight_verification = resampler.verify_spec(&tight).unwrap();
+        assert!(!tight_verification.accepted());
+        assert!(!tight_verification.check.unwrap().ripple_ok);
+
+        // 速率按约分后比较；2/4 与 1/2 等价，2/1 不匹配。
+        let unreduced = Resampler::with_half_len(2, 4, 32).unwrap();
+        assert!(unreduced.verify_spec(&spec).unwrap().accepted());
+        let mismatch = Resampler::with_half_len(2, 1, 16).unwrap();
+        assert_eq!(
+            mismatch.verify_spec(&spec),
+            Err(DesignError::RatioMismatch {
+                spec_up: 1,
+                spec_down: 2,
+                resampler_up: 2,
+                resampler_down: 1,
+            })
+        );
+
+        // 非法规格优先按 validate 顺序报错，而不是速率不匹配。
+        let bad = DesignSpec {
+            grid_points: 1,
+            ..spec
+        };
+        assert_eq!(resampler.verify_spec(&bad), Err(DesignError::InvalidGrid));
     }
 
     #[test]

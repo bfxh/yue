@@ -1293,3 +1293,127 @@ fn design_cli_explain_verified_reports_per_tier_checks() {
     );
     assert!(!stderr.contains("panicked"), "{stderr}");
 }
+
+#[test]
+fn design_cli_half_len_verifies_custom_resampler() {
+    let out = run(&[
+        "design",
+        "--up",
+        "1",
+        "--down",
+        "2",
+        "--pass",
+        "0.18",
+        "--ripple",
+        "0.001",
+        "--complex",
+        "0.02",
+        "--stop",
+        "0.35",
+        "--stop-gain",
+        "0.001",
+        "--grid",
+        "65",
+        "--half-len",
+        "32",
+        "--require-verified",
+        "--explain-verified",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let printed = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        printed.contains("design up=1 down=2 quality=custom half_len=32 taps=65"),
+        "{printed}"
+    );
+    assert!(printed.contains("status=verified"), "{printed}");
+    assert!(
+        printed.contains("verified: continuous 1/2 passband 0..369/2048 cycles/sample"),
+        "{printed}"
+    );
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("diagnose quality=custom half_len=32 accepted=true"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("diagnose accepted=true attempts=1"),
+        "{stderr}"
+    );
+
+    // 自定义 short half_len 未达到请求规格：默认降级为 audited，严格模式失败。
+    let audited = run(&[
+        "design",
+        "--up",
+        "1",
+        "--down",
+        "2",
+        "--pass",
+        "0.18",
+        "--ripple",
+        "0.001",
+        "--complex",
+        "0.02",
+        "--stop",
+        "0.35",
+        "--stop-gain",
+        "0.001",
+        "--grid",
+        "65",
+        "--half-len",
+        "16",
+    ]);
+    assert!(audited.status.success(), "{audited:?}");
+    let printed = String::from_utf8(audited.stdout).unwrap();
+    assert!(
+        printed.contains("design up=1 down=2 quality=custom half_len=16"),
+        "{printed}"
+    );
+    assert!(printed.contains("status=audited"), "{printed}");
+    assert!(!printed.contains("status=verified"), "{printed}");
+
+    let rejected = run(&[
+        "design",
+        "--up",
+        "1",
+        "--down",
+        "2",
+        "--pass",
+        "0.18",
+        "--ripple",
+        "0.001",
+        "--complex",
+        "0.02",
+        "--stop",
+        "0.35",
+        "--stop-gain",
+        "0.001",
+        "--grid",
+        "65",
+        "--half-len",
+        "16",
+        "--require-verified",
+    ]);
+    assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+    let stderr = String::from_utf8(rejected.stderr).unwrap();
+    assert!(
+        stderr.contains("continuous certificate covering the full requested limits"),
+        "{stderr}"
+    );
+
+    let bad = run(&[
+        "design",
+        "--up",
+        "1",
+        "--down",
+        "2",
+        "--pass",
+        "0.18",
+        "--ripple",
+        "0.001",
+        "--half-len",
+        "0",
+    ]);
+    assert_eq!(bad.status.code(), Some(1), "{bad:?}");
+    let stderr = String::from_utf8(bad.stderr).unwrap();
+    assert!(stderr.contains("half-len must be in 1..=128"), "{stderr}");
+}

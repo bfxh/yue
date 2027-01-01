@@ -78,6 +78,8 @@ cargo run -p yue-cli -- resample /tmp/tone.wav /tmp/tone-24k.wav --rate 24000
 cargo run -p yue-cli -- design --up 1 --down 2 --pass 0.18 --ripple 0.00034 --complex 0.00034 --stop 0.35 --stop-gain 0.00034
 # 加 --require-verified 则只接受覆盖完整请求频带且满足容差的精确连续证书；--explain-verified 输出逐档位诊断
 cargo run -p yue-cli -- design --up 1 --down 2 --pass 0.18 --ripple 0.001 --complex 0.02 --stop 0.35 --stop-gain 0.001 --require-verified --explain-verified
+# --half-len N 可对任意自定义抽头数做同一套完整请求严格证书检查（不搜索标准四档）
+cargo run -p yue-cli -- design --up 1 --down 2 --pass 0.18 --ripple 0.001 --complex 0.02 --stop 0.35 --stop-gain 0.001 --half-len 32 --require-verified
 cargo run -p yue-cli -- info /tmp/tone.wav
 cargo run -p yue-cli -- hash /tmp/tone.wav
 cargo run -p yue-cli -- doctor
