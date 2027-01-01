@@ -76,8 +76,8 @@ cargo run -p yue-cli -- resample /tmp/tone.wav /tmp/tone-24k.wav --rate 24000
 # 默认的 48k→44.1k / 44.1k→48k / 48k→24k 配置会额外打印 certified: 频带误差界
 # 任意比例：按通带纹波/复误差与降采样阻带指标自动挑质量档位（数值审计；已证配置会标出证书）
 cargo run -p yue-cli -- design --up 1 --down 2 --pass 0.18 --ripple 0.00034 --complex 0.00034 --stop 0.35 --stop-gain 0.00034
-# 加 --require-verified 则只接受覆盖完整请求频带且满足容差的精确连续证书
-cargo run -p yue-cli -- design --up 1 --down 2 --pass 0.18 --ripple 0.001 --complex 0.02 --stop 0.35 --stop-gain 0.001 --require-verified
+# 加 --require-verified 则只接受覆盖完整请求频带且满足容差的精确连续证书；--explain-verified 输出逐档位诊断
+cargo run -p yue-cli -- design --up 1 --down 2 --pass 0.18 --ripple 0.001 --complex 0.02 --stop 0.35 --stop-gain 0.001 --require-verified --explain-verified
 cargo run -p yue-cli -- info /tmp/tone.wav
 cargo run -p yue-cli -- hash /tmp/tone.wav
 cargo run -p yue-cli -- doctor
@@ -165,7 +165,7 @@ first non-active hop: bank:ui (Unknown(BankNotLoaded))
 
 当前是 **M1 内容库（本地 CAS + 清单签名 + 远端对象存储）+ M2 图执行器（含多相 FIR 边重采样接入）+ M3 帧编码接口层（PCM16 参考帧容器 + 有损后端适配层与 IMA ADPCM 后端 + 外部工厂骨架）+ M4 PHYS-AUDIO C1 离线桥（`yue` 侧）**。
 
-- [x] 17 个 crate，414 个 `#[test]`（全仓 415 passed；25 个集成/一致性测试文件与 25 个 CLI 端到端用例；`--all-features` 编译 `external-backend` 测试）
+- [x] 17 个 crate，415 个 `#[test]`（全仓 416 passed；25 个集成/一致性测试文件与 26 个 CLI 端到端用例；`--all-features` 编译 `external-backend` 测试）
 - [x] 除 `yue-abi` 仅放行 C 导出 `no_mangle` 属性（`deny(unsafe_code)`，无 unsafe 块/函数）外，全仓 `forbid(unsafe_code)`；`missing_docs`、workspace 统一 lint
 - [x] Lean 4 证明工程可编译，908 个定理（新增 `Square` 平方模型 `Yue.GraphSquare`、`Min`/`Max` 选择模型 `Yue.GraphMinMax`、`Const` 常量源模型 `Yue.GraphConst`、`Bias` 节点整数模型 `Yue.GraphBias`、`Abs` 节点整数模型 `Yue.GraphAbs`、`Clamp` 节点整数模型 `Yue.GraphClamp`、`DcBlock` 节点整数流式模型 `Yue.GraphDcBlock`、`Slew` 节点整数流式模型 `Yue.GraphSlew`、`Mul` 节点整数配对模型 `Yue.GraphMul`、`OnePole` 节点整数流式模型 `Yue.GraphOnePole`、`Biquad` 节点整数流式模型 `Yue.GraphBiquad`、`Fir` 节点整数流式模型 `Yue.GraphFir`、IMA 数值安全 `Yue.AdpcmState`、图拓扑/最长延迟 `Yue.GraphTopo`、多相 FIR 数值界与调度 `Yue.ResampleFir`、显式 IEEE CRC32 模型 `Yue.Crc32`、帧解码/编码/conceal 状态机无副作用 `Yue.FrameState`、`FrameConfig::validate` 边界 `Yue.FrameConfig`、任意 `beat`/`tick` 时间模型 `Yue.Time`，以及 YLA1 有损解码错误优先级 `Yue.LossyDecode`、YFR1 帧容器校验 `Yue.FrameWire`、C1 ABI 解码优先级 `Yue.AbiDecode`、HTTP 响应头 `Yue.Http`、C ABI 错误码 `Yue.Abi`、Voice 淘汰顺序/id 回绕、mix 长度上限、PHYS 行/事件上限模型）
 - [x] `yue-bank` 本地 CAS：内容寻址对象布局、原子写入、读回校验、清单核对、`yue store` 命令

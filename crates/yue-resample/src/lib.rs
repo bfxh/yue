@@ -448,18 +448,79 @@ pub struct DesignChoice {
     pub continuous_certificate: Option<ContinuousCertificate>,
 }
 
+/// 连续证书相对设计规格的逐项检查结果。
+///
+/// 五个布尔项分别对应：通带频带覆盖、纹波界、可选复误差界、阻带频带覆盖与
+/// 阻带幅度界。未请求阻带时两个阻带项恒为 `true`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpecCheck {
+    /// 证书通带上界是否覆盖请求通带上界。
+    pub passband_covered: bool,
+    /// 通带纹波上界是否不超过请求容差。
+    pub ripple_ok: bool,
+    /// 复误差上界是否不超过请求容差（未约束时为 `true`）。
+    pub complex_ok: bool,
+    /// 证书阻带下界是否不高于请求阻带下界（未请求阻带时为 `true`）。
+    pub stopband_covered: bool,
+    /// 阻带幅度上界是否不超过请求容差（未请求阻带时为 `true`）。
+    pub stopband_amplitude_ok: bool,
+}
+
+impl SpecCheck {
+    /// 所有检查项是否全部通过。
+    #[must_use]
+    pub const fn all_ok(self) -> bool {
+        self.passband_covered
+            && self.ripple_ok
+            && self.complex_ok
+            && self.stopband_covered
+            && self.stopband_amplitude_ok
+    }
+
+    /// 未通过的检查项数量（`0` 表示全部通过）。
+    #[must_use]
+    pub const fn failure_count(self) -> usize {
+        (!self.passband_covered) as usize
+            + (!self.ripple_ok) as usize
+            + (!self.complex_ok) as usize
+            + (!self.stopband_covered) as usize
+            + (!self.stopband_amplitude_ok) as usize
+    }
+}
+
+/// 单个标准档位在严格连续证书模式下的诊断记录。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VerifiedAttempt {
+    /// 该档位名称。
+    pub quality: ResampleQuality,
+    /// 该档位实际使用的单边抽头数。
+    pub half_len: usize,
+    /// 覆盖完整请求频带的连续证书；无法生成时为 `None`。
+    pub certificate: Option<ContinuousCertificate>,
+    /// 证书与规格的逐项比较；证书不存在时为 `None`。
+    pub check: Option<SpecCheck>,
+}
+
+impl VerifiedAttempt {
+    /// 该档位是否通过全部严格检查（证书存在且五项检查全通过）。
+    #[must_use]
+    pub fn accepted(&self) -> bool {
+        self.certificate.is_some() && self.check.is_some_and(SpecCheck::all_ok)
+    }
+}
+
+/// [`DesignSpec::diagnose_verified`] 的完整诊断结果。
+#[derive(Clone, Debug, PartialEq)]
+pub struct VerifiedDiagnosis {
+    /// 按实际抽头数从小到大排列的档位诊断记录。
+    pub attempts: Vec<VerifiedAttempt>,
+    /// 是否至少有一个档位通过全部严格检查。
+    pub accepted: bool,
+}
+
 impl DesignSpec {
-    /// 按通带与可选阻带验收条件挑选最小标准档位。
-    ///
-    /// 档位只在 `Draft`/`Standard`/`High`/`Ultra` 中搜索；对达到
-    /// [`MAX_HALF_LEN`] 后抽头数相同的档位只评估一次（按较低档位报告）。
-    /// 评估使用 [`Resampler::audit`] 的有限网格数值测量，不是形式化证书。
-    ///
-    /// # Errors
-    ///
-    /// 比例、频带、网格点数、容差非法时返回对应的 [`DesignError`]；
-    /// 没有任何标准档位满足要求时返回 [`DesignError::NoDesign`]。
-    pub fn design(&self) -> Result<DesignChoice, DesignError> {
+    /// 校验规格各参数，顺序与 [`Self::design`] 一致。
+    fn validate(&self) -> Result<(), DesignError> {
         validate_passband(self.passband_cycles_per_sample)?;
         validate_grid(self.grid_points)?;
         validate_tolerance(self.max_passband_ripple)?;
@@ -471,6 +532,11 @@ impl DesignSpec {
             validate_tolerance(stopband.max_gain)?;
         }
         let _ = Resampler::plan_default(self.up, self.down)?;
+        Ok(())
+    }
+
+    /// 按实际抽头数从小到大返回去重后的标准档位候选。
+    fn candidates(&self) -> Result<Vec<(usize, ResampleQuality)>, DesignError> {
         let mut candidates: Vec<(usize, ResampleQuality)> = Vec::new();
         for quality in ResampleQuality::ALL {
             let (_, _, half) = match Resampler::plan_quality(self.up, self.down, quality) {
@@ -483,6 +549,22 @@ impl DesignSpec {
             }
         }
         candidates.sort_by_key(|&(half, _)| half);
+        Ok(candidates)
+    }
+
+    /// 按通带与可选阻带验收条件挑选最小标准档位。
+    ///
+    /// 档位只在 `Draft`/`Standard`/`High`/`Ultra` 中搜索；对达到
+    /// [`MAX_HALF_LEN`] 后抽头数相同的档位只评估一次（按较低档位报告）。
+    /// 评估使用 [`Resampler::audit`] 的有限网格数值测量，不是形式化证书。
+    ///
+    /// # Errors
+    ///
+    /// 比例、频带、网格点数、容差非法时返回对应的 [`DesignError`]；
+    /// 没有任何标准档位满足要求时返回 [`DesignError::NoDesign`]。
+    pub fn design(&self) -> Result<DesignChoice, DesignError> {
+        self.validate()?;
+        let candidates = self.candidates()?;
         for (_, quality) in candidates {
             let resampler = match Resampler::with_quality(self.up, self.down, quality) {
                 Ok(resampler) => resampler,
@@ -530,29 +612,8 @@ impl DesignSpec {
     /// 参数非法时返回对应 [`DesignError`]；没有任何档位能给出覆盖请求规格的
     /// 连续证书时返回 [`DesignError::NoCertifiedDesign`]。
     pub fn design_verified(&self) -> Result<DesignChoice, DesignError> {
-        validate_passband(self.passband_cycles_per_sample)?;
-        validate_grid(self.grid_points)?;
-        validate_tolerance(self.max_passband_ripple)?;
-        if let Some(complex) = self.max_passband_complex_error {
-            validate_tolerance(complex)?;
-        }
-        if let Some(stopband) = self.stopband {
-            validate_stopband(self.passband_cycles_per_sample, stopband.cycles_per_sample)?;
-            validate_tolerance(stopband.max_gain)?;
-        }
-        let _ = Resampler::plan_default(self.up, self.down)?;
-        let mut candidates: Vec<(usize, ResampleQuality)> = Vec::new();
-        for quality in ResampleQuality::ALL {
-            let (_, _, half) = match Resampler::plan_quality(self.up, self.down, quality) {
-                Ok(plan) => plan,
-                Err(ResampleError::CoefficientsTooLarge { .. }) => continue,
-                Err(error) => return Err(error.into()),
-            };
-            if !candidates.iter().any(|&(h, _)| h == half) {
-                candidates.push((half, quality));
-            }
-        }
-        candidates.sort_by_key(|&(half, _)| half);
+        self.validate()?;
+        let candidates = self.candidates()?;
         for (_, quality) in candidates {
             let resampler = match Resampler::with_quality(self.up, self.down, quality) {
                 Ok(resampler) => resampler,
@@ -587,6 +648,45 @@ impl DesignSpec {
             });
         }
         Err(DesignError::NoCertifiedDesign)
+    }
+
+    /// 诊断每个标准档位为什么能或不能通过严格连续证书检查。
+    ///
+    /// 与 [`Self::design_verified`] 搜索相同的候选集合（按实际抽头数去重排序），
+    /// 对每个档位记录是否生成了覆盖完整请求频带的证书，以及证书相对请求规格的
+    /// 逐项比较结果。该函数仅做诊断，不改变档位选择，也不代替证书本身。
+    ///
+    /// # Errors
+    ///
+    /// 参数非法时返回对应 [`DesignError`]（与 [`Self::design_verified`] 相同）。
+    pub fn diagnose_verified(&self) -> Result<VerifiedDiagnosis, DesignError> {
+        self.validate()?;
+        let candidates = self.candidates()?;
+        let mut attempts = Vec::with_capacity(candidates.len());
+        for (_, quality) in candidates {
+            let resampler = match Resampler::with_quality(self.up, self.down, quality) {
+                Ok(resampler) => resampler,
+                Err(ResampleError::CoefficientsTooLarge { .. }) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let certificate = cert::certify_for_spec(
+                resampler.up,
+                resampler.down,
+                resampler.half,
+                &resampler.coeffs,
+                self.passband_cycles_per_sample,
+                self.stopband.map(|stop| stop.cycles_per_sample),
+            );
+            let check = certificate.map(|cert| cert.check_spec(self));
+            attempts.push(VerifiedAttempt {
+                quality,
+                half_len: resampler.half,
+                certificate,
+                check,
+            });
+        }
+        let accepted = attempts.iter().any(VerifiedAttempt::accepted);
+        Ok(VerifiedDiagnosis { attempts, accepted })
     }
 }
 
@@ -2120,6 +2220,21 @@ mod tests {
             ..spec
         };
         assert!(!certificate.covers_spec(&past_band));
+        let check = certificate.check_spec(&spec);
+        assert!(check.all_ok());
+        assert_eq!(check.failure_count(), 0);
+
+        let diagnosis = spec.diagnose_verified().unwrap();
+        assert!(diagnosis.accepted);
+        let standard = diagnosis
+            .attempts
+            .iter()
+            .find(|attempt| attempt.quality == ResampleQuality::Standard)
+            .unwrap();
+        assert_eq!(standard.half_len, 32);
+        assert!(standard.accepted());
+        assert_eq!(standard.certificate, Some(certificate));
+        assert_eq!(standard.check, Some(check));
 
         // 容差过紧或频率贴近 Nyquist 时没有覆盖完整请求的证书。
         let tight = DesignSpec {
@@ -2128,6 +2243,20 @@ mod tests {
             ..spec
         };
         assert_eq!(tight.design_verified(), Err(DesignError::NoCertifiedDesign));
+        let tight_diagnosis = tight.diagnose_verified().unwrap();
+        assert!(!tight_diagnosis.accepted);
+        let tight_standard = tight_diagnosis
+            .attempts
+            .iter()
+            .find(|attempt| attempt.quality == ResampleQuality::Standard)
+            .unwrap();
+        assert!(!tight_standard.accepted());
+        let tight_check = tight_standard.check.unwrap();
+        assert!(tight_check.passband_covered);
+        assert!(!tight_check.ripple_ok);
+        assert!(!tight_check.complex_ok);
+        assert!(tight_check.stopband_amplitude_ok);
+        assert!(tight_check.failure_count() >= 2);
         let edge = DesignSpec {
             passband_cycles_per_sample: 0.4999,
             max_passband_ripple: 100.0,

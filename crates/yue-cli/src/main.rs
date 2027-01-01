@@ -26,7 +26,7 @@ fn usage() -> ExitCode {
          yue info <file.wav>\n  \
          yue render <out.wav> [--rate N] [--freq HZ] [--secs S] [--amp A]\n  \
          yue resample <in.wav> <out.wav> --rate N [--quality draft|standard|high|ultra] [--half-len N]\n  \
-         yue design --up N --down N --pass CYC --ripple R [--complex R] [--stop CYC --stop-gain G] [--grid N] [--require-verified]\n  \
+         yue design --up N --down N --pass CYC --ripple R [--complex R] [--stop CYC --stop-gain G] [--grid N] [--require-verified] [--explain-verified]\n  \
          yue doctor\n  \
          yue store put <root> <file>\n  \
          yue store get <root> <hash> <out>\n  \
@@ -533,7 +533,7 @@ fn cmd_resample(input: &str, output: &str, args: &[String]) -> ExitCode {
 
 const DESIGN_DEFAULT_GRID: usize = 128;
 
-fn parse_design_args(args: &[String]) -> Result<(DesignSpec, bool), String> {
+fn parse_design_args(args: &[String]) -> Result<(DesignSpec, bool, bool), String> {
     let mut up = None;
     let mut down = None;
     let mut pass = None;
@@ -543,14 +543,20 @@ fn parse_design_args(args: &[String]) -> Result<(DesignSpec, bool), String> {
     let mut stop_gain = None;
     let mut grid = None;
     let mut require_verified = false;
+    let mut explain_verified = false;
     let mut i = 0;
     while i < args.len() {
         let name = args[i].as_str();
-        if name == "--require-verified" {
-            if require_verified {
-                return Err("duplicate --require-verified".to_string());
+        if name == "--require-verified" || name == "--explain-verified" {
+            let slot = if name == "--require-verified" {
+                &mut require_verified
+            } else {
+                &mut explain_verified
+            };
+            if *slot {
+                return Err(format!("duplicate {name}"));
             }
-            require_verified = true;
+            *slot = true;
             i += 1;
             continue;
         }
@@ -649,12 +655,55 @@ fn parse_design_args(args: &[String]) -> Result<(DesignSpec, bool), String> {
             grid_points: grid.unwrap_or(DESIGN_DEFAULT_GRID),
         },
         require_verified,
+        explain_verified,
     ))
 }
 
 fn cmd_design(args: &[String]) -> ExitCode {
     let result = (|| -> Result<String, String> {
-        let (spec, require_verified) = parse_design_args(args)?;
+        let (spec, require_verified, explain_verified) = parse_design_args(args)?;
+        if explain_verified {
+            let diagnosis = spec.diagnose_verified().map_err(|e| e.to_string())?;
+            for attempt in &diagnosis.attempts {
+                match (&attempt.certificate, attempt.check) {
+                    (Some(cert), Some(check)) => eprintln!(
+                        "diagnose quality={} half_len={} accepted={} {}/{} passband={} ripple={} complex={} stop={} checks passband={} ripple={} complex={} stopband_band={} stopband_amp={}",
+                        attempt.quality.as_str(),
+                        attempt.half_len,
+                        attempt.accepted(),
+                        cert.up,
+                        cert.down,
+                        cert.passband_high_cycles_per_sample,
+                        cert.passband_ripple_bound,
+                        cert.passband_complex_error_bound,
+                        cert.stopband.map_or_else(
+                            || "none".to_string(),
+                            |band| format!(
+                                "{}..{} amp<={}",
+                                band.low_cycles_per_sample,
+                                band.high_cycles_per_sample,
+                                band.amplitude_bound
+                            )
+                        ),
+                        check.passband_covered,
+                        check.ripple_ok,
+                        check.complex_ok,
+                        check.stopband_covered,
+                        check.stopband_amplitude_ok,
+                    ),
+                    _ => eprintln!(
+                        "diagnose quality={} half_len={} accepted=false certificate=none",
+                        attempt.quality.as_str(),
+                        attempt.half_len
+                    ),
+                }
+            }
+            eprintln!(
+                "diagnose accepted={} attempts={}",
+                diagnosis.accepted,
+                diagnosis.attempts.len()
+            );
+        }
         let choice = if require_verified {
             spec.design_verified()
         } else {

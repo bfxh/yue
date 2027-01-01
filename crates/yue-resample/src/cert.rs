@@ -9,7 +9,7 @@
 
 use yue_core::ONE;
 
-use crate::{CertifiedStopband, DesignSpec, Rational};
+use crate::{CertifiedStopband, DesignSpec, Rational, SpecCheck};
 
 /// 证书频带量化分母（2^12）。通带向下、阻带向上取整到该网格。
 const BAND_SCALE: u64 = 4096;
@@ -73,32 +73,44 @@ impl ContinuousCertificate {
             .map(|band| band.high_cycles_per_sample.scaled(input_sample_rate))
     }
 
-    /// 判断该证书是否覆盖并满足 `spec` 的完整请求。
+    /// 逐项检查该证书是否覆盖并满足 `spec` 的完整请求。
     ///
-    /// 检查项：证书通带上界按精确有理比较 `>=` 请求通带上界；纹波、可选复误差
-    /// 以及（若请求阻带）阻带下界与幅度界按精确有理比较满足请求容差与频带。
     /// 比较按 IEEE-754 二进制值展开，不引入新的浮点舍入。这里不重新检查
     /// `up`/`down`/`half_len`，调用方需确保证书与设计匹配。
     #[must_use]
-    pub fn covers_spec(&self, spec: &DesignSpec) -> bool {
-        let passband_covers = self
+    pub fn check_spec(&self, spec: &DesignSpec) -> SpecCheck {
+        let passband_covered = self
             .passband_high_cycles_per_sample
             .ge_f64(spec.passband_cycles_per_sample);
         let ripple_ok = self.passband_ripple_bound.le_f64(spec.max_passband_ripple);
         let complex_ok = spec
             .max_passband_complex_error
             .is_none_or(|limit| self.passband_complex_error_bound.le_f64(limit));
-        let stopband_ok = match (self.stopband, spec.stopband) {
-            (None, None) => true,
-            (Some(certified), Some(requested)) => {
+        let (stopband_covered, stopband_amplitude_ok) = match (self.stopband, spec.stopband) {
+            (None, None) => (true, true),
+            (Some(certified), Some(requested)) => (
                 certified
                     .low_cycles_per_sample
-                    .le_f64(requested.cycles_per_sample)
-                    && certified.amplitude_bound.le_f64(requested.max_gain)
-            }
-            _ => false,
+                    .le_f64(requested.cycles_per_sample),
+                certified.amplitude_bound.le_f64(requested.max_gain),
+            ),
+            _ => (false, false),
         };
-        passband_covers && ripple_ok && complex_ok && stopband_ok
+        SpecCheck {
+            passband_covered,
+            ripple_ok,
+            complex_ok,
+            stopband_covered,
+            stopband_amplitude_ok,
+        }
+    }
+
+    /// 判断该证书是否覆盖并满足 `spec` 的完整请求。
+    ///
+    /// 等价于 `self.check_spec(spec).all_ok()`。
+    #[must_use]
+    pub fn covers_spec(&self, spec: &DesignSpec) -> bool {
+        self.check_spec(spec).all_ok()
     }
 }
 

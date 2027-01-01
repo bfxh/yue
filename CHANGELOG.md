@@ -6,6 +6,7 @@
 
 ### 新增
 
+- `yue-resample` 严格证书逐项诊断与 `yue design --explain-verified`（2027-01-01）：新增 `SpecCheck`（`passband_covered`/`ripple_ok`/`complex_ok`/`stopband_covered`/`stopband_amplitude_ok`、`all_ok`、`failure_count`）与 `ContinuousCertificate::check_spec`；新增 `DesignSpec::diagnose_verified()` 返回 `VerifiedDiagnosis` 与每个标准档位的 `VerifiedAttempt { quality, half_len, certificate, check }`，用于区分“无法生成证书”和“某一项界/频带未达请求”；`yue design` 新增 `--explain-verified` 在标准错误输出逐档位诊断（可与 `--require-verified` 同用），并重构 `DesignSpec` 的参数校验与候选枚举复用。新增 1 个 CLI 端到端测试并扩展严格证书单元测试（全仓 415 个 `#[test]` / 416 passed，`yue-cli` 26 个端到端用例）；同步 `docs/specs/RESAMPLE.md` 与 `README.md`。
 - `yue-resample` 完整请求频带的精确连续证书与 `design_verified` / `--require-verified`（2027-01-01）：`ContinuousCertificate::covers_spec` 按 IEEE-754 二进制精确有理比较检查证书是否覆盖请求通带/阻带并满足纹波、复误差与阻带幅度容差；`cert::certify_for_spec` 将通带向上、阻带向下量化到 `1/4096` 生成请求频带的超集证书（现有 `continuous_certificate` 仍为向下/向上量化的子集语义，不变）；新增 `DesignSpec::design_verified()` 在标准四档中按抽头从小到大搜索同时满足连续证书与完整规格的档位，失败返回 `DesignError::NoCertifiedDesign`。`yue design` 新增 `--require-verified` 开关（默认 `design()` 行为与输出不变）。新增 `yue-resample` 严格覆盖/边界/无证书回归测试与 1 个 CLI 端到端测试（全仓 414 个 `#[test]` / 415 passed，`yue-resample` 31 个单元测试）；同步 `docs/specs/RESAMPLE.md` 与 `README.md`。
 
 ### 变更

@@ -1220,3 +1220,76 @@ fn design_cli_require_verified_only_accepts_full_band_certificate() {
     );
     assert!(!stderr.contains("panicked"), "{stderr}");
 }
+
+#[test]
+fn design_cli_explain_verified_reports_per_tier_checks() {
+    let out = run(&[
+        "design",
+        "--up",
+        "1",
+        "--down",
+        "2",
+        "--pass",
+        "0.18",
+        "--ripple",
+        "0.001",
+        "--complex",
+        "0.02",
+        "--stop",
+        "0.35",
+        "--stop-gain",
+        "0.001",
+        "--grid",
+        "65",
+        "--require-verified",
+        "--explain-verified",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("diagnose quality=standard half_len=32 accepted=true"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("checks passband=true ripple=true complex=true"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("diagnose accepted=true attempts=4"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("certificate=none"), "{stderr}");
+
+    let tight = run(&[
+        "design",
+        "--up",
+        "1",
+        "--down",
+        "2",
+        "--pass",
+        "0.18",
+        "--ripple",
+        "1e-9",
+        "--complex",
+        "1e-9",
+        "--grid",
+        "65",
+        "--require-verified",
+        "--explain-verified",
+    ]);
+    assert_eq!(tight.status.code(), Some(1), "{tight:?}");
+    let stderr = String::from_utf8(tight.stderr).unwrap();
+    assert!(
+        stderr.contains("diagnose accepted=false attempts=4"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("checks passband=true ripple=false complex=false"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("continuous certificate covering the full requested limits"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}

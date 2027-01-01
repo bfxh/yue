@@ -256,7 +256,7 @@
   `DesignChoice`（含质量档位、数值审计、工作集样本数与 `continuous_certificate`）；四档都不满足返回
   `DesignError::NoDesign`。这属于当前窗函数 sinc 设计族内的**自动档位选择**，不是任意滤波器综合器；
   采样网格上的数值满足仍不等于连续频带的数学证明，最终是否 `verified` 以连续证书是否成功为准。
-- CLI：`yue design --up N --down N --pass CYC --ripple R [--complex R] [--stop CYC --stop-gain G] [--grid N] [--require-verified]`
+- CLI：`yue design --up N --down N --pass CYC --ripple R [--complex R] [--stop CYC --stop-gain G] [--grid N] [--require-verified] [--explain-verified]`
   （`--grid` 默认 128，范围 `2..=4096`；`--stop`/`--stop-gain` 必须成对；严格拒绝未知/重复/非有限参数）。
   输出 `up/down/quality/half_len/taps/work/pass_ripple/pass_complex/stop_gain/stop_db/certificate/status`；
   无阻带时 `stop_gain=none stop_db=none`。`status=verified` 时追加 `verified: continuous ...` 行，
@@ -264,7 +264,9 @@
   `audited: finite-grid measurements only; no continuous certificate`。默认 `design()` 以网格审计选档，
   `status=verified` 只表示该档位能生成覆盖量化子区间的连续证书；`--require-verified` 改用
   `DesignSpec::design_verified()`，要求证书覆盖完整请求频带并满足请求容差，否则命令失败
-  （`DesignError::NoCertifiedDesign`）。
+  （`DesignError::NoCertifiedDesign`）。`--explain-verified` 在标准错误输出每个标准档位的诊断行
+  （`diagnose quality=... half_len=... accepted=...` 及逐项 `checks passband/ripple/complex/stopband_band/stopband_amp`），
+  区分“没有生成证书”与“证书存在但某一项界/频带不满足请求”。
 
 ### 9.1 任意设计连续频带证书
 
@@ -286,7 +288,13 @@
   `certify_for_spec`：通带向上取整 `n=ceil(passband*S)`、阻带向下取整 `m=floor(stopband*S)`（仍限制
   `1≤n,m<2048`），证书频带为请求频带的超集（而非子集），并用覆盖后的边界估计误差界；整数谓词更严格，
   无档位通过时返回 `DesignError::NoCertifiedDesign`，成功时选择中的 `continuous_certificate` 必满足
-  `covers_spec`。`Rational` 与 `f64` 的比较按 IEEE-754 二进制值展开，不引入浮点舍入。
+  `covers_spec`。`ContinuousCertificate::check_spec(spec)` 返回五项布尔 `SpecCheck`
+  （`passband_covered`/`ripple_ok`/`complex_ok`/`stopband_covered`/`stopband_amplitude_ok`，
+  提供 `all_ok` 与 `failure_count`；`covers_spec` 等价于 `check_spec(...).all_ok()`）。
+  `DesignSpec::diagnose_verified()` 对同一组去重排序候选返回 `VerifiedDiagnosis`
+  （含每个 `VerifiedAttempt { quality, half_len, certificate, check }` 与 `accepted` 汇总），
+  供 CLI `--explain-verified` 与库调用定位失败原因。`Rational` 与 `f64` 的比较按 IEEE-754
+  二进制值展开，不引入浮点舍入。
 - 证书界：通带纹波 `≤ 1/(2*ripple-1)`、复误差 `≤ err`（`err<1`，由 `π≤7/2` 与 `slope` 得出）、
   导数 `≤ 1/slope`；阻带幅度 `≤ 1/q`。`Fir.Certificate` 证明对应通用行/全相位/整表定理
   （`pass_power_general`、`row_pass_general`、`row_stop_general`、`certificate_pass_rows`、
