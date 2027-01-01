@@ -8,3 +8,4 @@ public import Fir.ComplexBound
 public import Fir.RatioCover
 public import Fir.RatioQuantize
 public import Fir.RatioSlope
+public import Fir.RatioSearch
