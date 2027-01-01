@@ -243,4 +243,12 @@ theorem certificate_stop_rows_at_rated_band_required_stop
     (den := den) (n := n) (r := r) (d := d) (q := q) (rows := rows)
     hv hq hpick _hrows hqNat hlen hok hreq hpi
 
+/-- `minimum_slope` never exceeds `MAX_GAIN_DEN` on the quantized passband
+    domain, matching the Rust acceptance filter `x <= MAX_GAIN_DEN`. -/
+theorem minimumSlope_le_maxGainDenNat {passN : ℕ} (hpass : passN < bandHalfNat) :
+    minimumSlope passN ≤ maxGainDenNat := by
+  have h := minimumSlope_le_four hpass
+  unfold maxGainDenNat
+  omega
+
 end Fir

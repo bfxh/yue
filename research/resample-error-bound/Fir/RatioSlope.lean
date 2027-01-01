@@ -342,4 +342,26 @@ theorem certificate_pass_rows_at_rated_band_minimum_slope
     (slope := slope) (e := e) (rows := rows) (δ := δ)
     hu hv hq hpick hr hδ ht _hrows hok he⟩
 
+/-- For every quantized passband index (`pass_n < 2048`), `minimum_slope` is at
+    most `4`. -/
+theorem minimumSlope_le_four {passN : ℕ} (hpass : passN < bandHalfNat) :
+    minimumSlope passN ≤ 4 := by
+  have hpass' : passN < 2048 := by
+    unfold bandHalfNat at hpass
+    omega
+  have h1 : fromErrNum passN ≤ 4 := by
+    unfold fromErrNum
+    rw [ceilDiv_le_iff (by unfold twoPiDenNat bandScaleNat errorScaleNat; norm_num)]
+    unfold twoPiNumNat twoPiDenNat bandScaleNat errorScaleNat
+    omega
+  have h2 : fromPiNum passN ≤ 4 := by
+    unfold fromPiNum
+    have hdiv : (twoPiNumNat * passN) / (twoPiDenNat * bandScaleNat) ≤ 3 := by
+      rw [Nat.div_le_iff_le_mul (by unfold twoPiDenNat bandScaleNat; norm_num)]
+      unfold twoPiNumNat twoPiDenNat bandScaleNat
+      omega
+    omega
+  unfold minimumSlope
+  exact Nat.max_le.mpr ⟨Nat.max_le.mpr ⟨h1, h2⟩, by norm_num⟩
+
 end Fir

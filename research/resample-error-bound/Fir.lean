@@ -11,3 +11,6 @@ public import Fir.RatioSlope
 public import Fir.RatioSearch
 public import Fir.RatioThreshold
 public import Fir.RatioMaximize
+public import Fir.RatioPreparedPower
+public import Fir.RatioCertify
+public import Fir.RatioEstimate
