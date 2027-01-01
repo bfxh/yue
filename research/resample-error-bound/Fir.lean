@@ -23,3 +23,5 @@ public import Fir.RatioPruneBridge
 public import Fir.RatioCovers
 
 public import Fir.RatioHalfSearch
+
+public import Fir.RatioMinHalf
