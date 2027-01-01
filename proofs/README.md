@@ -7,7 +7,7 @@ cd proofs
 lake build          # 首次会下载 Lean 4.37.1
 ```
 
-当前 47 个模块、1033 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
+当前 48 个模块、1039 个定理，全部通过，无 `sorry`、无自定义 `axiom`。
 
 ## 目录
 
@@ -50,6 +50,7 @@ proofs/
     ├── CertSuggest.lean # 证书建议容差的二进向上取整与覆盖/最小性模型（20 条）
     ├── F64Upper.lean   # binary64 位解码/nextUp 与 upper_f64 最小覆盖选择模型（26 条）
     ├── F64Round.lean   # u32 有理数 IEEE-754 RNE 除法模型、IsRNE 与 upper_f64 端到端最小覆盖（45 条）
+    ├── F64Cmp.lean     # cmp_nonneg_f64 整数位级比较模型与精确交叉相乘等价、checked_mul/前导零快捷分支（6 条）
     ├── CertPrune.lean  # 相位剪枝阈值、最小阈值与向下封闭证书谓词模型（11 条）
     └── Voice.lean      # 语音池容量、严格更低优先级抢占、最小 victim、虚拟化、stop/revive 状态机、id 不变量与 active_ids_into 前缀写入/错误语义（76 条）
 ```

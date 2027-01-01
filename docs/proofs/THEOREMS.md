@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **47 个模块、1033 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **48 个模块、1039 个定理**。
 
 ## 逐条清单
 
@@ -659,7 +659,20 @@ x >  ONE →  ONE
 | `rneDivBits_upperStep_least_cover` | 接 `upperStep_minimal`：`upperStep num den (rneDivBits num den)` 覆盖 `num/den` 且是所有合法位模式中的最小覆盖者 |
 | `absDiff_*` / `AP_*` / `qdenP_*` / `succ_qdenP_*` / `mul_pow_le_iff` | 距离、乘积重排与最小覆盖算术辅助引理 |
 
-该模块建模 IEEE-754 RNE 除法规格与 `upper_f64` 的端到端决策，不执行或抽取真实硬件 `f64` 除法指令；Rust `f64::from(u32)`、`to_bits`、`next_up`、`cmp_nonneg_f64` 的逐位实现仍是 Rust 到 Lean 的接口前提（`Rational::value()` 在 u32 分子分母下无次正规/溢出，与 `rneDivBits` 对应）。Rust 侧 `cmp_nonneg_f64` 已修复 `0` 对次正规数误走溢出分支返回 `Greater` 的真实 bug（现返回 `Less`），并新增 `rational_bit_level_boundaries_match_exact_cross_multiplication` 宿主位级边界测试覆盖 `0`、最小次正规、`1/u32::MAX`、`u32::MAX` 与相邻浮点方向；这属于测试与接口假设核对，不是逐位形式化精化。
+该模块建模 IEEE-754 RNE 除法规格与 `upper_f64` 的端到端决策，不执行或抽取真实硬件 `f64` 除法指令；Rust `f64::from(u32)`、`to_bits`、`next_up` 的逐位实现仍是 Rust 到 Lean 的接口前提（`Rational::value()` 在 u32 分子分母下无次正规/溢出，与 `rneDivBits` 对应）。`cmp_nonneg_f64` 的整数比较算法另由 `Yue/F64Cmp.lean` 建模并证明等于精确交叉相乘比较；Rust 侧 `cmp_nonneg_f64` 已修复 `0` 对次正规数误走溢出分支返回 `Greater` 的真实 bug（现返回 `Less`），并新增 `rational_bit_level_boundaries_match_exact_cross_multiplication` 宿主位级边界测试覆盖 `0`、最小次正规、`1/u32::MAX`、`u32::MAX` 与相邻浮点方向；该测试与接口假设核对本身不是 Rust 源码到 Lean 的逐位精化。
+
+### `Yue/F64Cmp.lean`（6 条）
+
+模型：在 `Yue.F64Upper.F64Bits` 上逐分支复刻 `Rational::cmp_nonneg_f64` 的整数比较算法。`leadingZeros128 x` 返回 128 位无符号数的前导零计数，`checkedMul128 a b` 对应 `u128::checked_mul`（乘积小于 `2^128` 时返回 `some (a*b)`，否则 `none`）；`cmpNonnegF64 num den b` 覆盖零值快路径、次正规数（`shift = 1074`）、正常数正指数分支（`1075 ≤ exp`，先 `checkedMul128 den mantissa`，溢出或移位过大快捷返回 `Less`）和负指数分支（`shift = 1075 - exp`，零分子快捷返回 `Less`，移位过大或前导零不足快捷返回 `Greater`）；`exactCmp num den b := compare (num * 2^1074) (b.scaled * den)` 是精确交叉相乘比较。
+
+| 定理 | 内容 |
+| --- | --- |
+| `compare_mul_pos` | 正整数乘子保持 `Nat.compare` 结果 |
+| `mul_lt_two_pow` / `checkedMul128_eq_some` | 两侧分别小于 `2^m`/`2^n` 的乘积小于 `2^(m+n)`；乘积小于 `2^128` 时 `checkedMul128` 返回 `some (a*b)` |
+| `pow128_le_of_leadingZeros_lt` / `pow128_le_of_shift_ge` | 前导零计数小于移位量或移位量至少 128 时，移位结果至少为 `2^128` |
+| `cmpNonnegF64_eq_exact` | 在 `num,den ≤ 2^32-1`、`den ≥ 1`、`b.WellFormed` 前提下，逐分支整数模型等于精确交叉相乘比较 |
+
+该模块建模的是 Rust 整数算法的 `Nat`/`Ordering` 位级代数模型，不建模 `f64::to_bits()` 位提取、真实硬件 `f64` 指令或编译器溢出检查；`phases_can_meet_spec` 的完整整数实现、以及 Rust 源码到 Lean 的自动抽取仍是接口前提。
 
 ### 独立研究：多相 FIR 解析界（不计入主工程条数）
 
@@ -1304,7 +1317,7 @@ x >  ONE →  ONE
 | `Voice.activeCount` / `pickVictim` / `start` / `stop` / `revive` / `dropFirstState` / `dropOldestRetained` / `activeIds` / `writeActiveAux` / `activeIdsInto`（`Nat`、`List Voice`、`List Nat`） | `yue_voice::Pool::{start, stop, revive, evict_oldest_retained, active_ids, active_ids_into}`（`u32`/`u8`/`u64`、`Vec`、`&mut [u32]`） | 只建模容量上限、严格更低优先级抢占、最小键 victim、虚拟化、`stop`/`revive` 状态机语义、id 唯一/新鲜不变量、淘汰保留语音时的 `Stopped` 优先于 `Virtual` 顺序模型，以及 `active_ids_into` 的纯函数前缀写入/尾部保持/容量不足错误语义；未建模 `Vec` 分配/容量、整数宽度与 `next_id` 回绕、原地可变切片/别名、panic 边界或 Rust 实现精化 | **无** |
 | `Wire.leBytesAux` / `beBytesAux` / `fromLE` / `fromBE` / `takeN` / `dropN` / `decodeFieldsLE` / `decodeFieldsBE` / `abiV1Widths` / `fieldOffsets` / `parseWireHeader` / `validateHeader` / `checkPacketLen` / `validatePacket`（`Nat`、`List Nat`、`List (Nat × Nat)`、`Except WireError ...`） | `yue_codec::lossy_wire::{encode_prefix, encode_header, read_header, check_packet_len, ...}`；`yue_conformance/tests/wire_fields.rs` 与 `phys_abi.rs` 的独立字节模型；`yue_phys::{ABI_OFFSET_*, ABI_FIELD_WIDTHS, decode_abi_impulse_v1}` | 只建模小端/大端数值往返、字符串接编解码、字段流精确长度判定（长度等于宽度和才成功）、`YLA1` 字段宽度 22/26、前缀/头部累计偏移、26 字节头部解析、`YLA1` 校验短路顺序与八种错误变体（含长度溢出/截断/尾随与 CRC 相等判定），以及 C1 64 字节布局的宽度/累计偏移/保留零判定；未建模 Rust `to_le_bytes` / `from_le_bytes` 逐位精化、切片边界与错误返回、`f32` 位模式与有限性、CRC32 多项式数值与检错性质、Rust `parse_packet` 的无副作用精化、`FrameError`/`PhysError` 实际构造、外部后端工厂或 `yue-phys` JSON 解析器/比较器 | **无** |
 
-因此，README 里只说"1033 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"1039 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。
