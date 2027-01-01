@@ -27,6 +27,8 @@ import Yue.ResampleFir
 import Yue.CertCover
 import Yue.CertSuggest
 import Yue.F64Upper
+import Yue.F64Round
+import Yue.CertPrune
 import Yue.Auth
 import Yue.Remote
 import Yue.Frame

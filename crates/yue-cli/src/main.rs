@@ -933,7 +933,14 @@ fn cmd_design(args: &[String]) -> ExitCode {
             .stopband_rejection_db()
             .map_or_else(|| "none".to_string(), |value| format!("{value:.2}"));
         let (status, verification) = match choice.continuous_certificate {
-            Some(cert) => ("verified", describe_continuous_certificate_cycles(&cert)),
+            Some(cert) if cert.covers_spec(&spec) => {
+                ("verified", describe_continuous_certificate_cycles(&cert))
+            }
+            Some(_) => (
+                "audited",
+                "audited: continuous certificate covers only a quantized subset or misses requested limits"
+                    .to_string(),
+            ),
             None => (
                 "audited",
                 "audited: finite-grid measurements only; no continuous certificate".to_string(),

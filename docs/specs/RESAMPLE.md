@@ -255,16 +255,18 @@
   `Draft`/`Standard`/`High`/`Ultra` 四档中按实际抽头数从小到大搜索，返回首个全部满足的
   `DesignChoice`（含质量档位、数值审计、工作集样本数与 `continuous_certificate`）；四档都不满足返回
   `DesignError::NoDesign`。这属于当前窗函数 sinc 设计族内的**自动档位选择**，不是任意滤波器综合器；
-  采样网格上的数值满足仍不等于连续频带的数学证明，最终是否 `verified` 以连续证书是否成功为准。
+  采样网格上的数值满足仍不等于连续频带的数学证明；`design()` 命中后优先调用 `verify_spec(self)` 尝试附加覆盖完整请求频带且满足容差的连续证书，最终是否 `verified` 以 `continuous_certificate` 存在且 `covers_spec(&spec)` 为准。
 - CLI：`yue design --up N --down N --pass CYC --ripple R [--complex R] [--stop CYC --stop-gain G] [--grid N] [--half-len N | --min-half-len] [--require-verified] [--explain-verified] [--suggest-verified]`
   （`--grid` 默认 128，范围 `2..=4096`；`--stop`/`--stop-gain` 必须成对；严格拒绝未知/重复/非有限参数）。
   输出 `up/down/quality/half_len/taps/work/pass_ripple/pass_complex/stop_gain/stop_db/certificate/status`；
-  无阻带时 `stop_gain=none stop_db=none`。`status=verified` 时追加 `verified: continuous ...` 行，
-  给出通带/阻带周期/样本、纹波、复误差、导数和阻带幅度界；否则 `status=audited` 并追加
-  `audited: finite-grid measurements only; no continuous certificate`。默认 `design()` 以网格审计选档，
-  `status=verified` 只表示该档位能生成覆盖量化子区间的连续证书；`--require-verified` 改用
-  `DesignSpec::design_verified()`，要求证书覆盖完整请求频带并满足请求容差，否则命令失败
-  （`DesignError::NoCertifiedDesign`）。`--explain-verified` 在标准错误输出每个标准档位的诊断行
+  无阻带时 `stop_gain=none stop_db=none`。仅当 `continuous_certificate` 存在且
+  `covers_spec(&spec)` 通过时输出 `status=verified` 并追加 `verified: continuous ...` 行，给出通带/阻带
+  周期/样本、纹波、复误差、导数和阻带幅度界；否则输出 `status=audited`，有证书但未覆盖完整请求频带/
+  未达请求界时追加 `audited: continuous certificate covers only a quantized subset or misses requested limits`，
+  无证书时追加 `audited: finite-grid measurements only; no continuous certificate`。默认 `design()` 以网格
+  审计选档，命中后优先尝试 `verify_spec(self)` 附加覆盖完整请求频带的证书，失败则回退保留量化子集证书；
+  `--require-verified` 改用 `DesignSpec::design_verified()`，要求证书覆盖完整请求频带并满足请求容差，
+  否则命令失败（`DesignError::NoCertifiedDesign`）。`--explain-verified` 在标准错误输出每个标准档位的诊断行
   （`diagnose quality=... half_len=... accepted=...` 及逐项 `checks passband/ripple/complex/stopband_band/stopband_amp`），
   区分“没有生成证书”与“证书存在但某一项界/频带不满足请求”。`--half-len N`（`1..=128`）绕过标准四档
   搜索，用 `Resampler::with_half_len` 构造单个自定义实例并经 `Resampler::verify_spec` 做同一套完整请求
@@ -322,7 +324,14 @@
   另由主证明工程 `proofs/Yue/CertCover.lean`（23 条，`Yue.CertCover`）建模：`gridCeil`/`gridFloor`
   的上下界、最小/最大性、半采样率端点与单调性，以及 `covers` 五项检查的分解与弱化传递；
   `Rational::upper_f64` 的位解码/`nextUp`/最小覆盖选择由 `proofs/Yue/F64Upper.lean`（26 条，
-  `Yue.F64Upper`）建模，硬件 `f64` 除法舍入仍未形式化。
+  `Yue.F64Upper`）建模；`Rational::value()` 的 IEEE-754 RNE 除法规格、`IsRNE` 与
+  `upperStep` 最小覆盖端到端链路由 `proofs/Yue/F64Round.lean`（45 条，`Yue.F64Round`）建模
+  （真实硬件除法指令与 Rust 位操作实现仍是接口前提）；相位剪枝的阈值与向下封闭抽象由
+  `proofs/Yue/CertPrune.lean`（11 条）建模，具体研究工程 `Fir.Certificate` 单调性实例化仍待补。
+  `DesignSpec::design()` 在用网格审计选中档位后，会尝试调用 `verify_spec(self)` 生成覆盖完整请求频带
+  且满足请求容差的证书，成功则把该覆盖证书同时填入 `DesignChoice.continuous_certificate` 与
+  `audit.continuous_certificate`；失败则保留原 `audit` 的量化子集证书。CLI 仅当证书通过
+  `covers_spec(&spec)` 时输出 `status=verified`，否则输出 `status=audited` 并说明证书只覆盖量化子集或未达请求界。
 - 证书界：通带纹波 `≤ 1/(2*ripple-1)`、复误差 `≤ ceil((2π f / slope) * 1e9) / 1e9`
   （`err<1`，使用更紧有理上界 `2π < 710/113` 即 `π < 355/113`，由 `slope` 控制）、
   导数 `≤ 1/slope`；阻带幅度 `≤ 1/q`。`ripple`/`slope`/`q` 取可行域最大整数以最小化保守余量。

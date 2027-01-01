@@ -640,7 +640,7 @@ impl DesignSpec {
                 Err(ResampleError::CoefficientsTooLarge { .. }) => continue,
                 Err(error) => return Err(error.into()),
             };
-            let audit = resampler.audit(
+            let mut audit = resampler.audit(
                 self.passband_cycles_per_sample,
                 self.stopband.map(|stop| stop.cycles_per_sample),
                 self.grid_points,
@@ -655,12 +655,24 @@ impl DesignSpec {
                     .is_some_and(|gain| gain <= stopband.max_gain);
             }
             if meets {
+                // 数值审计通过后，优先尝试生成覆盖完整请求频带的严格证书，
+                // 让默认设计路径在可行时直接携带可核对的 `verified` 结果；
+                // 若只有量化子集证书可用，则保留它并在 CLI 中标注为 audited。
+                let mut certificate = audit.continuous_certificate;
+                if let Ok(verification) = resampler.verify_spec(self) {
+                    if verification.accepted() {
+                        if let Some(cert) = verification.certificate {
+                            certificate = Some(cert);
+                            audit.continuous_certificate = Some(cert);
+                        }
+                    }
+                }
                 let work_samples = Resampler::quality_work_samples(self.up, self.down, quality)?;
                 return Ok(DesignChoice {
                     quality,
                     audit,
                     work_samples,
-                    continuous_certificate: audit.continuous_certificate,
+                    continuous_certificate: certificate,
                 });
             }
         }
@@ -2330,6 +2342,40 @@ mod tests {
         assert_eq!(choice.audit.half_len, 16);
         assert!(choice.audit.certificate.is_some());
         assert_eq!(choice.audit.stopband_max_gain, None);
+    }
+
+    #[test]
+    fn design_attaches_covering_certificate_only_when_it_satisfies_spec() {
+        let loose = DesignSpec {
+            up: 3,
+            down: 2,
+            passband_cycles_per_sample: 0.05,
+            max_passband_ripple: 0.2,
+            max_passband_complex_error: Some(0.2),
+            stopband: None,
+            grid_points: 33,
+        };
+        let choice = loose.design().unwrap();
+        let certificate = choice.continuous_certificate.unwrap();
+        assert!(certificate.covers_spec(&loose));
+        assert_eq!(choice.audit.continuous_certificate, Some(certificate));
+
+        let tight = DesignSpec {
+            up: 1,
+            down: 2,
+            passband_cycles_per_sample: 0.18,
+            max_passband_ripple: 0.00034,
+            max_passband_complex_error: Some(0.00034),
+            stopband: Some(StopbandSpec {
+                cycles_per_sample: 0.35,
+                max_gain: 0.00034,
+            }),
+            grid_points: 65,
+        };
+        let choice = tight.design().unwrap();
+        assert_eq!(choice.quality, ResampleQuality::Standard);
+        let certificate = choice.continuous_certificate.unwrap();
+        assert!(!certificate.covers_spec(&tight));
     }
 
     #[test]

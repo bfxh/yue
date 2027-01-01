@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **45 个模块、977 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **47 个模块、1033 个定理**。
 
 ## 逐条清单
 
@@ -641,7 +641,25 @@ x >  ONE →  ONE
 | `upperStep_self_minimal` / `upperStep_next_minimal` / `upperStep_minimal` | 两个分支的最小覆盖性：严格前驱全部不覆盖时，输出覆盖且没有任何更小合法位模式覆盖 |
 | `upperStep_is_least_cover` | 汇总：输出覆盖、最小、且打包位模式至多 `guess + 1` |
 
-该模块只建模位域解码、精确有理比较、`nextUp` 位递增与最小覆盖选择。Rust `Rational::value()` 使用硬件 `f64::from/from` 除法，其 round-to-nearest-even 与精确商的关系、`f64::to_bits()` 位布局的逐位实现及 `le_f64` 的 `u128` 溢出分支仍未形式化；这些是 Rust 到 Lean 的剩余 trusted assumption，因此 README 不宣称 `upper_f64` 已被端到端证明。
+该模块只建模位域解码、精确有理比较、`nextUp` 位递增与最小覆盖选择。`Rational::value()` 的 IEEE-754 round-to-nearest-even 除法规格、`IsRNE` 正确性与 `upperStep` 的最小覆盖端到端链路见 `Yue/F64Round.lean`；`f64::to_bits()` 位布局的 Rust 逐位实现、`le_f64` 的 `u128` 溢出分支与真实硬件除法指令本身仍是接口前提。
+
+### `Yue/F64Round.lean`（45 条）
+
+模型：`u32` 范围（`1 ≤ num,den ≤ 2^32-1`）的精确商在 `[2^-32, 2^32]` 内，按 binary64 正规数区间建模：`floorK num den = Nat.log2 ((num * 2^32) / den)` 给出缩放指数 `K ∈ [0,63]`，`normNumerator num den = num * 2^(84 - K)` 满足 `den * 2^52 ≤ A < den * 2^53`；`roundSig A den` 对商 `q = A/den` 与余数 `r = A%den` 做最近舍入、平局取偶（`2r<den` 取 `q`，`den<2r` 取 `q+1`，相等时取偶），`ofSig K R` 组装 `{exp := K+991, frac := R-2^52}`（`R=2^53` 进位为 `{exp:=K+992, frac:=0}`）；`rneDivBits num den = ofSig (floorK num den) (roundSig (normNumerator num den) den)` 是规格模型。`IsNearest`/`IsTieEven`/`IsRNE` 用缩放整数距离与尾数奇偶定义 RNE 语义。
+
+| 定理 | 内容 |
+| --- | --- |
+| `floorK_bounds` / `normNumerator_bounds` | `den*2^K ≤ num*2^32 < den*2^(K+1)`、`K≤63`，且归一化分子落在 `[den*2^52, den*2^53)` |
+| `roundSig_bounds` / `roundSig_eq_div_rem_le` / `roundSig_eq_succ_rem_ge` / `roundSig_tie_cases` | 舍入结果在 `[2^52,2^53]` 且为 `q` 或 `q+1`；两分支对应的余数不等式；平局时按奇偶选 `q`/`q+1` |
+| `ofSig_scaled` / `ofSig_nextUp` / `ofSig_wellFormed` / `ofSig_succ_packed` | `ofSig K R` 的缩放值为 `R*2^(K+990)`，后继为 `ofSig K (R+1)`（含进位），打包位模式加一，合法范围 |
+| `normNumerator_mul_pow` / `rneDivBits_scaled` / `rneDivBits_wellFormed` | 精确缩放恒等式 `A*2^(K+990)=num*2^1074`；`rneDivBits` 的缩放值、合法性与打包值 |
+| `rneDivBits_covers_iff` / `ofSig_covers_iff` / `rneDivBits_cover_or_next` | 覆盖关系化为 `A ≤ R*den`；`rneDivBits` 或其 `nextUp` 必覆盖精确商 |
+| `rneDivBits_prev_no_cover` | 任何合法且打包值严格更小的位模式都不覆盖 `num/den` |
+| `rneDivBits_isNearest` / `rneDivBits_isTieEven` / `rneDivBits_isRNE` | `rneDivBits` 是全部合法 binary64 中距离最近者，且平局取偶，满足 `IsRNE` |
+| `rneDivBits_upperStep_least_cover` | 接 `upperStep_minimal`：`upperStep num den (rneDivBits num den)` 覆盖 `num/den` 且是所有合法位模式中的最小覆盖者 |
+| `absDiff_*` / `AP_*` / `qdenP_*` / `succ_qdenP_*` / `mul_pow_le_iff` | 距离、乘积重排与最小覆盖算术辅助引理 |
+
+该模块建模 IEEE-754 RNE 除法规格与 `upper_f64` 的端到端决策，不执行或抽取真实硬件 `f64` 除法指令；Rust `f64::from(u32)`、`to_bits`、`next_up`、`cmp_nonneg_f64` 的逐位实现仍是 Rust 到 Lean 的接口前提（`Rational::value()` 在 u32 分子分母下无次正规/溢出，与 `rneDivBits` 对应）。
 
 ### 独立研究：多相 FIR 解析界（不计入主工程条数）
 
@@ -667,6 +685,20 @@ x >  ONE →  ONE
 | [有限谱](../../research/resample-error-bound/Fir/Wideband.lean) / [生成表](../../research/resample-error-bound/Fir/Design.lean) | `wide_down_alias`、`wide_gram`、`wide_grouped_energy`、`wide_orthogonal`、`wide_stream`、`design_rate`、`design_energy`：任意窗线性能量、同旋转分组、频率单元与实际削波输出界 | 有限频点；更紧界需 `WideAligned`，逐音平方和还需组间不同。首尾单列缺样误差。 |
 
 复核：在研究目录执行 `lake build`、`python audit.py`、`python verify.py`、`python bank_source.py --check`。建立独立的 232 条公开定理清单，审计仅允许 Lean 标准的 `propext`、`Quot.sound`、`Classical.choice`。各阶段单独复核命令与假设详见 [README](../../research/resample-error-bound/README.md)。
+
+### `Yue/CertPrune.lean`（11 条）
+
+模型：`RatioLe a b c d := a*d ≤ c*b` 表示 `a/b ≤ c/d`；`RippleOK r Ln Ld` 表示 `1/(2r-1) ≤ Ln/Ld`，`StopOK q Ln Ld` 表示 `1/q ≤ Ln/Ld`；`LeastOK P x` 记录最小阈值（对应 `required_ripple_den`/`required_slope`/`required_stop_den` 的二分搜索输出）；`DownClosed3 P` 表示证书谓词在参数变小时保持成立（抽象对应 `powerOK`/`passOKG`/`stopOKG` 对分母的向下封闭性）。
+
+| 定理 | 内容 |
+| --- | --- |
+| `RatioLe_refl` / `ripple_bound_mono` / `stop_bound_mono` | 有理交叉相乘反射；`1/(2R-1) ≤ 1/(2r-1)`（`r≤R`）；`1/Q ≤ 1/q`（`q≤Q`） |
+| `RippleOK_mono_up` / `StopOK_mono_up` | 阈值界对分母向上封闭：分母越大界越小 |
+| `LeastOK.le_of_ok` / `required_ripple_le_certificate` / `required_stop_le_certificate` | 最小阈值不大于任何满足请求界的证书参数 |
+| `prune_false_blocks` | 最小阈值上的剪枝谓词为假时，不存在任何参数不小于阈值的证书 |
+| `certificate_passes_prune` / `phase_prune_of_ripple_stop_thresholds` | 证书参数满足请求界时在最小阈值上必通过剪枝（合并纹波/阻带阈值） |
+
+该模块把 `crates/yue-resample/src/cert.rs::phases_can_meet_spec` 的阈值剪枝抽象成整数阈值与向下封闭证书谓词模型；它与 `Fir.Certificate` 中 `powerOK`/`passOKG`/`stopOKG` 的具体单调性引理尚未在研究工程中逐条实例化，Rust `phases_can_meet_spec` 到 Lean 的逐位整数实现精化仍未形式化。
 
 ### `Yue/Time.lean`（26 条）
 
@@ -1271,7 +1303,7 @@ x >  ONE →  ONE
 | `Voice.activeCount` / `pickVictim` / `start` / `stop` / `revive` / `dropFirstState` / `dropOldestRetained` / `activeIds` / `writeActiveAux` / `activeIdsInto`（`Nat`、`List Voice`、`List Nat`） | `yue_voice::Pool::{start, stop, revive, evict_oldest_retained, active_ids, active_ids_into}`（`u32`/`u8`/`u64`、`Vec`、`&mut [u32]`） | 只建模容量上限、严格更低优先级抢占、最小键 victim、虚拟化、`stop`/`revive` 状态机语义、id 唯一/新鲜不变量、淘汰保留语音时的 `Stopped` 优先于 `Virtual` 顺序模型，以及 `active_ids_into` 的纯函数前缀写入/尾部保持/容量不足错误语义；未建模 `Vec` 分配/容量、整数宽度与 `next_id` 回绕、原地可变切片/别名、panic 边界或 Rust 实现精化 | **无** |
 | `Wire.leBytesAux` / `beBytesAux` / `fromLE` / `fromBE` / `takeN` / `dropN` / `decodeFieldsLE` / `decodeFieldsBE` / `abiV1Widths` / `fieldOffsets` / `parseWireHeader` / `validateHeader` / `checkPacketLen` / `validatePacket`（`Nat`、`List Nat`、`List (Nat × Nat)`、`Except WireError ...`） | `yue_codec::lossy_wire::{encode_prefix, encode_header, read_header, check_packet_len, ...}`；`yue_conformance/tests/wire_fields.rs` 与 `phys_abi.rs` 的独立字节模型；`yue_phys::{ABI_OFFSET_*, ABI_FIELD_WIDTHS, decode_abi_impulse_v1}` | 只建模小端/大端数值往返、字符串接编解码、字段流精确长度判定（长度等于宽度和才成功）、`YLA1` 字段宽度 22/26、前缀/头部累计偏移、26 字节头部解析、`YLA1` 校验短路顺序与八种错误变体（含长度溢出/截断/尾随与 CRC 相等判定），以及 C1 64 字节布局的宽度/累计偏移/保留零判定；未建模 Rust `to_le_bytes` / `from_le_bytes` 逐位精化、切片边界与错误返回、`f32` 位模式与有限性、CRC32 多项式数值与检错性质、Rust `parse_packet` 的无副作用精化、`FrameError`/`PhysError` 实际构造、外部后端工厂或 `yue-phys` JSON 解析器/比较器 | **无** |
 
-因此，README 里只说"977 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"1033 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。

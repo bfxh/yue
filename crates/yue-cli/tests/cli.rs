@@ -1014,13 +1014,14 @@ fn design_cli_selects_quality_and_reports_certificate() {
         "{printed}"
     );
     assert!(printed.contains("certificate=1/2 halfband"), "{printed}");
-    assert!(printed.contains("status=verified"), "{printed}");
+    assert!(printed.contains("status=audited"), "{printed}");
     assert!(
         printed.contains(
-            "verified: continuous 1/2 passband 0..737/4096 cycles/sample ripple<=1/2901 complex<=3193627/500000000 derivative<=1/177; guarded stopband 717/2048..1/2 cycles/sample amp<=1/13477"
+            "continuous certificate covers only a quantized subset or misses requested limits"
         ),
         "{printed}"
     );
+    assert!(!printed.contains("verified:"), "{printed}");
     assert!(printed.contains("stop_gain="), "{printed}");
     assert!(printed.contains("stop_db="), "{printed}");
 }
@@ -1049,7 +1050,9 @@ fn design_cli_reports_uncertified_and_rejects_bad_options() {
     assert!(printed.contains("certificate=none"), "{printed}");
     assert!(printed.contains("status=verified"), "{printed}");
     assert!(
-        printed.contains("verified: continuous 3/2 passband 0..51/1024 cycles/sample"),
+        printed.contains(
+            "verified: continuous 3/2 passband 0..205/4096 cycles/sample ripple<=1/1871 complex<=347861/500000000 derivative<=1/452"
+        ),
         "{printed}"
     );
 
