@@ -25,6 +25,7 @@ import Yue.GraphSquare
 import Yue.Resample
 import Yue.ResampleFir
 import Yue.CertCover
+import Yue.CertQuantize
 import Yue.CertSuggest
 import Yue.F64Upper
 import Yue.F64Round

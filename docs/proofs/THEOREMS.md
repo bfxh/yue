@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **50 个模块、1070 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **51 个模块、1091 个定理**。
 
 ## 逐条清单
 
@@ -604,6 +604,29 @@ x >  ONE →  ONE
 | `passCovered_weaken` / `stopbandAmpOk_weaken` | 覆盖/幅度检查可经有理传递性向更弱请求（更低通带或更宽容差）弱化 |
 
 该模块只建模频带量化方向与精确有理比较；不建模 Rust 浮点输入转网格时的位模式、`u32` 溢出、整表整数证书谓词（后者见独立研究工程）。证书生成器仍为 Rust 实现，Rust 到 Lean 的逐位精化未形式化。
+
+### `Yue/CertQuantize.lean`（21 条）
+
+模型：`validBand num den` 表示 `0 < den ∧ 0 < num ∧ 2*num ≤ den`（精确正有理数 `num/den` 且不超过 `1/2`）；四个函数直接复用 `CertCover` 的 `gridCeil`/`gridFloor`/`bandScale`/`bandHalf`。`passCeilLoop num den fuel n` 在 `n < 2048 ∧ n*den < num*bandScale` 时把 `n` 加一并消耗燃料；`stopFloorLoop num den fuel n` 在 `0 < n ∧ num*bandScale < n*den` 时把 `n` 减一。`quantizePass` 用 `gridFloor` 并检查 `1 ≤ n < 2048`；`quantizePassCeil` 用 `gridCeil`、运行 `bandHalf` 步 `passCeilLoop` 并检查 `0 < n < 2048`；`quantizeStopFloor` 用 `gridFloor`、运行 `stopFloorLoop` 并检查 `0 < n < 2048`；`quantizeStop` 取 `min gridCeil bandHalf` 并检查 `0 < n < 2048`。
+
+| 定理 | 内容 |
+| --- | --- |
+| `passCeilLoop_fixed` / `stopFloorLoop_fixed` | 在 `gridCeil`/`gridFloor` 上修正循环的继续条件均为假，任意燃料下循环不改变值 |
+| `gridCeil_pos` | 合法输入下 `gridCeil` 严格为正 |
+| `quantizePass_eq_none_of_not_valid` | 非法输入（`¬ validBand`）返回 `none` |
+| `quantizePass_eq_some_iff` / `quantizePass_eq_none_iff` | 合法输入下 `some n ↔ n = gridFloor ∧ 1 ≤ n < 2048`；`none` 为否定 |
+| `quantizePass_sound` | 返回 `some n` 时 `n*den ≤ num*bandScale`，即向下量化不越过请求 |
+| `quantizePassCeil_eq_some_iff` / `quantizePassCeil_eq_none_iff` | 合法输入下 `some n ↔ n = gridCeil ∧ n < 2048`；否则 `none` |
+| `quantizePassCeil_covers` | 返回 `some n` 时 `num*bandScale ≤ n*den`，即向上量化覆盖请求 |
+| `quantizeStopFloor_eq_some_iff` / `quantizeStopFloor_eq_none_iff` | 合法输入下 `some n ↔ n = gridFloor ∧ 1 ≤ n < 2048`；否则 `none` |
+| `quantizeStopFloor_sound` | 返回 `some n` 时 `n*den ≤ num*bandScale` |
+| `quantizeStop_eq_some_iff` / `quantizeStop_eq_none_iff` | 合法输入下 `some n ↔ n = gridCeil ∧ n < 2048`；否则 `none` |
+| `quantizeStop_covers` | 返回 `some n` 时 `num*bandScale ≤ n*den` |
+| `quantizePass_example_18_100` / `quantizePassCeil_example_18_100` | `18/100` 向下/向上分别得到 `737`/`738` |
+| `quantizeStopFloor_example_35_100` / `quantizeStop_example_35_100` | `35/100` 向下/向上分别得到 `1433`/`1434` |
+| `quantize_half_boundary` | `1/2` 量化为 `2048`，四个函数均返回 `none` |
+
+该模块建模的是精确有理数上的量化方向、`[1, 2047]` 接受条件与修正循环；不建模 Rust 输入 `f64` 的位模式、`passband * 4096.0` 的舍入、`floor`/`ceil` 的浮点结果、`is_finite`、`as u64` 转换、`f64::from(u32)` 或 `u32` 溢出，也不做 Rust 源码逐位抽取。
 
 ### `Yue/CertSuggest.lean`（20 条）
 
@@ -1356,7 +1379,7 @@ x >  ONE →  ONE
 | `Voice.activeCount` / `pickVictim` / `start` / `stop` / `revive` / `dropFirstState` / `dropOldestRetained` / `activeIds` / `writeActiveAux` / `activeIdsInto`（`Nat`、`List Voice`、`List Nat`） | `yue_voice::Pool::{start, stop, revive, evict_oldest_retained, active_ids, active_ids_into}`（`u32`/`u8`/`u64`、`Vec`、`&mut [u32]`） | 只建模容量上限、严格更低优先级抢占、最小键 victim、虚拟化、`stop`/`revive` 状态机语义、id 唯一/新鲜不变量、淘汰保留语音时的 `Stopped` 优先于 `Virtual` 顺序模型，以及 `active_ids_into` 的纯函数前缀写入/尾部保持/容量不足错误语义；未建模 `Vec` 分配/容量、整数宽度与 `next_id` 回绕、原地可变切片/别名、panic 边界或 Rust 实现精化 | **无** |
 | `Wire.leBytesAux` / `beBytesAux` / `fromLE` / `fromBE` / `takeN` / `dropN` / `decodeFieldsLE` / `decodeFieldsBE` / `abiV1Widths` / `fieldOffsets` / `parseWireHeader` / `validateHeader` / `checkPacketLen` / `validatePacket`（`Nat`、`List Nat`、`List (Nat × Nat)`、`Except WireError ...`） | `yue_codec::lossy_wire::{encode_prefix, encode_header, read_header, check_packet_len, ...}`；`yue_conformance/tests/wire_fields.rs` 与 `phys_abi.rs` 的独立字节模型；`yue_phys::{ABI_OFFSET_*, ABI_FIELD_WIDTHS, decode_abi_impulse_v1}` | 只建模小端/大端数值往返、字符串接编解码、字段流精确长度判定（长度等于宽度和才成功）、`YLA1` 字段宽度 22/26、前缀/头部累计偏移、26 字节头部解析、`YLA1` 校验短路顺序与八种错误变体（含长度溢出/截断/尾随与 CRC 相等判定），以及 C1 64 字节布局的宽度/累计偏移/保留零判定；未建模 Rust `to_le_bytes` / `from_le_bytes` 逐位精化、切片边界与错误返回、`f32` 位模式与有限性、CRC32 多项式数值与检错性质、Rust `parse_packet` 的无副作用精化、`FrameError`/`PhysError` 实际构造、外部后端工厂或 `yue-phys` JSON 解析器/比较器 | **无** |
 
-因此，README 里只说"1070 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"1091 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。
@@ -1387,7 +1410,7 @@ x >  ONE →  ONE
 
 ## 待证清单（按价值排序）
 
-已完成：bar 边界时间互逆、任意 `beat`/`tick` 精确上取整/单调/ceil 上下界/`u64` 截顶、溢出见证及反推 `{bar, bar+1}` 边界充要关系见 `Yue.Time`（26 条），IMA 数值安全见 `Yue.AdpcmState`（21 条），图拓扑与最长延迟见 `Yue.GraphTopo`（23 条），`Fir` 节点整数流式模型见 `Yue.GraphFir`（16 条），`Biquad` 节点整数流式模型见 `Yue.GraphBiquad`（27 条），`OnePole` 节点整数流式模型见 `Yue.GraphOnePole`（24 条），`Mul` 节点整数配对模型见 `Yue.GraphMul`（25 条），`Slew` 节点整数流式模型见 `Yue.GraphSlew`（23 条），`DcBlock` 节点整数流式模型见 `Yue.GraphDcBlock`（26 条），`Clamp` 节点整数模型见 `Yue.GraphClamp`（26 条），`Abs` 节点整数模型见 `Yue.GraphAbs`（23 条），`Bias` 节点整数模型见 `Yue.GraphBias`（25 条），`Const` 常量源模型见 `Yue.GraphConst`（14 条），`Min`/`Max` 选择节点整数模型见 `Yue.GraphMinMax`（42 条），`Square` 平方节点整数模型见 `Yue.GraphSquare`（23 条），多相 FIR 数值界与调度见 `Yue.ResampleFir`（21 条），严格连续证书频带量化方向与规格覆盖见 `Yue.CertCover`（23 条），列表级 RLE 往返、`YRL1` 字节层、65535 拆分与错误变体/拒绝顺序见 `Yue.Rle`（33 条），Q31 饱和加/增益整数模型见 `Yue.Fixed`（11 条），实际 `mix` 的增益未削波商、64 路 `i64` 累加器安全界、出口输出界与 `mix_into` 纯函数校验/写入模型见 `Yue.Acc`（37 条），语音池容量/抢占/虚拟化/`stop`/`revive` 状态机/id 不变量/淘汰顺序与 `active_ids_into` 纯函数写入语义见 `Yue.Voice`（92 条定理），HTTP 响应头字符安全边界见 `Yue.Http`（9 条），C ABI 错误码映射见 `Yue.Abi`（6 条），C1 64 字节 ABI 解码错误优先级与成功前置条件见 `Yue.AbiDecode`（23 条，浮点部分为抽象谓词），`YLA1` 解码容器错误→序号→IMA 载荷长度优先级、载荷公式边界与成功前置条件见 `Yue.LossyDecode`（41 条），显式 IEEE CRC32 递推/标准向量/线性/单比特检错及抽象 `crc` 桥接见 `Yue.Crc32`（29 条），YFR1/YLA1/编码器状态机与失败无副作用见 `Yue.FrameState`（25 条），`FrameConfig::validate` 边界与载荷上界见 `Yue.FrameConfig`（15 条）；与 Rust 的差异见上表。剩余：
+已完成：bar 边界时间互逆、任意 `beat`/`tick` 精确上取整/单调/ceil 上下界/`u64` 截顶、溢出见证及反推 `{bar, bar+1}` 边界充要关系见 `Yue.Time`（26 条），IMA 数值安全见 `Yue.AdpcmState`（21 条），图拓扑与最长延迟见 `Yue.GraphTopo`（23 条），`Fir` 节点整数流式模型见 `Yue.GraphFir`（16 条），`Biquad` 节点整数流式模型见 `Yue.GraphBiquad`（27 条），`OnePole` 节点整数流式模型见 `Yue.GraphOnePole`（24 条），`Mul` 节点整数配对模型见 `Yue.GraphMul`（25 条），`Slew` 节点整数流式模型见 `Yue.GraphSlew`（23 条），`DcBlock` 节点整数流式模型见 `Yue.GraphDcBlock`（26 条），`Clamp` 节点整数模型见 `Yue.GraphClamp`（26 条），`Abs` 节点整数模型见 `Yue.GraphAbs`（23 条），`Bias` 节点整数模型见 `Yue.GraphBias`（25 条），`Const` 常量源模型见 `Yue.GraphConst`（14 条），`Min`/`Max` 选择节点整数模型见 `Yue.GraphMinMax`（42 条），`Square` 平方节点整数模型见 `Yue.GraphSquare`（23 条），多相 FIR 数值界与调度见 `Yue.ResampleFir`（21 条），严格连续证书频带量化方向与规格覆盖见 `Yue.CertCover`（23 条），四个 `quantize_*` 的精确有理数模型与修正循环见 `Yue.CertQuantize`（21 条），列表级 RLE 往返、`YRL1` 字节层、65535 拆分与错误变体/拒绝顺序见 `Yue.Rle`（33 条），Q31 饱和加/增益整数模型见 `Yue.Fixed`（11 条），实际 `mix` 的增益未削波商、64 路 `i64` 累加器安全界、出口输出界与 `mix_into` 纯函数校验/写入模型见 `Yue.Acc`（37 条），语音池容量/抢占/虚拟化/`stop`/`revive` 状态机/id 不变量/淘汰顺序与 `active_ids_into` 纯函数写入语义见 `Yue.Voice`（92 条定理），HTTP 响应头字符安全边界见 `Yue.Http`（9 条），C ABI 错误码映射见 `Yue.Abi`（6 条），C1 64 字节 ABI 解码错误优先级与成功前置条件见 `Yue.AbiDecode`（23 条，浮点部分为抽象谓词），`YLA1` 解码容器错误→序号→IMA 载荷长度优先级、载荷公式边界与成功前置条件见 `Yue.LossyDecode`（41 条），显式 IEEE CRC32 递推/标准向量/线性/单比特检错及抽象 `crc` 桥接见 `Yue.Crc32`（29 条），YFR1/YLA1/编码器状态机与失败无副作用见 `Yue.FrameState`（25 条），`FrameConfig::validate` 边界与载荷上界见 `Yue.FrameConfig`（15 条）；与 Rust 的差异见上表。剩余：
 
 1. `mix`/`mix_into` 的 Rust 实现精化（`Yue.Acc` 已覆盖 64 路累加不溢出、出口输出界，以及校验短路/错误不改写/成功逐槽写入的纯函数模型；仍未建模 `Vec`/切片/`usize`/`u32`、排序分配或逐位实现）。
 2. 图执行器内存状态/逐位精化与零阶保持重采样的误差模型（PDC 补齐与分块恒等式由 `Yue.Graph` 覆盖，拓扑序存在性、无环可达、最长路径与总延迟由 `Yue.GraphTopo` 覆盖，`Fir` 节点的整数点积界/历史长度/分块拼接由 `Yue.GraphFir` 覆盖，`Biquad` 节点的累加器界/饱和输出与状态界/恒等与分块拼接由 `Yue.GraphBiquad` 覆盖，`OnePole` 节点的凸组合界/输出与状态界/恒等/保持/不动点与分块拼接由 `Yue.GraphOnePole` 覆盖，`Mul` 节点的乘积界/输出界/交换律/恒等/零元/边界值/配对输出有界与分块拼接由 `Yue.GraphMul` 覆盖，`Slew` 节点的分支值界/输出界/保持/恒等/不动点/变化量界/分块拼接与步长流语义由 `Yue.GraphSlew` 覆盖，`DcBlock` 节点的累加器界/输出界/首样本直通/恒等/饱和一阶差分/分块拼接与常值流稳态由 `Yue.GraphDcBlock` 覆盖，`Clamp` 节点的输出界/直通/上下限语义/恒等/静音/幂等/对称/单调与分块拼接由 `Yue.GraphClamp` 覆盖，`Abs` 节点的输出非负/值域界/对称/幂等/单调与分块拼接由 `Yue.GraphAbs` 覆盖，`Bias` 节点的输出界/恒等/零输入/饱和/交换/单调与分块拼接由 `Yue.GraphBias` 覆盖，`Const` 常量源的输出流长度/常值性/有界/拼接由 `Yue.GraphConst` 覆盖，`Min`/`Max` 选择节点的数值界/交换/幂等/结合/吸收律与两路流配对输出个数/有界/拼接由 `Yue.GraphMinMax` 覆盖，`Square` 平方节点的非负/对称/边界值/数值界/输出个数/有界与分块拼接由 `Yue.GraphSquare` 覆盖）；将独立 FIR 研究工程的生成器、定宽算术和环形模型与 Rust 源码及目标平台逐位连接。
