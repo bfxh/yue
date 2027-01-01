@@ -1,6 +1,6 @@
 # 定理清单与边界
 
-`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **49 个模块、1053 个定理**。
+`proofs/` 是独立 Lean 4 工程（核心库，不依赖 Mathlib），`lake build` 通过，无 `sorry`、无自定义 `axiom`。当前 **50 个模块、1070 个定理**。
 
 ## 逐条清单
 
@@ -730,7 +730,28 @@ x >  ONE →  ONE
 | `stopOKB_zero_false` / `stopOKB_mono` | 正分母下 `0` 不满足阻带界；阻带布尔谓词向上单调 |
 | `searchMin_ripple_leastOK` / `searchMin_stop_leastOK` | 在 `hi ≥ 1`、`hi` 处满足对应界且分母为正时，二分搜索结果是 `RippleOK`/`StopOK` 的 `LeastOK` 阈值 |
 
-该模块补上阈值搜索算法这一环，但不建模 Rust `f64` 容差到精确有理数的转换、`required_ripple_den`/`required_stop_den` 的 `MAX_GAIN_DEN` 具体取值与 `None`（`hi` 失败）分支，也不建模 `required_slope` 的误差界分子与 `minimum_slope` 下界。
+该模块补上阈值搜索算法这一环；`required_slope` 的误差界分子与 `minimum_slope` 下界由 `Yue/CertSlope.lean` 建模。本模块不建模 Rust `f64` 容差到精确有理数的转换、`required_ripple_den`/`required_stop_den` 的 `MAX_GAIN_DEN` 具体取值与 `None`（`hi` 失败）分支。
+
+### `Yue/CertSlope.lean`（17 条）
+
+模型：常量 `TWO_PI_NUM = 710`、`TWO_PI_DEN = 113`、`BAND_SCALE = 4096`、`ERROR_SCALE = 1_000_000_000`、`MAX_GAIN_DEN = 1_000_000_000`；`ceilDiv a b = (a + b - 1) / b`。`errorBoundNum n s` 仅当 `s ≠ 0` 时计算 `ceilDiv (710*n*1e9) (113*4096*s)`，结果 `0 < e < 1e9` 返回 `some e`，否则 `none`。`fromErrNum n = ceilDiv (710*n*1e9) (113*4096*(1e9-1))`，`fromPiNum n = (710*n)/(113*4096) + 1`，`minimumSlope n = max (max (fromErrNum n) (fromPiNum n)) 1`。`SlopeOK n Ln Ld s` 表示存在 `e` 使 `errorBoundNum n s = some e` 且 `e*Ld ≤ Ln*ERROR_SCALE`；`slopeOKB` 是其布尔版本；`requiredSlopeModel` 若 `slopeOKB … hi` 为假返回 `none`，否则返回从 `minimumSlope n` 到 `hi` 的 `searchMin`。
+
+| 定理 | 内容 |
+| --- | --- |
+| `ceilDiv_le_iff` / `ceilDiv_pos` / `ceilDiv_mono_den` / `ceilDiv_mono_num` | 向上取整除法的刻画 `ceilDiv a b ≤ c ↔ a ≤ c*b`（`b > 0`）、正性，以及对分母反单调、对分子单调 |
+| `slopeOKB_eq_true` | `slopeOKB n Ln Ld s = true ↔ SlopeOK n Ln Ld s` |
+| `errorBoundNum_eq_some_iff` | 正 `slope` 时 `errorBoundNum n slope = some e` 当且仅当 `e` 等于对应 `ceilDiv` 且 `0 < e < ERROR_SCALE` |
+| `errorBoundNum_some_iff_fromErr_le` | 正 `pass_n` 时 `(∃ e, errorBoundNum n slope = some e) ↔ fromErrNum n ≤ slope` |
+| `fromPiNum_le_iff` | `fromPiNum n ≤ slope ↔ 710*n < (113*4096)*slope` |
+| `fromPiNum_le_fromErrNum` / `minimumSlope_eq_fromErrNum` | 正 `pass_n` 时 `from_pi ≤ from_err`，且 `minimumSlope n = fromErrNum n` |
+| `errorBoundNum_some_iff_minimumSlope_le` | 正 `pass_n` 时 `errorBoundNum n s` 有返回值等价于 `minimumSlope n ≤ s` |
+| `errorBoundNum_antitone` | `s1 ≤ s2` 且两端都有返回值时，后者的 `e2 ≤ e1` |
+| `errorBoundNum_none_of_lt_minimumSlope` / `slopeOKB_below_minimumSlope_false` | 正 `pass_n` 且 `slope < minimumSlope n` 时 `errorBoundNum` 为 `none`、`slopeOKB` 为 `false` |
+| `slopeOKB_mono` | 正 `pass_n` 下 `slopeOKB` 向上单调 |
+| `requiredSlopeModel_leastOK` | 正 `pass_n`、`slopeOKB … hi = true` 时，`requiredSlopeModel` 返回某 `s`，且 `s` 是 `SlopeOK` 的最小满足者 |
+| `requiredSlopeRustModel_leastOK` | 取 `hi = MAX_GAIN_DEN = 1e9` 的具体模型版本 |
+
+该模块建模精确整数运算链与 `Rational` 交叉相乘抽象，不建模 `f64` 容差到精确有理数的转换、`u64`/`u128` 溢出、`pass_n = 0`（实际调用前 `quantize_pass_ceil` 保证正数）或 Rust 源码抽取的逐位精化；`quantize_pass_ceil`/`quantize_stop_*` 舍入与 `BigInt` 相位谓词也不在模型内。
 
 ### `Yue/Time.lean`（26 条）
 
@@ -1335,7 +1356,7 @@ x >  ONE →  ONE
 | `Voice.activeCount` / `pickVictim` / `start` / `stop` / `revive` / `dropFirstState` / `dropOldestRetained` / `activeIds` / `writeActiveAux` / `activeIdsInto`（`Nat`、`List Voice`、`List Nat`） | `yue_voice::Pool::{start, stop, revive, evict_oldest_retained, active_ids, active_ids_into}`（`u32`/`u8`/`u64`、`Vec`、`&mut [u32]`） | 只建模容量上限、严格更低优先级抢占、最小键 victim、虚拟化、`stop`/`revive` 状态机语义、id 唯一/新鲜不变量、淘汰保留语音时的 `Stopped` 优先于 `Virtual` 顺序模型，以及 `active_ids_into` 的纯函数前缀写入/尾部保持/容量不足错误语义；未建模 `Vec` 分配/容量、整数宽度与 `next_id` 回绕、原地可变切片/别名、panic 边界或 Rust 实现精化 | **无** |
 | `Wire.leBytesAux` / `beBytesAux` / `fromLE` / `fromBE` / `takeN` / `dropN` / `decodeFieldsLE` / `decodeFieldsBE` / `abiV1Widths` / `fieldOffsets` / `parseWireHeader` / `validateHeader` / `checkPacketLen` / `validatePacket`（`Nat`、`List Nat`、`List (Nat × Nat)`、`Except WireError ...`） | `yue_codec::lossy_wire::{encode_prefix, encode_header, read_header, check_packet_len, ...}`；`yue_conformance/tests/wire_fields.rs` 与 `phys_abi.rs` 的独立字节模型；`yue_phys::{ABI_OFFSET_*, ABI_FIELD_WIDTHS, decode_abi_impulse_v1}` | 只建模小端/大端数值往返、字符串接编解码、字段流精确长度判定（长度等于宽度和才成功）、`YLA1` 字段宽度 22/26、前缀/头部累计偏移、26 字节头部解析、`YLA1` 校验短路顺序与八种错误变体（含长度溢出/截断/尾随与 CRC 相等判定），以及 C1 64 字节布局的宽度/累计偏移/保留零判定；未建模 Rust `to_le_bytes` / `from_le_bytes` 逐位精化、切片边界与错误返回、`f32` 位模式与有限性、CRC32 多项式数值与检错性质、Rust `parse_packet` 的无副作用精化、`FrameError`/`PhysError` 实际构造、外部后端工厂或 `yue-phys` JSON 解析器/比较器 | **无** |
 
-因此，README 里只说"1053 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
+因此，README 里只说"1070 个定理"，不说"Rust 实现已被证明正确"。要让定理对 Rust 生效，还需要：
 
 1. 把 `Q31` 的 `i32` 运算与 Lean `Int` 建立精化关系（可用 `Int` 的数学整数语义 + 范围前提）。
 2. 对 `f32` 的 `round`/`clamp` 建立 IEEE-754 误差模型，或把边界函数改成整数实现再证。

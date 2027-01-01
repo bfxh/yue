@@ -31,6 +31,7 @@ import Yue.F64Round
 import Yue.F64Cmp
 import Yue.CertPrune
 import Yue.CertSearch
+import Yue.CertSlope
 import Yue.Auth
 import Yue.Remote
 import Yue.Frame
