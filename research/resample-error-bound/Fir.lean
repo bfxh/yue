@@ -7,3 +7,4 @@ public import Fir.ZeroPhase
 public import Fir.ComplexBound
 public import Fir.RatioCover
 public import Fir.RatioQuantize
+public import Fir.RatioSlope
