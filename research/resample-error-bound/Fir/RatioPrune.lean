@@ -93,7 +93,7 @@ def pruneStopSelect (spec : PruneSpec) : Option (Option (ℤ × ℤ × ℤ × Na
         match requiredStopDenF64Model st.gainTol with
         | none => none
         | some qReq =>
-          some (some ((pick.2 : ℤ) - (pick.1 : ℤ), (pick.1 : ℤ),
+          some (some ((pick.1 : ℤ) - (pick.2 : ℤ), (pick.1 : ℤ),
             (pick.2 : ℤ), qReq))
 
 /-- Computable model of Rust `phases_can_meet_spec`. All early-return guards
@@ -164,7 +164,7 @@ def PruneFeasible (up half : Nat) (rows : List (List ℤ))
          ∃ stopN sr sd,
            quantizeStopFloor st.cyclesNum st.cyclesDen = some stopN ∧
            stopPickRatio stopN = some (sr, sd) ∧
-           stopQRowsOK up rows ((sd : ℤ) - (sr : ℤ)) (sr : ℤ) (sd : ℤ) q = true)
+           stopQRowsOK up rows ((sr : ℤ) - (sd : ℤ)) (sr : ℤ) (sd : ℤ) q = true)
 
 end Fir
 
@@ -421,10 +421,10 @@ theorem phasesCanMeetSpecModel_true_of_feasible
           requiredStopDenF64Model_leastOK hwellGain hstopHi
         have hqReqLe : qReq ≤ q := hleastStop.2 q hStopOK
         have hqReqPos : 0 < qReq := StopOK_pos hLd hleastStop.1
-        have hqReqRows : stopQRowsOK up rows ((sd0 : ℤ) - (sr0 : ℤ))
+        have hqReqRows : stopQRowsOK up rows ((sr0 : ℤ) - (sd0 : ℤ))
             (sr0 : ℤ) (sd0 : ℤ) qReq = true :=
           stopQRowsOK_down hdStop qReq q hqReqPos hqReqLe hstopRows
-        refine ⟨some ((sd0 : ℤ) - (sr0 : ℤ), (sr0 : ℤ), (sd0 : ℤ), qReq), ?_, ?_⟩
+        refine ⟨some ((sr0 : ℤ) - (sd0 : ℤ), (sr0 : ℤ), (sd0 : ℤ), qReq), ?_, ?_⟩
         · unfold pruneStopSelect
           rw [hstopSpec]
           simp only [hqStop, hpickStop, hmStop]
