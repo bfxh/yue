@@ -25,3 +25,7 @@ public import Fir.RatioCovers
 public import Fir.RatioHalfSearch
 
 public import Fir.RatioMinHalf
+
+public import Fir.RatioCertStruct
+public import Fir.RatioOptionalStop
+public import Fir.RatioBuild

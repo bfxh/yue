@@ -269,6 +269,12 @@ theorem cmpNonnegF64_eq_exact {num den : Nat} {b : F64Bits}
             exact (compare_mul_pos (a := num * 2 ^ shift) (b := den * mantissa)
               (p := 2 ^ (b.exp - 1)) (Nat.pow_pos (by decide : 0 < 2))).symm
 
+/-- `Rational::ge_f64`：仅拒绝精确比较结果为 `Less` 的情形。 -/
+def geF64 (num den : Nat) (b : F64Bits) : Bool :=
+  match cmpNonnegF64 num den b with
+  | Ordering.lt => false
+  | _ => true
+
 /-- `le_f64` 的位级布尔模型与精确有理比较一致：在 `u32` 范围内且
     `b` 合法时，`leF64 num den b = true` 当且仅当
     `num/den ≤ value(b)`（交叉相乘写为 `num * 2^1074 ≤ b.scaled * den`）。 -/
@@ -293,5 +299,33 @@ theorem leF64_eq_true_iff {num den : Nat} {b : F64Bits}
       Nat.compare_eq_gt.mpr hgt
     have hnot : ¬ num * 2 ^ 1074 ≤ b.scaled * den := by omega
     simp [hc, hnot]
+
+
+/-- `ge_f64` 的位级布尔模型与精确有理比较一致：在 `u32` 范围内且
+    `b` 合法时，`geF64 num den b = true` 当且仅当
+    `value(b) ≤ num/den`（交叉相乘写为 `b.scaled * den ≤ num * 2^1074`）。 -/
+theorem geF64_eq_true_iff {num den : Nat} {b : F64Bits}
+    (hnum : num ≤ 2 ^ 32 - 1) (hden0 : 1 ≤ den) (hden : den ≤ 2 ^ 32 - 1)
+    (hb : b.WellFormed) :
+    geF64 num den b = true ↔ b.scaled * den ≤ num * 2 ^ 1074 := by
+  have hcmp := cmpNonnegF64_eq_exact hnum hden0 hden hb
+  unfold geF64
+  rw [hcmp]
+  rw [show exactCmp num den b =
+    compare (num * 2 ^ 1074) (b.scaled * den) from rfl]
+  rcases Nat.lt_trichotomy (num * 2 ^ 1074) (b.scaled * den) with hlt | heq | hgt
+  · have hc : compare (num * 2 ^ 1074) (b.scaled * den) = Ordering.lt :=
+      Nat.compare_eq_lt.mpr hlt
+    have hnot : ¬ b.scaled * den ≤ num * 2 ^ 1074 := by omega
+    simp [hc, hnot]
+  · have hc : compare (num * 2 ^ 1074) (b.scaled * den) = Ordering.eq := by
+      rw [Nat.compare_eq_eq]
+      exact heq
+    have hle : b.scaled * den ≤ num * 2 ^ 1074 := by omega
+    simp [hc, hle]
+  · have hc : compare (num * 2 ^ 1074) (b.scaled * den) = Ordering.gt :=
+      Nat.compare_eq_gt.mpr hgt
+    have hle : b.scaled * den ≤ num * 2 ^ 1074 := Nat.le_of_lt hgt
+    simp [hc, hle]
 
 end Fir

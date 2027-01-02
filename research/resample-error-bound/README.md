@@ -17,7 +17,7 @@ python verify.py
 python bank_source.py --check
 ```
 
-也可用 `lake exe cache get` 下载全部缓存。`audit.py` 读取本目录 Lean 源，检查禁用占位、显式公理等，再由 Lean 对每个公开定理打印传递公理依赖。当前 367 条，只有 `propext`、`Classical.choice`、`Quot.sound`。这不是 Rust 或 Mathlib 的逐文件形式审计。
+也可用 `lake exe cache get` 下载全部缓存。`audit.py` 读取本目录 Lean 源，检查禁用占位、显式公理等，再由 Lean 对每个公开定理打印传递公理依赖。当前 391 条，只有 `propext`、`Classical.choice`、`Quot.sound`。这不是 Rust 或 Mathlib 的逐文件形式审计。
 
 | 阶段 | 独立构建 | 独立数值对拍 | 主要结论 |
 | --- | --- | --- | --- |
@@ -47,6 +47,9 @@ python bank_source.py --check
 | `covers_spec` 布尔镜像与剪枝闭包 | `lake build Fir.RatioCovers` | 研究工程 Lean 证明 | `SpecCheckModel`/`specCheckOK` 镜像 `ContinuousCertificate::check_spec` 五项比较；`pruneFeasible_of_specCheck` / `phasesCanMeetSpecModel_true_of_specCheck` 由覆盖检查推出可行与通过剪枝，量化覆盖引理自动填充频带覆盖字段 |
 | `min_verified_half_len` 扫描循环 | `lake build Fir.RatioHalfSearch` | 研究工程 Lean 证明 | `halfSearchModel` / `minVerifiedHalfModel` 建模 `1..=128` 扫描，返回首个同时通过剪枝与验证的候选 `halfSearchModel_some_iff` / `minVerifiedHalfModel_some_spec`，失败刻画 `halfSearchModel_none_iff`，并证明剪枝可靠时与无剪枝扫描结果一致 `minVerifiedHalfModel_eq_unpruned_of_sound` 及具体实例化 `minVerifiedHalfModel_phasesCanMeetSpecModel_eq_unpruned` |
 | `min_verified_half_len` 具体验收闭环 | `lake build Fir.RatioMinHalf` | 研究工程 Lean 证明 | `specAcceptModel` 把逐候选验收具体化为 `certifyWithModeRowsEstimate` 成功且 `specCheckOK` 五项全过；`specAcceptModel_true_imp_phasesCanMeetSpec` 证明验收必过剪枝，`minVerifiedHalfSpecModel_some_spec` / `minVerifiedHalfSpecModel_none_iff` 刻画具体扫描的首个接受候选与无候选分支，`minVerifiedHalfSpecModel_eq_unpruned` 证明剪枝不改变最小验证半长 |
+| `ContinuousCertificate` 完整字段与 `check_spec` 位级比较 | `lake build Fir.RatioCertStruct` | 研究工程 Lean 证明 | `RatBound` / `ContinuousCertificateModel` / `CertifiedStopbandModel` / `DesignSpecModel` 建模证书与设计规格完整字段；`checkSpecModel` 镜像 `check_spec` 五项比较；`checkSpecModel_passbandCovered_eq_true_iff`、`checkSpecModel_rippleOk_eq_true_iff`、`checkSpecModel_complexOk_eq_true_iff`、`checkSpecModel_stopbandCovered_eq_true_iff`、`checkSpecModel_stopbandAmplitudeOk_eq_true_iff` 逐项接到 `leF64` / `geF64` 交叉相乘不等式，`checkSpecModel_allOk_eq_true_iff` 给出五项全过的完整刻画 |
+| 无阻带路径与可选阻带驱动 | `lake build Fir.RatioOptionalStop` | 研究工程 Lean 证明 | `certifyWithModeRowsEstimateOptional` 建模 `stopband = None` 时跳过阻带量化/估计/准备/最大化，`certifyWithModeRowsEstimateOptional_some_eq` 证明 `some` 分支与旧驱动定义相等；`certifyWithModeCore_stopQ_none_of_none_ok` / `certifyWithModeRowsEstimateOptional_none_stopQ` 证明无阻带成功结果 `stopQ = none`；`certifyWithModeRowsEstimateOptional_certificate` 给出通带整表 `WithinPass` 及可选阻带幅度界 |
+| 系数表生成与 `CoefficientsTooLarge` 跳过 | `lake build Fir.RatioBuild` | 研究工程 Lean 证明 | 建模 `validate_count` / `MAX_COEFFICIENTS` 与 `CoefficientsTooLarge` 跳过分支；`validateCountModel_eq_some_iff` / `coefficientsTooLarge_eq_true_iff` / `coeffCountModel_le_maxCoefficients`；`rowsOfFlat` 把扁平系数切成 `u` 个 `2*K+1` 相行（`rowsOfFlat_length` / `rowsOfFlat_rowAt` / `rowsOfFlat_row_length`）；`halfSearchWithSkip_eq_of_skip_false` 证明窗口内跳过永不触发时与原扫描一致，`minVerifiedHalfFlatModel_eq_minVerifiedHalfSpecModel` 与 `minVerifiedHalfFlatModel_some_spec` 推到成功首个候选的跳过/剪枝/验收/证书见证 |
 | 可行参数最大化搜索 | `lake build Fir.RatioMaximize` | 研究工程 Lean 证明 | `maximize_feasible` 的指数探针、下降探针与区间二分模型，返回可行域最大参数与 `none` 分支的完整刻画 |
 | 准备期系数谓词 | `lake build Fir.RatioPreparedPower` | 研究工程 Lean 证明 | `PreparedPower::prepare` / `PreparedPower::ok` 与 `prepare_pass_phase` / `prepare_stop_phase` 的精确整数模型、`preparePower_ok_eq_powerOK` 与 `passOKG` / `stopOKG` 的衔接，以及不含 `hok` 假设的整表通带/阻带证书 |
 | `certify_with_mode` 控制流 | `lake build Fir.RatioCertify` | 研究工程 Lean 证明 | `maximizeFeasible` 与 `errorBoundNum` 高层控制流模型、可行性与最大化规格、`none` 分支四段析取刻画 `certifyWithModeCore_none_iff`，以及组装通带 `WithinPass` 与阻带幅度界的端到端连续证书 |
