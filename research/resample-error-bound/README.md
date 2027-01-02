@@ -17,7 +17,7 @@ python verify.py
 python bank_source.py --check
 ```
 
-也可用 `lake exe cache get` 下载全部缓存。`audit.py` 读取本目录 Lean 源，检查禁用占位、显式公理等，再由 Lean 对每个公开定理打印传递公理依赖。当前 573 条，只有 `propext`、`Classical.choice`、`Quot.sound`。这不是 Rust 或 Mathlib 的逐文件形式审计。
+也可用 `lake exe cache get` 下载全部缓存。`audit.py` 读取本目录 Lean 源，检查禁用占位、显式公理等，再由 Lean 对每个公开定理打印传递公理依赖。当前 586 条，只有 `propext`、`Classical.choice`、`Quot.sound`。这不是 Rust 或 Mathlib 的逐文件形式审计。
 
 | 阶段 | 独立构建 | 独立数值对拍 | 主要结论 |
 | --- | --- | --- | --- |
@@ -63,6 +63,7 @@ python bank_source.py --check
 | Rust 自定义 BigInt 比较与 `le` 控制流 | `lake build Fir.RatioBigIntCompare` | 研究工程 Lean 证明 | 定义逆序字典序 `cmpLexModel`、长度 + 逆序字典序 `cmpAbsRustModel`、符号分派与双零特判 `cmpSignedModel` 及 `leModel`；证明 `cmpLex_reverse_eq_compare_limbVal`、`cmpAbsRustModel_eq_compare_limbVal`、`cmpAbsRustModel_eq_cmpAbs` 把 `cmp_abs` 的逐迭代器比较接到 `limbVal` 数值比较；证明 `cmpSignedModel_eq_compare_value` 与 `leModel_eq_true_iff` 把带符号比较和 `le` 接到 `compare x.value y.value` 与 `x.value ≤ y.value`，并公开长度值界 `limbVal_lt_of_length_lt`、正整数界 `limbVal_pos_of_canonical_nonempty` 与整数比较换算引理 |
 | Rust 自定义 BigInt 零/正判定与 `cmp_abs` 精确加减法 | `lake build Fir.RatioBigIntAddRust` | 研究工程 Lean 证明 | 建模 `isZeroModel` / `isPositiveModel` / `absRustModel` 与按 Rust `cert.rs` 分支的 `addRustModel` / `subRustModel`；证明 `isZeroModel_eq_true_iff`、`isPositiveModel_eq_true_iff`、`absRustModel_eq_abs`；证明同号走 `add_mag`、异号直接 `match cmpAbsRustModel` 按 `lt`/`gt`/`eq` 分派的 `addRustModel_value` / `addRustModel_wellFormed`，以及 `subRustModel_value` / `subRustModel_wellFormed` |
 | Rust 自定义 BigInt 逐肢整数构造 | `lake build Fir.RatioBigIntFrom` | 研究工程 Lean 证明 | 定义 `u64Limbs`、`i128Raw`、`i128Limbs` 建模 `from_u64` / `from_i64` / `from_i128` 的逐肢分支；证明 `fromU64Rust_value`、`fromI64Rust_value`、`fromI128Rust_value` 的整数值语义与 `fromU64Rust_wellFormed`、`fromI64Rust_wellFormed`、`fromI128Rust_wellFormed` 良构闭包，以及四肢范围与值引理 `limbsLtBase_i128Raw`、`limbVal_i128Raw_eq_of_lt`、`limbVal_i128Limbs_eq_of_lt` |
+| Rust 自定义 BigInt 系数流水线与谓词 | `lake build Fir.RatioBigIntPower` | 研究工程 Lean 证明 | 建模 Rust `BigInt` 系数流水线 `combine` / `times_i64` / `sweep` / `backward` / `PreparedPower::prepare` / `PreparedPower::ok`；证明 `combineBig_value` / `combineBig_wellFormed`、`timesI64Big_value` / `timesI64Big_wellFormed`、`sweepBig_value` / `sweepBig_wellFormed`、`backwardBig_value` / `backwardBig_wellFormed`、`preparePowerBig_value`、`preparePowerBig_preparePower`、`preparePowerBig_wellFormed`、`okBig_eq_preparedPower_ok`、`preparePowerBig_ok_eq` 的整数值语义、良构闭包与 `PreparedPower` 桥接 |
 | 可行参数最大化搜索 | `lake build Fir.RatioMaximize` | 研究工程 Lean 证明 | `maximize_feasible` 的指数探针、下降探针与区间二分模型，返回可行域最大参数与 `none` 分支的完整刻画 |
 | 准备期系数谓词 | `lake build Fir.RatioPreparedPower` | 研究工程 Lean 证明 | `PreparedPower::prepare` / `PreparedPower::ok` 与 `prepare_pass_phase` / `prepare_stop_phase` 的精确整数模型、`preparePower_ok_eq_powerOK` 与 `passOKG` / `stopOKG` 的衔接，以及不含 `hok` 假设的整表通带/阻带证书 |
 | `certify_with_mode` 控制流 | `lake build Fir.RatioCertify` | 研究工程 Lean 证明 | `maximizeFeasible` 与 `errorBoundNum` 高层控制流模型、可行性与最大化规格、`none` 分支四段析取刻画 `certifyWithModeCore_none_iff`，以及组装通带 `WithinPass` 与阻带幅度界的端到端连续证书 |

@@ -44,3 +44,5 @@ public import Fir.RatioBigIntCompare
 public import Fir.RatioBigIntAddRust
 
 public import Fir.RatioBigIntFrom
+
+public import Fir.RatioBigIntPower
