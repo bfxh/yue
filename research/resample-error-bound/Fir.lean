@@ -36,3 +36,4 @@ public import Fir.RatioF64Mode
 public import Fir.RatioDesign
 public import Fir.RatioDesignDiag
 public import Fir.RatioPruneCover
+public import Fir.RatioFlatCover
