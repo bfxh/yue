@@ -30,3 +30,4 @@ public import Fir.RatioCertStruct
 public import Fir.RatioOptionalStop
 public import Fir.RatioBuild
 public import Fir.RatioSpecSound
+public import Fir.RatioSubset
