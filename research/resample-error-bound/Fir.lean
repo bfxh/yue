@@ -46,3 +46,4 @@ public import Fir.RatioBigIntAddRust
 public import Fir.RatioBigIntFrom
 
 public import Fir.RatioBigIntPower
+public import Fir.RatioBigIntDisplay
