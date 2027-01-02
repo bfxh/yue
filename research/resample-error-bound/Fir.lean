@@ -51,3 +51,5 @@ public import Fir.RatioBigIntDisplay
 public import Fir.RatioBigIntLags
 
 public import Fir.RatioBigIntPhases
+
+public import Fir.RatioI128Bounds
