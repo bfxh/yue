@@ -41,3 +41,4 @@ public import Fir.RatioBigInt
 public import Fir.RatioBigIntSigned
 public import Fir.RatioBigIntCanonical
 public import Fir.RatioBigIntCompare
+public import Fir.RatioBigIntAddRust

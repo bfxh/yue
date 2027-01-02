@@ -17,7 +17,7 @@ python verify.py
 python bank_source.py --check
 ```
 
-也可用 `lake exe cache get` 下载全部缓存。`audit.py` 读取本目录 Lean 源，检查禁用占位、显式公理等，再由 Lean 对每个公开定理打印传递公理依赖。当前 557 条，只有 `propext`、`Classical.choice`、`Quot.sound`。这不是 Rust 或 Mathlib 的逐文件形式审计。
+也可用 `lake exe cache get` 下载全部缓存。`audit.py` 读取本目录 Lean 源，检查禁用占位、显式公理等，再由 Lean 对每个公开定理打印传递公理依赖。当前 564 条，只有 `propext`、`Classical.choice`、`Quot.sound`。这不是 Rust 或 Mathlib 的逐文件形式审计。
 
 | 阶段 | 独立构建 | 独立数值对拍 | 主要结论 |
 | --- | --- | --- | --- |
@@ -61,6 +61,7 @@ python bank_source.py --check
 | Rust 自定义 BigInt 规范形与有符号加减法 | `lake build Fir.RatioBigIntSigned` | 研究工程 Lean 证明 | 定义 `limbsCanonical` 规范形并证明 `trimZeros` / `digitsOf` 均产生规范形（`limbsCanonical_trimZeros` / `limbsCanonical_digitsOf`）；证明 `limbVal_lt_pow_base` / `limbVal_ge_pow_pred`，由 `length_le_of_limbVal_le` 推出规范形上绝对值大者肢数不少于小者，并以 `subMagModel_value_of_le` 去除 `sub_mag` 的显式长度前提；定义 `BigIntModel.cmpAbs` / `BigIntModel.add` / `BigIntModel.sub`，证明 `bigIntModel_value_add` / `bigIntModel_value_sub` 覆盖同号相加、零特判、异号绝对值相等返回零、异号按绝对值大小用 `sub_mag` 相减并保留大者符号的完整值语义 |
 | Rust 自定义 BigInt 结果规范形与肢范围闭包 | `lake build Fir.RatioBigIntCanonical` | 研究工程 Lean 证明 | 定义 `BigIntModel.WellFormed := limbsLtBase ∧ limbsCanonical`；证明 `limbsCanonical_addMagAux` / `limbsCanonical_addMagModel`（进位循环保持规范形）、`limbsLtBase_subMagAux` / `limbsLtBase_subMagModel` / `limbsCanonical_subMagModel`（借位循环保持 `u32` 肢范围且去零规范）、`limbsCanonical_mulMagAcc` / `limbsCanonical_mulMagModel`（乘累加规范）；证明 `bigIntModel_wellFormed_zero` / `_one` / `_fromNat` / `_fromInt` / `_negated` / `_abs` / `_mulI64` / `_mul` / `_add` / `_sub`，使有符号加减乘与构造器的结果可继续参与任意后续运算 |
 | Rust 自定义 BigInt 比较与 `le` 控制流 | `lake build Fir.RatioBigIntCompare` | 研究工程 Lean 证明 | 定义逆序字典序 `cmpLexModel`、长度 + 逆序字典序 `cmpAbsRustModel`、符号分派与双零特判 `cmpSignedModel` 及 `leModel`；证明 `cmpLex_reverse_eq_compare_limbVal`、`cmpAbsRustModel_eq_compare_limbVal`、`cmpAbsRustModel_eq_cmpAbs` 把 `cmp_abs` 的逐迭代器比较接到 `limbVal` 数值比较；证明 `cmpSignedModel_eq_compare_value` 与 `leModel_eq_true_iff` 把带符号比较和 `le` 接到 `compare x.value y.value` 与 `x.value ≤ y.value`，并公开长度值界 `limbVal_lt_of_length_lt`、正整数界 `limbVal_pos_of_canonical_nonempty` 与整数比较换算引理 |
+| Rust 自定义 BigInt 零/正判定与 `cmp_abs` 精确加减法 | `lake build Fir.RatioBigIntAddRust` | 研究工程 Lean 证明 | 建模 `isZeroModel` / `isPositiveModel` / `absRustModel` 与按 Rust `cert.rs` 分支的 `addRustModel` / `subRustModel`；证明 `isZeroModel_eq_true_iff`、`isPositiveModel_eq_true_iff`、`absRustModel_eq_abs`；证明同号走 `add_mag`、异号直接 `match cmpAbsRustModel` 按 `lt`/`gt`/`eq` 分派的 `addRustModel_value` / `addRustModel_wellFormed`，以及 `subRustModel_value` / `subRustModel_wellFormed` |
 | 可行参数最大化搜索 | `lake build Fir.RatioMaximize` | 研究工程 Lean 证明 | `maximize_feasible` 的指数探针、下降探针与区间二分模型，返回可行域最大参数与 `none` 分支的完整刻画 |
 | 准备期系数谓词 | `lake build Fir.RatioPreparedPower` | 研究工程 Lean 证明 | `PreparedPower::prepare` / `PreparedPower::ok` 与 `prepare_pass_phase` / `prepare_stop_phase` 的精确整数模型、`preparePower_ok_eq_powerOK` 与 `passOKG` / `stopOKG` 的衔接，以及不含 `hok` 假设的整表通带/阻带证书 |
 | `certify_with_mode` 控制流 | `lake build Fir.RatioCertify` | 研究工程 Lean 证明 | `maximizeFeasible` 与 `errorBoundNum` 高层控制流模型、可行性与最大化规格、`none` 分支四段析取刻画 `certifyWithModeCore_none_iff`，以及组装通带 `WithinPass` 与阻带幅度界的端到端连续证书 |
