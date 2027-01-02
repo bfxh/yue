@@ -33,3 +33,4 @@ public import Fir.RatioSpecSound
 public import Fir.RatioSubset
 
 public import Fir.RatioF64Mode
+public import Fir.RatioDesign
