@@ -38,3 +38,4 @@ public import Fir.RatioDesignDiag
 public import Fir.RatioPruneCover
 public import Fir.RatioFlatCover
 public import Fir.RatioBigInt
+public import Fir.RatioBigIntSigned
