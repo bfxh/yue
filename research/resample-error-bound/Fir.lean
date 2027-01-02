@@ -53,3 +53,5 @@ public import Fir.RatioBigIntLags
 public import Fir.RatioBigIntPhases
 
 public import Fir.RatioI128Bounds
+
+public import Fir.RatioPhaseLoop
